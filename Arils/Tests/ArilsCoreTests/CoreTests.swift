@@ -195,6 +195,22 @@ import Testing
 @Test func clearRemovesContributions() {
     var values = ParameterValues(descriptors: StandardParameters.all)
     values.add(.angleX, 10)
+    values.scale(.eyeLeftOpen, by: 0)
     values.clear()
     #expect(values.resolved()[.angleX] == 0)
+    #expect(values.resolved()[.eyeLeftOpen] == 1)
+}
+
+@Test func scaleMultipliesCombinedBaseAndAdditions() {
+    var values = ParameterValues(descriptors: StandardParameters.all)
+    values.override(.eyeLeftOpen, 1)
+    values.add(.eyeLeftOpen, 0.2) // wide-eyed surprise
+    values.scale(.eyeLeftOpen, by: 0) // full blink closure
+    #expect(values.resolved()[.eyeLeftOpen] == 0)
+
+    values.clear()
+    values.override(.eyeLeftOpen, 1)
+    values.add(.eyeLeftOpen, 0.2)
+    values.scale(.eyeLeftOpen, by: 0.5)
+    #expect(abs(values.resolved()[.eyeLeftOpen]! - 0.6) < 0.0001)
 }

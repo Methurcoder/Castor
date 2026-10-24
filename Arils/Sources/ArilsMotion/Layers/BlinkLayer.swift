@@ -111,8 +111,10 @@ public final class BlinkLayer: MotionLayer {
         }
 
         let openness = 1 - closed * blinkDepth
-        values.override(.eyeLeftOpen, openness)
-        values.override(.eyeRightOpen, openness)
+        values.override(.eyeLeftOpen, 1)
+        values.override(.eyeRightOpen, 1)
+        values.scale(.eyeLeftOpen, by: openness)
+        values.scale(.eyeRightOpen, by: openness)
     }
 
     private func start(at time: Double, behavior: MotionBehavior) {

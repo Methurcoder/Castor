@@ -62,6 +62,7 @@ public final class QualityCharacterEngine {
                 // value. Resume from the visible pose instead of snapping to
                 // stale spring state on the first automatic tick.
                 turnModel.snap(turn: viewTurn, pitch: viewPitch)
+                lastTurnTime = nil
                 updateTurnTask()
             }
         }
@@ -127,6 +128,7 @@ public final class QualityCharacterEngine {
     private var storedFaceTrackingInput: FaceTrackingInput?
     private var turnModel = QualityTurnModel()
     private var turnTask: Task<Void, Never>?
+    private var lastTurnTime: Double?
     private static let turnTickInterval: TimeInterval = 1.0 / 30.0
 
     public init(
@@ -139,6 +141,7 @@ public final class QualityCharacterEngine {
         self.turnModel.poseLimits = self.front.poseLimits
         self.hybrid3DEnabled = archive.preferredPresentationMode == .threeD
         wireTapHandlers()
+        wireTurnCallbacks()
         updateViews()
         updateTurnTask()
     }
@@ -224,9 +227,19 @@ public final class QualityCharacterEngine {
         side.onTap = { [weak self] in self?.onTap?() }
     }
 
+    private func wireTurnCallbacks() {
+        front.onWillEvaluateParameters = { [weak self] time in
+            self?.stepAutomaticTurnIfNeeded(at: time)
+        }
+        side.onWillEvaluateParameters = { [weak self] time in
+            self?.stepAutomaticTurnIfNeeded(at: time)
+        }
+    }
+
     private func synchronizeManualTurnModel() {
         guard !automaticTurn else { return }
         turnModel.snap(turn: viewTurn, pitch: viewPitch)
+        lastTurnTime = nil
     }
 
     private static func normalized(_ value: Float) -> Float {
@@ -262,6 +275,21 @@ public final class QualityCharacterEngine {
     }
 
     private func tickAutomaticTurn() {
+        stepAutomaticTurnIfNeeded(at: CACurrentMediaTime())
+    }
+
+    private func stepAutomaticTurnIfNeeded(at time: Double) {
+        guard automaticTurn, time.isFinite else { return }
+        let dt: Float
+        if let last = lastTurnTime {
+            let elapsed = time - last
+            guard elapsed > 0.0005 else { return }
+            dt = Float(min(max(elapsed, 0), 0.1))
+        } else {
+            dt = Float(Self.turnTickInterval)
+        }
+        lastTurnTime = time
+
         // Both views track the pointer (hidden one included), so take whichever
         // engine currently sees a target; external targets are mirrored to both.
         let gaze = front.currentGazeTarget ?? side.currentGazeTarget
@@ -288,11 +316,11 @@ public final class QualityCharacterEngine {
         let turn = turnModel.step(
             gazeX: gazeX,
             sideDirection: archive.sideDirection,
-            deltaTime: Float(Self.turnTickInterval)
+            deltaTime: dt
         )
         let pitch = turnModel.stepPitch(
             gazeY: gazeY,
-            deltaTime: Float(Self.turnTickInterval)
+            deltaTime: dt
         )
         if abs(turn - viewTurn) > 0.0005 {
             viewTurn = turn

@@ -344,7 +344,7 @@ public nonisolated struct CherryConnection: Sendable {
     /// `requestedAt` so it stays a pure function of the snapshot rather than wall-clock state.
     private func transitionBlinkContribution(time: TimeInterval, requestedAt: Date) -> Double {
         let requestedTime = requestedAt.timeIntervalSinceReferenceDate
-        let hash = Self.mix(UInt64(bitPattern: Int64(requestedTime.rounded())))
+        let hash = Self.mix(requestedTime.bitPattern)
         guard Self.unitInterval(hash, salt: 4) < 0.85 else {
             return 0
         }

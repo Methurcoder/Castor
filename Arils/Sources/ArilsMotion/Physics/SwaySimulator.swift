@@ -64,23 +64,30 @@ public final class SwaySimulator {
     /// Integrates all channels and adds their outputs to `values`.
     /// - Parameters:
     ///   - headAngularVelocity: combined head angular velocity in deg/s.
+    ///   - headTilt: combined static roll tilt of head and torso in degrees,
+    ///     shifting the hair's resting hang toward gravity.
     ///   - impulse: sustained excitation from an active petting stroke
     ///     (normalized; folded into the drive, *not* a per-frame velocity kick —
     ///     a kick every frame would integrate into unbounded velocity).
     public func update(
         context: MotionContext,
         headAngularVelocity: Float,
+        headTilt: Float = 0,
         impulse: Float,
         values: inout ParameterValues
     ) {
         let t = Float(context.time)
+        let finiteTilt = headTilt.isFinite ? headTilt : 0
         for index in channels.indices {
             var channel = channels[index]
             let omega = 2 * Float.pi * channel.settings.frequency
             let breeze = channel.noise.fbm(at: t * 0.4, octaves: 2) * channel.settings.breeze * 1.4
-            // Head swings the hair opposite to its own motion (inertia);
-            // a petting stroke brushes it along the stroke direction.
+            let gravity = -finiteTilt * 0.018 * channel.settings.headDrive
+            // Head swings the hair opposite to its own motion (inertia) and
+            // hangs toward gravity under a sustained tilt; a petting stroke
+            // brushes it along the stroke direction.
             let drive = -headAngularVelocity * 0.045 * channel.settings.headDrive
+                + gravity
                 + breeze
                 + impulse * 0.45
 

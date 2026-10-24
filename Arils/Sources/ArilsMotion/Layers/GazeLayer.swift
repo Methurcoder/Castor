@@ -105,8 +105,14 @@ public final class GazeLayer: MotionLayer {
         let attending = context.inputs.pointer != nil && interest > 0.12
 
         // --- Glances posted by other layers -----------------------------
-        if let latest = cues.glanceRequests.last {
-            glance = latest
+        for request in cues.glanceRequests {
+            if let current = glance, time < current.start + current.duration {
+                if request.start + request.duration >= current.start + current.duration {
+                    glance = request
+                }
+            } else {
+                glance = request
+            }
         }
         cues.glanceRequests.removeAll(keepingCapacity: true)
         if cues.endGlanceRequested {
@@ -258,13 +264,19 @@ public final class GazeLayer: MotionLayer {
             lastDesired = desired
             knownJumpTime = nil
         }
+        var pursuitDt = dt
         if let active = saccade {
             if let position = position(of: active, at: time) {
                 return position
             }
+            let saccadeEnd = active.start + active.duration
             saccade = nil
             pursuit.snap(to: active.to)
-            lastSaccadeEnd = active.start + active.duration
+            if let last = lastDesired, dt > 0, simd_distance(desired, last) < Self.saccadeThreshold {
+                pursuit.velocity = (desired - last) / dt
+            }
+            lastSaccadeEnd = saccadeEnd
+            pursuitDt = Interpolation.clamp(Float(time - saccadeEnd), 0...dt)
         }
 
         let error = simd_distance(desired, pursuit.value)
@@ -321,7 +333,7 @@ public final class GazeLayer: MotionLayer {
                 return position(of: next, at: time) ?? next.to
             }
         }
-        return pursuit.step(toward: desired, deltaTime: dt)
+        return pursuit.step(toward: desired, deltaTime: pursuitDt)
     }
 
     /// Eye position along a saccade, or nil once it has landed.

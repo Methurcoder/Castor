@@ -572,3 +572,50 @@ private func sineWave(frequency: Double, amplitude: Float, count: Int, sampleRat
     #expect(wide[.bodyAngleX]! > 1)
     #expect(wide[.bodyAngleZ]! > 0)
 }
+
+@Test func sneezeTransitionsAreContinuousAcrossPhaseBoundaries() {
+    let sneeze = SneezeLayer(seed: 7, averageInterval: .infinity)
+    sneeze.requestSneeze()
+    var values = ParameterValues(descriptors: StandardParameters.all)
+    var previous: [ParameterID: Float]?
+    let fps = 120.0
+    for step in 0...Int(2.4 * fps) {
+        let time = Double(step) / fps
+        values.clear()
+        sneeze.update(
+            context: MotionContext(time: time, deltaTime: Float(1 / fps), inputs: MotionInputs()),
+            values: &values
+        )
+        let current = values.resolved()
+        if let previous {
+            #expect(abs((current[.eyeLeftOpen] ?? 1) - (previous[.eyeLeftOpen] ?? 1)) < 0.15)
+            #expect(abs((current[.mouthOpen] ?? 0) - (previous[.mouthOpen] ?? 0)) < 0.18)
+            #expect(abs((current[.breath] ?? 0) - (previous[.breath] ?? 0)) < 0.15)
+        }
+        previous = current
+    }
+}
+
+@Test func swayHangsTowardGravityUnderSustainedHeadTilt() {
+    let sway = SwaySimulator(
+        channels: [SwayChannelSettings(
+            output: .hairFrontSway, frequency: 1.7, dampingRatio: 0.8, headDrive: 1, breeze: 0
+        )],
+        seed: 5
+    )
+    var values = ParameterValues(descriptors: StandardParameters.all)
+    var time = 0.0
+    while time < 3.0 {
+        values.clear()
+        sway.update(
+            context: MotionContext(time: time, deltaTime: 1 / 60, inputs: MotionInputs()),
+            headAngularVelocity: 0,
+            headTilt: 10,
+            impulse: 0,
+            values: &values
+        )
+        time += 1.0 / 60.0
+    }
+    let settled = values.resolved()[.hairFrontSway] ?? 0
+    #expect(settled < -0.1)
+}

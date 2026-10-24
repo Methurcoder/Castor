@@ -155,21 +155,22 @@ public final class MotionController {
         attitude.update(context: context, values: &values)
         lipSync.update(context: context, values: &values)
         speechGesture.update(context: context, values: &values)
-        blink.update(context: context, values: &values)
         gaze.update(context: context, values: &values)
         faceTracking.update(context: context, values: &values)
         petting.update(context: context, values: &values)
         sneeze.update(context: context, values: &values)
         microActions?.update(context: context, values: &values)
+        blink.update(context: context, values: &values)
 
         if let headPitch = context.inputs.headPitch, headPitch.isFinite {
             values.add(.angleY, headPitch)
         }
 
         // Hair physics is driven by how fast the head is actually moving
-        // (post-blend), differentiated across frames.
+        // (post-blend), differentiated across frames, plus gravity hang from roll.
         let interim = values.resolved()
-        let headAngle = (interim[.angleZ] ?? 0) + 0.5 * (interim[.angleX] ?? 0)
+        let headTilt = (interim[.angleZ] ?? 0) + (interim[.bodyAngleZ] ?? 0)
+        let headAngle = headTilt + 0.5 * (interim[.angleX] ?? 0) + 0.3 * (interim[.angleY] ?? 0)
         let headVelocity: Float
         if deltaTime > 0, let last = lastHeadAngle {
             headVelocity = (headAngle - last) / deltaTime
@@ -181,6 +182,7 @@ public final class MotionController {
         sway.update(
             context: context,
             headAngularVelocity: headVelocity,
+            headTilt: headTilt,
             impulse: petting.consumeHairImpulse() + sneeze.consumeHairImpulse() + cues.consumeHairImpulse(),
             values: &values
         )

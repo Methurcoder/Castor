@@ -2,19 +2,21 @@ import Foundation
 
 /// A mutable bag of parameter values validated against a descriptor registry.
 ///
-/// Motion layers assemble a frame from two kinds of contributions:
+/// Motion layers assemble a frame from three kinds of contributions:
 /// - `add` stacks deltas on top of the base (breathing, sway, physics all add);
-/// - `override` replaces the *base* value where exactly one system owns the
-///   parameter (blink owns eye openness, lip sync owns the mouth).
+/// - `override` replaces the *base* value where one system owns the parameter;
+/// - `scale` multiplies the combined `(base + additions)` value (e.g. a blink
+///   scales total eye openness toward 0 so even wide-eyed surprised poses close
+///   completely during a full blink).
 ///
-/// Resolution is `clamp((override ?? default) + additions)`: additions still
-/// apply on top of an overridden base, so e.g. a petting layer can squint the
-/// eyes (`add eyeLeftOpen -0.35`) without fighting the blink layer's override.
-/// Between overrides of the same parameter, the last writer wins.
+/// Resolution is `clamp(((override ?? default) + additions) * scale)`: additions
+/// still apply on top of an overridden base, and multiplicative gates apply to
+/// the sum. Between overrides of the same parameter, the last writer wins.
 public struct ParameterValues: Sendable {
     public private(set) var descriptors: [ParameterID: ParameterDescriptor]
     private var additions: [ParameterID: Float] = [:]
     private var overrides: [ParameterID: Float] = [:]
+    private var multipliers: [ParameterID: Float] = [:]
 
     public init(descriptors: [ParameterDescriptor]) {
         self.descriptors = Dictionary(
@@ -37,10 +39,19 @@ public struct ParameterValues: Sendable {
         overrides[id] = value
     }
 
+    /// Multiplies the parameter's `(base + additions)` sum by `factor`.
+    public mutating func scale(_ id: ParameterID, by factor: Float) {
+        guard factor.isFinite else { return }
+        let product = (multipliers[id] ?? 1) * factor
+        guard product.isFinite else { return }
+        multipliers[id] = product
+    }
+
     /// Removes all contributions, keeping the registry.
     public mutating func clear() {
         additions.removeAll(keepingCapacity: true)
         overrides.removeAll(keepingCapacity: true)
+        multipliers.removeAll(keepingCapacity: true)
     }
 
     /// Final clamped values for every registered parameter.
@@ -49,17 +60,18 @@ public struct ParameterValues: Sendable {
         result.reserveCapacity(descriptors.count)
         for (id, descriptor) in descriptors {
             let base = overrides[id] ?? descriptor.defaultValue
-            let combined = base + (additions[id] ?? 0)
+            let combined = (base + (additions[id] ?? 0)) * (multipliers[id] ?? 1)
             result[id] = descriptor.clamp(combined.isFinite ? combined : descriptor.defaultValue)
         }
         // Parameters written without a descriptor pass through unclamped so
         // custom rigs can extend the vocabulary; they simply lose validation.
         for (id, value) in overrides where descriptors[id] == nil {
-            let combined = value + (additions[id] ?? 0)
+            let combined = (value + (additions[id] ?? 0)) * (multipliers[id] ?? 1)
             result[id] = combined.isFinite ? combined : value
         }
         for (id, delta) in additions where descriptors[id] == nil && overrides[id] == nil {
-            result[id] = delta
+            let combined = delta * (multipliers[id] ?? 1)
+            result[id] = combined.isFinite ? combined : delta
         }
         return result
     }

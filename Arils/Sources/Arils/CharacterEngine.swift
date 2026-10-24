@@ -114,6 +114,9 @@ public final class CharacterEngine {
     /// Called when the user clicks the character without dragging. The engine
     /// view consumes mouse events, so hosts hook tap-to-interact here.
     public var onTap: (() -> Void)?
+    /// Internal pre-evaluation hook used by `QualityCharacterEngine` to advance
+    /// automatic view turning in lockstep with rendered frames.
+    var onWillEvaluateParameters: ((Double) -> Void)?
 
     private let controller: MotionController
     private nonisolated let lipSyncAnalyzer = LipSyncAnalyzer()
@@ -216,6 +219,7 @@ public final class CharacterEngine {
     /// Resolves one parameter frame. Rendering views call this automatically;
     /// call it directly when driving a custom renderer.
     public func parameters(at time: Double) -> [ParameterID: Float] {
+        onWillEvaluateParameters?(time)
         var values = controller.update(at: time, inputs: currentInputs(at: time))
         if let viewAngleXOverride, viewAngleXOverride.isFinite {
             values[.angleX] = poseLimits.clampedYaw(viewAngleXOverride)

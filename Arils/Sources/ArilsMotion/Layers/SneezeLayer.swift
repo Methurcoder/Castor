@@ -92,23 +92,25 @@ public final class SneezeLayer: MotionLayer {
                 let direction: Float = rng.chance(0.5) ? 1 : -1
                 hairImpulse = direction * rng.float(in: 1.1...1.6)
             }
+            let eyeClose = -0.85 - 0.15 * q
             values.add(.angleY, 7 - 19 * q)          // +7 → -12
-            values.add(.eyeLeftOpen, -1)
-            values.add(.eyeRightOpen, -1)
-            values.add(.mouthOpen, 0.3 + 0.65 * q)
-            values.add(.bodyY, 0.06 - 0.3 * q)
-            values.add(.bodyAngleX, 1.2 * q)
+            values.add(.eyeLeftOpen, eyeClose)       // -0.85 → -1.0
+            values.add(.eyeRightOpen, eyeClose)
+            values.add(.mouthOpen, 0.3 + 0.65 * q)   // 0.3 → 0.95
+            values.add(.breath, 0.5 * (1 - q))       // 0.5 → 0.0
+            values.add(.bodyY, 0.06 - 0.3 * q)       // 0.06 → -0.24
+            values.add(.bodyAngleX, 1.2 * q)         // 0.0 → 1.2
         } else {
             // 3. Recovery: ease back, eyes lazily half-lidded at first.
-            let r = Interpolation.smoothstep(
-                0, 1,
-                (phase - inhaleDuration - burstDuration) / recoveryDuration
-            )
+            let progress = (phase - inhaleDuration - burstDuration) / recoveryDuration
+            let r = Interpolation.smoothstep(0, 1, progress)
             let lingering = 1 - r
+            let postBurst = 1 - Interpolation.smoothstep(0, 0.18, progress)
+            let eyeClose = -0.5 * lingering - 0.5 * postBurst
             values.add(.angleY, -12 * lingering)
-            values.add(.eyeLeftOpen, -0.5 * lingering)
-            values.add(.eyeRightOpen, -0.5 * lingering)
-            values.add(.mouthOpen, 0.2 * lingering)
+            values.add(.eyeLeftOpen, eyeClose)       // -1.0 → -0.5 * lingering → 0
+            values.add(.eyeRightOpen, eyeClose)
+            values.add(.mouthOpen, 0.2 * lingering + 0.75 * postBurst) // 0.95 → 0.2 * lingering → 0
             values.add(.bodyY, -0.24 * lingering)
             values.add(.bodyAngleX, 1.2 * lingering)
         }
