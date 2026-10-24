@@ -617,5 +617,75 @@ private func sineWave(frequency: Double, amplitude: Float, count: Int, sampleRat
         time += 1.0 / 60.0
     }
     let settled = values.resolved()[.hairFrontSway] ?? 0
-    #expect(settled < -0.1)
+    // Positive roll leans the head toward +x (see DeformationEvaluator's
+    // rotation), so hanging hair settles on the +x side, opposite the lag.
+    #expect(settled > 0.1)
+}
+
+@Test func hairLagsWhileTheHeadTiltsThenHangsToTheOtherSide() {
+    let sway = SwaySimulator(
+        channels: [SwayChannelSettings(
+            output: .hairFrontSway, frequency: 1.7, dampingRatio: 0.8, headDrive: 1, breeze: 0
+        )],
+        seed: 5
+    )
+    var values = ParameterValues(descriptors: StandardParameters.all)
+    var lagged: Float = 0
+    var time = 0.0
+    let dt = 1.0 / 60.0
+    while time < 3.0 {
+        // Roll from 0 to 20 degrees over 0.25 s, then hold.
+        let turning = time < 0.25
+        let tilt = Float(min(time / 0.25, 1)) * 20
+        values.clear()
+        sway.update(
+            context: MotionContext(time: time, deltaTime: Float(dt), inputs: MotionInputs()),
+            headAngularVelocity: turning ? 80 : 0,
+            headTilt: tilt,
+            impulse: 0,
+            values: &values
+        )
+        if turning { lagged = min(lagged, values.resolved()[.hairFrontSway] ?? 0) }
+        time += dt
+    }
+    // Inertia leaves the hair behind the turn, gravity then hangs it the other way.
+    #expect(lagged < -0.1)
+    #expect((values.resolved()[.hairFrontSway] ?? 0) > 0.1)
+}
+
+@Test func noddingDoesNotSwingTheHairSideways() {
+    // Same seed and inputs except the nod, so any difference comes from it.
+    let still = MotionController(descriptors: StandardParameters.all)
+    let nodding = MotionController(descriptors: StandardParameters.all)
+    for frame in 0...(60 * 3) {
+        let time = Double(frame) / 60
+        let calm = still.update(at: time, inputs: MotionInputs(headPitch: 0))
+        let nod = nodding.update(at: time, inputs: MotionInputs(headPitch: Float(sin(time * 2 * .pi * 2)) * 15))
+        #expect(calm[.hairFrontSway] == nod[.hairFrontSway])
+        #expect(calm[.hairBackSway] == nod[.hairBackSway])
+    }
+}
+
+@Test func theNewestGlanceReplacesALongerOneInProgress() {
+    let cues = MotionCues()
+    let gaze = GazeLayer(seed: 7, personality: .standard, cues: cues, headTurnGain: 1)
+    var values = ParameterValues(descriptors: StandardParameters.all)
+    var eyeX: Float = 0
+    for frame in 0...(60 * 1) {
+        let time = Double(frame) / 60
+        if frame == 0 {
+            cues.glanceRequests.append(GlanceRequest(start: 0, duration: 3, target: SIMD2(-0.9, 0)))
+        }
+        if frame == 30 {
+            // Shorter than the glance in progress, but it is the newest intent.
+            cues.glanceRequests.append(GlanceRequest(start: 0.5, duration: 0.4, target: SIMD2(0.9, 0)))
+        }
+        values.clear()
+        gaze.update(context: MotionContext(time: time, deltaTime: frame == 0 ? 0 : 1 / 60, inputs: MotionInputs()),
+                    values: &values)
+        if frame == 25 { #expect((values.resolved()[.eyeBallX] ?? 0) < -0.3) }
+        eyeX = values.resolved()[.eyeBallX] ?? 0
+        if frame == 50 { break }
+    }
+    #expect(eyeX > 0.3)
 }

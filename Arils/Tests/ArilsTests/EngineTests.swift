@@ -1,4 +1,5 @@
 import CoreGraphics
+import QuartzCore
 import Foundation
 import simd
 import Testing
@@ -533,4 +534,28 @@ private func expectNeckAligned(
 @Test @MainActor func metalRendererCompilesDepthAndFeatherPipelines() async throws {
     let avatar = try await AutoRigPipeline().makeAvatar(from: syntheticCharacterImage())
     _ = try AvatarMetalView(avatar: avatar)
+}
+
+@Test @MainActor func automaticTurnAdvancesWithEachRenderedFrameOnlyOnce() async throws {
+    let archive = try await AutoRigPipeline().makeQualityArchive(
+        front: syntheticCharacterImage(), side: syntheticCharacterImage(),
+        sideDirection: .right, sideFileName: "side.png"
+    )
+    let quality = try QualityCharacterEngine(archive: archive)
+    quality.externalGazeTarget = SIMD2(1, 0)
+    // Frame times on the renderers' clock, ahead of now so no timer tick interleaves.
+    let start = CACurrentMediaTime() + 10_000
+    _ = quality.front.parameters(at: start)
+    let first = quality.viewTurn
+    // The other view drawing the same frame must not step the turn again.
+    _ = quality.side.parameters(at: start)
+    #expect(quality.viewTurn == first)
+    _ = quality.front.parameters(at: start + 0.2)
+    #expect(abs(quality.viewTurn) > abs(first))
+
+    // A manually driven turn is left alone by rendering.
+    quality.automaticTurn = false
+    quality.viewTurn = 0.1
+    _ = quality.front.parameters(at: start + 0.4)
+    #expect(quality.viewTurn == 0.1)
 }

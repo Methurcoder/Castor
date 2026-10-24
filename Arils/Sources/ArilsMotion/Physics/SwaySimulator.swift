@@ -82,7 +82,10 @@ public final class SwaySimulator {
             var channel = channels[index]
             let omega = 2 * Float.pi * channel.settings.frequency
             let breeze = channel.noise.fbm(at: t * 0.4, octaves: 2) * channel.settings.breeze * 1.4
-            let gravity = -finiteTilt * 0.018 * channel.settings.headDrive
+            // Positive roll leans the top of the head toward +x, so hair that
+            // keeps hanging straight down swings toward +x relative to the
+            // head: the opposite side from the inertial lag below.
+            let gravity = finiteTilt * 0.018 * channel.settings.headDrive
             // Head swings the hair opposite to its own motion (inertia) and
             // hangs toward gravity under a sustained tilt; a petting stroke
             // brushes it along the stroke direction.

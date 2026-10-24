@@ -168,9 +168,11 @@ public final class MotionController {
 
         // Hair physics is driven by how fast the head is actually moving
         // (post-blend), differentiated across frames, plus gravity hang from roll.
+        // The channels sway sideways, so only roll and yaw drive them; a nod
+        // (angleY) moves the head up and down and must not swing hair sideways.
         let interim = values.resolved()
         let headTilt = (interim[.angleZ] ?? 0) + (interim[.bodyAngleZ] ?? 0)
-        let headAngle = headTilt + 0.5 * (interim[.angleX] ?? 0) + 0.3 * (interim[.angleY] ?? 0)
+        let headAngle = headTilt + 0.5 * (interim[.angleX] ?? 0)
         let headVelocity: Float
         if deltaTime > 0, let last = lastHeadAngle {
             headVelocity = (headAngle - last) / deltaTime

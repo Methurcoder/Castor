@@ -105,14 +105,10 @@ public final class GazeLayer: MotionLayer {
         let attending = context.inputs.pointer != nil && interest > 0.12
 
         // --- Glances posted by other layers -----------------------------
-        for request in cues.glanceRequests {
-            if let current = glance, time < current.start + current.duration {
-                if request.start + request.duration >= current.start + current.duration {
-                    glance = request
-                }
-            } else {
-                glance = request
-            }
+        // The newest request is the current intent, even when it is shorter
+        // than a glance already in progress.
+        if let latest = cues.glanceRequests.last {
+            glance = latest
         }
         cues.glanceRequests.removeAll(keepingCapacity: true)
         if cues.endGlanceRequested {
