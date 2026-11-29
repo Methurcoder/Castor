@@ -18,8 +18,19 @@ public struct DeformationEvaluator3D: Sendable {
     private let pitchReferenceDepthByHeadID: [String: Float]
     private let pitchTaperFractionByHeadID: [String: Float]
     private let pitchBoundaryProfileByHeadID: [String: HeadPitchBoundaryProfile]
+    #if CASTOR_RUST_CORE
+    /// The shared Rust evaluator (CastorCoreRS/castor-player), when chosen.
+    private let rust: RustDeformation?
+    #endif
 
     public init(rig: AvatarRig) {
+        self.init(rig: rig, backend: .automatic)
+    }
+
+    public init(rig: AvatarRig, backend: CoreBackend) {
+        #if CASTOR_RUST_CORE
+        self.rust = backend.runsRust ? RustDeformation(rig: rig) : nil
+        #endif
         self.rig = rig
         self.legacy = DeformationEvaluator(rig: rig)
         self.defaults = Dictionary(rig.parameters.map { ($0.id, $0.defaultValue) }, uniquingKeysWith: { first, _ in first })
@@ -90,6 +101,9 @@ public struct DeformationEvaluator3D: Sendable {
     /// half strength lands near the proven v1 `perspectiveShift` magnitude
     /// while keeping depth ordering and the perspective cue.
     public func evaluate(parameters: [ParameterID: Float]) -> [String: [SIMD3<Float>]] {
+        #if CASTOR_RUST_CORE
+        if let rust, let evaluated = rust.evaluate(parameters: parameters) { return evaluated }
+        #endif
         let planar = legacy.evaluate(parameters: parameters)
         var result: [String: [SIMD3<Float>]] = [:]
         for part in rig.parts {

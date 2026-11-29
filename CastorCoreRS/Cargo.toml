@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["castor-gif", "castor-raster", "castor-rig", "castor-motion", "castor-ffi"]
+members = ["castor-gif", "castor-raster", "castor-rig", "castor-motion", "castor-player", "castor-ffi"]
 
 # castor-ffi is the only staticlib: one Rust standard library in the app, and
 # every C entry point in one archive. The other crates are plain Rust.
