@@ -746,3 +746,41 @@ pub unsafe extern "C" fn castor_rig_sampled_depths(
     slice::from_raw_parts_mut(out_depths, vertex_count).copy_from_slice(&values);
     CASTOR_OK
 }
+
+use castor_rig::face;
+
+/// AnimeFaceEstimator.estimateLayout at analysis resolution: writes head,
+/// left eye, right eye and mouth rects (16 doubles) and the confidence;
+/// `out_found` is 0 for nil.
+#[no_mangle]
+pub unsafe extern "C" fn castor_rig_estimate_face(
+    pixels: *const u8,
+    pixel_length: usize,
+    width: u32,
+    height: u32,
+    mask: *const f32,
+    mask_width: u32,
+    mask_height: u32,
+    out_rects: *mut f64,
+    out_confidence: *mut f32,
+    out_found: *mut u8,
+) -> i32 {
+    let (Some(b), Some(m)) = (bitmap(pixels, pixel_length, width, height), plane(mask, mask_width, mask_height)) else {
+        return CASTOR_INVALID_ARGUMENT;
+    };
+    if out_rects.is_null() || out_confidence.is_null() || out_found.is_null() {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    match face::estimate_layout(&b, &m) {
+        Some(l) => {
+            let out = slice::from_raw_parts_mut(out_rects, 16);
+            for (k, r) in [l.head, l.eye_left, l.eye_right, l.mouth].iter().enumerate() {
+                out[k * 4..k * 4 + 4].copy_from_slice(&[r.x, r.y, r.w, r.h]);
+            }
+            *out_confidence = l.confidence;
+            *out_found = 1;
+        }
+        None => *out_found = 0,
+    }
+    CASTOR_OK
+}

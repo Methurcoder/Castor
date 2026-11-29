@@ -4,6 +4,7 @@
 //! floating-point order so both backends produce identical bytes.
 
 pub mod depth;
+pub mod face;
 pub mod hole_filler;
 pub mod image;
 pub mod integrity;

@@ -175,6 +175,12 @@ int32_t castor_rig_sampled_depths(const float *vertices, size_t vertex_count, in
                                   uint32_t depth_height, float scale, float cap, uint8_t has_cap,
                                   float *out_depths, size_t out_length);
 
+/// AnimeFaceEstimator.estimateLayout at analysis resolution: head, left eye,
+/// right eye, mouth rects (16 doubles) and confidence; `out_found` 0 = nil.
+int32_t castor_rig_estimate_face(const uint8_t *pixels, size_t pixel_length, uint32_t width, uint32_t height,
+                                 const float *mask, uint32_t mask_width, uint32_t mask_height,
+                                 double *out_rects, float *out_confidence, uint8_t *out_found);
+
 #ifdef __cplusplus
 }
 #endif

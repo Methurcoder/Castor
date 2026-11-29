@@ -4,6 +4,9 @@ import CoreGraphics
 import Foundation
 
 import ArilsCore
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
 
 /// Heuristic face-layout estimator tuned for anime/illustration characters,
 /// where Apple Vision's photo-trained face detection usually fails.
@@ -23,10 +26,42 @@ import ArilsCore
 ///    lowering `confidence` so the composite can prefer another algorithm.
 public struct AnimeFaceEstimator: FaceLayoutEstimating {
     public var estimatorSourceLabel: String { "Illustration heuristic" }
+    /// `.automatic` uses the shared Rust core (castor-rig) when it is linked.
+    public var backend: CoreBackend = .automatic
+
     public init() {}
+
+    public init(backend: CoreBackend) {
+        self.backend = backend
+    }
+
 
     public func estimateLayout(context: AnalysisContext, subjectMask: FloatPlane) async -> FaceLayout? {
         let bitmap = context.analysis
+        #if CASTOR_RUST_CORE
+        if backend.runsRust {
+            var rects = [Double](repeating: 0, count: 16)
+            var confidence: Float = 0, found: UInt8 = 0
+            let values = subjectMask.values.isEmpty ? [Float(0)] : subjectMask.values
+            let status = bitmap.pixels.withUnsafeBufferPointer { p in
+                values.withUnsafeBufferPointer { m in
+                    rects.withUnsafeMutableBufferPointer { r in
+                        castor_rig_estimate_face(p.baseAddress, p.count, UInt32(bitmap.width), UInt32(bitmap.height),
+                                                 m.baseAddress, UInt32(subjectMask.width), UInt32(subjectMask.height),
+                                                 r.baseAddress, &confidence, &found)
+                    }
+                }
+            }
+            if status == 0 {
+                guard found != 0 else { return nil }
+                func rect(_ k: Int) -> CGRect {
+                    CGRect(x: rects[k * 4], y: rects[k * 4 + 1], width: rects[k * 4 + 2], height: rects[k * 4 + 3])
+                }
+                return FaceLayout(headRect: rect(0), eyeLeftRect: rect(1), eyeRightRect: rect(2), mouthRect: rect(3),
+                                  confidence: confidence).scaled(by: context.scaleToOriginal)
+            }
+        }
+        #endif
         let width = bitmap.width
         let height = bitmap.height
         guard width > 8, height > 8 else { return nil }

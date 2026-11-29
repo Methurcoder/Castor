@@ -259,7 +259,7 @@ private func regressionLayout(marker: CGFloat, confidence: Float) -> FaceLayout 
     )
 }
 
-private enum WideHairFace {
+enum WideHairFace {
     static let eyeLeftCenter = SIMD2<Float>(125, 85)
     static let eyeRightCenter = SIMD2<Float>(175, 85)
     static let mouthCenter = SIMD2<Float>(150, 115)
