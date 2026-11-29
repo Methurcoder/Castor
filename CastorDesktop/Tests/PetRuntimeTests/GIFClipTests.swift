@@ -15,11 +15,11 @@ import ImageIO
         canvas.bgra[i] = shade; canvas.bgra[i + 1] = shade; canvas.bgra[i + 2] = shade; canvas.bgra[i + 3] = 255
     }
     let original = canvas
-    var writer = GIFStream(width: 256, height: 256)
-    writer.append(canvas, delay: 5)
+    var writer = try GIFStream(width: 256, height: 256)
+    try writer.append(canvas, delay: 5)
     for i in stride(from: 0, to: canvas.bgra.count, by: 4) { for c in 0..<3 { canvas.bgra[i + c] = 255 - canvas.bgra[i + c] } }
-    writer.append(canvas, delay: 5)
-    let gif = writer.finish()
+    try writer.append(canvas, delay: 5)
+    let gif = try writer.finish()
     #expect(gif.prefix(6) == Data("GIF89a".utf8) && gif.last == 0x3B)
 #if canImport(ImageIO)
     let decoded = try #require(CGImageSourceCreateWithData(gif as CFData, nil))
@@ -42,6 +42,38 @@ import ImageIO
         try Data(canvas.bgra).write(to: root.appendingPathComponent("frame-1.bgra"), options: .atomic)
     }
 }
+
+#if CASTOR_RUST_CORE
+@Test func rustAndSwiftGIFBackendsProduceIdenticalBytes() throws {
+    var canvas = PetCanvas(width: 96, height: 64)
+    var generator: UInt32 = 0x9e3779b9
+    for i in stride(from: 0, to: canvas.bgra.count, by: 4) {
+        generator ^= generator << 13
+        generator ^= generator >> 17
+        generator ^= generator << 5
+        canvas.bgra[i] = UInt8(truncatingIfNeeded: generator)
+        canvas.bgra[i + 1] = UInt8(truncatingIfNeeded: generator >> 8)
+        canvas.bgra[i + 2] = UInt8(truncatingIfNeeded: generator >> 16)
+        canvas.bgra[i + 3] = 255
+    }
+
+    func encode(_ backend: GIFStream.Backend) throws -> Data {
+        let writer = try GIFStream(width: canvas.width, height: canvas.height, backend: backend)
+        #expect(writer.usesRust == (backend == .rust))
+        try writer.append(canvas, delay: 5)
+        var inverted = canvas
+        for i in stride(from: 0, to: inverted.bgra.count, by: 4) {
+            for c in 0..<3 { inverted.bgra[i + c] = 255 - inverted.bgra[i + c] }
+        }
+        try writer.append(inverted, delay: 7)
+        return try writer.finish()
+    }
+
+    let swiftData = try encode(.swift)
+    let rustData = try encode(.rust)
+    #expect(swiftData == rustData)
+}
+#endif
 
 @Test func gifShareURLContainsNoAutomaticMediaUpload() {
     let components = URLComponents(url: PetGIFClip.sharingURL(), resolvingAgainstBaseURL: false)

@@ -24,12 +24,21 @@ jobs:
   windows:
     runs-on: windows-2022
     timeout-minutes: 30
+    env:
+      CASTOR_RUST_CORE: "1"
     steps:
       - uses: actions/checkout@v6
       - uses: compnerd/gha-setup-swift@bbae8ce86bac5a3449f3992b3d88bc4ca25f2057 # pinned setup-swift
         with:
           swift-version: swift-6.4.1-release
           swift-build: 6.4.1-RELEASE
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-15
+        with:
+          toolchain: stable
+      - name: Test the Rust GIF core
+        run: cargo test --manifest-path CastorCoreRS/Cargo.toml
+      - name: Stage the Rust static library
+        run: python scripts/build-castor-core-rs.py
       - name: Test portable archive loading and rendering
         run: swift test --package-path CastorDesktop --scratch-path "$env:RUNNER_TEMP/CastorDesktop"
       - name: Check packaging and Windows downloader offline
@@ -106,6 +115,7 @@ jobs:
     timeout-minutes: 60
     env:
       CASTOR_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
+      CASTOR_RUST_CORE: "1"
     steps:
       - uses: actions/checkout@v6
       - uses: compnerd/gha-setup-swift@bbae8ce86bac5a3449f3992b3d88bc4ca25f2057
@@ -115,6 +125,13 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-15
+        with:
+          toolchain: stable
+      - name: Test the Rust GIF core
+        run: cargo test --manifest-path CastorCoreRS/Cargo.toml
+      - name: Stage the Rust static library
+        run: python scripts/build-castor-core-rs.py
       - name: Test shared rigging and installer behavior
         run: swift test --package-path CastorDesktop --scratch-path "$env:RUNNER_TEMP/CastorDesktop"
       - name: Test packaging and speech contracts without model downloads

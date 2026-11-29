@@ -6,6 +6,7 @@ notarization must be performed after assembling all nested resources.
 """
 import argparse
 import importlib.util
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -37,9 +38,16 @@ def main():
     setup_output = scratch/'gui-setup-candidate'
     if setup_output.exists():
         raise ValueError('Choose a new scratch folder; existing setup candidate is retained')
+    build_env = os.environ.copy()
+    if sys.platform == 'win32':
+        # Stage the shared Rust GIF core before either Swift build so the
+        # setup and pet executables use the same backend.
+        subprocess.run([sys.executable, str(ROOT/'scripts/build-castor-core-rs.py')], check=True)
+        build_env['CASTOR_RUST_CORE'] = '1'
     subprocess.run([sys.executable, str(ROOT/'scripts/build-castor-setup.py'), '--output', str(setup_output),
                     '--scratch', str(scratch/'desktop'), '--arch', args.arch,
-                    *[value for directory in args.runtime_dir for value in ('--runtime-dir',str(directory))]], check=True)
+                    *[value for directory in args.runtime_dir for value in ('--runtime-dir',str(directory))]], check=True,
+                   env=build_env)
     if sys.platform == 'darwin':
         subprocess.run(['xcodebuild','-project',str(ROOT/'Castor/Castor.xcodeproj'),'-scheme','Castor',
             '-configuration','Release','-destination','generic/platform=macOS','-derivedDataPath',str(scratch/'app'),
@@ -74,9 +82,9 @@ def main():
         shutil.move(str(stage),output)
     elif sys.platform == 'win32':
         subprocess.run(['swift','build','--package-path',str(ROOT/'CastorDesktop'),'--scratch-path',str(scratch/'desktop'),
-            '-c','release','--product','CastorPet'],check=True)
+            '-c','release','--product','CastorPet'],check=True,env=build_env)
         bin_path=Path(subprocess.check_output(['swift','build','--package-path',str(ROOT/'CastorDesktop'),'--scratch-path',str(scratch/'desktop'),
-            '-c','release','--show-bin-path'],text=True).strip())
+            '-c','release','--show-bin-path'],text=True,env=build_env).strip())
         stage=scratch/'app-candidate';stage.mkdir()
         SETUP.windows_runtime(['CastorPet.exe','CastorSetup.exe'],stage,bin_path,args.runtime_dir)
         for name in ('LICENSE','THIRD_PARTY_NOTICES.md'):shutil.copy2(ROOT/name,stage/name)

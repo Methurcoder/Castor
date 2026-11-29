@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Build the shared Rust core and stage its static library for SwiftPM.
+
+The Swift package only links the Rust core when CASTOR_RUST_CORE=1 is set in
+the environment. Without it the pure Swift fallback is used, so developers who
+do not have a Rust toolchain can still build and test the app.
+
+This script never uploads or publishes anything.
+"""
+import argparse
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+MANIFEST = ROOT / "CastorCoreRS" / "Cargo.toml"
+STAGE = ROOT / "CastorDesktop" / "Sources" / "CCastorGIF"
+STAGE_LIB = STAGE / "lib"
+STAGE_HEADER = STAGE / "include" / "castor_gif.h"
+RUST_HEADER = ROOT / "CastorCoreRS" / "include" / "castor_gif.h"
+
+
+def find_cargo(explicit: str | None) -> str:
+    if explicit:
+        return explicit
+    cargo = shutil.which("cargo")
+    if cargo:
+        return cargo
+    local = Path.home() / ".cargo" / "bin" / ("cargo.exe" if sys.platform == "win32" else "cargo")
+    if local.is_file():
+        return str(local)
+    raise SystemExit("cargo was not found. Install Rust or pass --cargo.")
+
+
+def static_library_name(target: str | None) -> str:
+    if target and "windows" in target and "msvc" in target:
+        return "castor_gif.lib"
+    if sys.platform == "win32":
+        return "castor_gif.lib"
+    return "libcastor_gif.a"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cargo", help="Path to cargo")
+    parser.add_argument("--target", help="Rust target triple (defaults to the host)")
+    parser.add_argument("--debug", action="store_true", help="Build the debug profile")
+    args = parser.parse_args()
+
+    cargo = find_cargo(args.cargo)
+    profile = "debug" if args.debug else "release"
+    command = [cargo, "build", "--manifest-path", str(MANIFEST)]
+    if not args.debug:
+        command.append("--release")
+    if args.target:
+        command += ["--target", args.target]
+    subprocess.run(command, check=True, cwd=ROOT / "CastorCoreRS")
+
+    target_root = ROOT / "CastorCoreRS" / "target"
+    if args.target:
+        target_root = target_root / args.target
+    library = target_root / profile / static_library_name(args.target)
+    if not library.is_file():
+        raise SystemExit(f"Rust static library was not produced: {library}")
+
+    STAGE_LIB.mkdir(parents=True, exist_ok=True)
+    for stale in ("libcastor_gif.a", "castor_gif.lib"):
+        path = STAGE_LIB / stale
+        if path.exists() and path.name != library.name:
+            path.unlink()
+    shutil.copy2(library, STAGE_LIB / library.name)
+
+    STAGE_HEADER.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(RUST_HEADER, STAGE_HEADER)
+
+    print(f"Staged {library.name} in {STAGE_LIB}")
+    print("Build Swift with CASTOR_RUST_CORE=1 to link the Rust backend.")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,8 +1,181 @@
 import Foundation
 
-/// Independent GIF89a writer. Palette reduction and LZW run locally; no helpers.
-/// Format reference: https://www.w3.org/Graphics/GIF/spec-gif89a.txt
-struct GIFStream {
+#if CASTOR_RUST_CORE
+import CCastorGIF
+#endif
+
+/// GIF89a writer. Uses the shared Rust core when it is linked, otherwise the
+/// pure Swift fallback. Both backends are expected to produce identical bytes;
+/// `PetRuntimeTests` compares them on every platform where Rust is enabled.
+final class GIFStream {
+    enum Backend: Equatable {
+        case automatic
+        case swift
+        case rust
+    }
+
+    enum StreamError: Error, Equatable {
+        case invalidDimensions
+        case invalidCanvas
+        case backendUnavailable
+        case finished
+        case backendFailure(Int32)
+    }
+
+    let width: Int
+    let height: Int
+    private var implementation: Implementation
+
+    private enum Implementation {
+        case swift(SwiftGIFWriter)
+        #if CASTOR_RUST_CORE
+        case rust(RustGIFWriter)
+        #endif
+    }
+
+    init(width: Int, height: Int, backend: Backend = .automatic) throws {
+        guard width > 0, height > 0,
+              width <= Int(UInt16.max), height <= Int(UInt16.max) else {
+            throw StreamError.invalidDimensions
+        }
+        self.width = width
+        self.height = height
+
+        #if CASTOR_RUST_CORE
+        if backend != .swift {
+            do {
+                implementation = .rust(try RustGIFWriter(width: width, height: height))
+                return
+            } catch {
+                if backend == .rust { throw error }
+            }
+        }
+        #else
+        if backend == .rust { throw StreamError.backendUnavailable }
+        #endif
+
+        implementation = .swift(SwiftGIFWriter(width: width, height: height))
+    }
+
+    var usesRust: Bool {
+        #if CASTOR_RUST_CORE
+        if case .rust = implementation { return true }
+        #endif
+        return false
+    }
+
+    /// Encoded bytes so far, excluding the final trailer.
+    var byteCount: Int {
+        switch implementation {
+        case .swift(let writer):
+            return writer.data.count
+        #if CASTOR_RUST_CORE
+        case .rust(let writer):
+            return writer.byteCount
+        #endif
+        }
+    }
+
+    @discardableResult
+    func append(_ canvas: PetCanvas, delay: Int) throws -> PetCanvas {
+        guard canvas.width == width, canvas.height == height else {
+            throw StreamError.invalidCanvas
+        }
+        switch implementation {
+        case .swift(var writer):
+            let preview = writer.append(canvas, delay: delay)
+            implementation = .swift(writer)
+            return preview
+        #if CASTOR_RUST_CORE
+        case .rust(let writer):
+            return try writer.append(canvas, delay: delay)
+        #endif
+        }
+    }
+
+    func finish() throws -> Data {
+        switch implementation {
+        case .swift(var writer):
+            let data = writer.finish()
+            implementation = .swift(writer)
+            return data
+        #if CASTOR_RUST_CORE
+        case .rust(let writer):
+            return try writer.finish()
+        #endif
+        }
+    }
+}
+
+#if CASTOR_RUST_CORE
+/// Thin owner of the Rust `CastorGifWriter` handle.
+private final class RustGIFWriter {
+    private let handle: OpaquePointer
+    private let width: Int
+    private let height: Int
+    private var finished = false
+
+    init(width: Int, height: Int) throws {
+        var created: OpaquePointer?
+        let status = castor_gif_writer_create(UInt32(width), UInt32(height), &created)
+        guard status == Int32(CASTOR_GIF_OK), let created else {
+            throw GIFStream.StreamError.backendFailure(status)
+        }
+        self.handle = created
+        self.width = width
+        self.height = height
+    }
+
+    deinit {
+        castor_gif_writer_destroy(handle)
+    }
+
+    var byteCount: Int {
+        Int(castor_gif_writer_size(handle))
+    }
+
+    func append(_ canvas: PetCanvas, delay: Int) throws -> PetCanvas {
+        guard !finished else { throw GIFStream.StreamError.finished }
+        guard canvas.width == width, canvas.height == height else {
+            throw GIFStream.StreamError.invalidCanvas
+        }
+        var preview = PetCanvas(width: width, height: height)
+        let status = canvas.bgra.withUnsafeBytes { source in
+            preview.bgra.withUnsafeMutableBytes { destination in
+                castor_gif_writer_append(
+                    handle,
+                    source.bindMemory(to: UInt8.self).baseAddress,
+                    source.count,
+                    UInt16(clamping: delay),
+                    destination.bindMemory(to: UInt8.self).baseAddress,
+                    destination.count
+                )
+            }
+        }
+        guard status == Int32(CASTOR_GIF_OK) else {
+            throw GIFStream.StreamError.backendFailure(status)
+        }
+        return preview
+    }
+
+    func finish() throws -> Data {
+        guard !finished else { throw GIFStream.StreamError.finished }
+        var data: UnsafeMutablePointer<UInt8>?
+        var length = 0
+        let status = castor_gif_writer_finish(handle, &data, &length)
+        guard status == Int32(CASTOR_GIF_OK), let data else {
+            throw GIFStream.StreamError.backendFailure(status)
+        }
+        defer { castor_gif_buffer_free(data, length) }
+        finished = true
+        return Data(bytes: data, count: length)
+    }
+}
+#endif
+
+/// The original pure-Swift implementation, kept as the fallback and as the
+/// byte-for-byte reference for the Rust core.
+private struct SwiftGIFWriter {
     private(set) var data: Data
     let width: Int, height: Int
     init(width: Int, height: Int) {

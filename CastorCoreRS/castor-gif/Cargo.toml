@@ -1,0 +1,11 @@
+[package]
+name = "castor-gif"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Shared GIF89a encoder for Castor (macOS and Windows)"
+publish = false
+
+[lib]
+name = "castor_gif"
+crate-type = ["staticlib", "rlib"]
