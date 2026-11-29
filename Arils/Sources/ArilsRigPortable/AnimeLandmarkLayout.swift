@@ -2,6 +2,9 @@
 import CoreGraphics
 #endif
 import Foundation
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
 
 /// Face layout from the anime face detector's box and 28 landmarks: the
 /// calibrated mapping onto the rectangles an annotator would draw. Shared by
@@ -75,7 +78,13 @@ public enum AnimeLandmarkLayout {
         }
     }
 
-    public static func layout(width: CGFloat, height: CGFloat, faces: [Detection], minimumDetectionScore: Float) -> FaceLayout? {
+    public static func layout(
+        width: CGFloat,
+        height: CGFloat,
+        faces: [Detection],
+        minimumDetectionScore: Float,
+        backend: CoreBackend = .automatic
+    ) -> FaceLayout? {
         guard width > 0, height > 0 else { return nil }
         guard let face = faces
             .filter({ $0.score >= minimumDetectionScore })
@@ -83,6 +92,45 @@ public enum AnimeLandmarkLayout {
             face.bbox.count >= 4,
             face.keypoints.count == Landmarks.count
         else { return nil }
+
+        #if CASTOR_RUST_CORE
+        if backend.runsRust, face.keypoints.allSatisfy({ $0.count >= 2 }) {
+            var flat: [Double] = []
+            flat.reserveCapacity(Landmarks.count * 3)
+            for entry in face.keypoints {
+                flat.append(Double(entry[0]))
+                flat.append(Double(entry[1]))
+                flat.append(entry.count > 2 ? Double(entry[2]) : 1)
+            }
+            let bbox: [Double] = [Double(face.bbox[0]), Double(face.bbox[1]), Double(face.bbox[2]), Double(face.bbox[3])]
+            var rects = [Double](repeating: 0, count: 16)
+            var confidence: Float = 0
+            var found: UInt8 = 0
+            let status = bbox.withUnsafeBufferPointer { b in
+                flat.withUnsafeBufferPointer { p in
+                    rects.withUnsafeMutableBufferPointer { r in
+                        castor_rig_landmark_layout(Double(width), Double(height), b.baseAddress, p.baseAddress,
+                                                   r.baseAddress, &confidence, &found)
+                    }
+                }
+            }
+            if status == 0 {
+                guard found != 0 else { return nil }
+                func rect(_ k: Int) -> CGRect {
+                    CGRect(x: rects[k * 4], y: rects[k * 4 + 1], width: rects[k * 4 + 2], height: rects[k * 4 + 3])
+                }
+                func point(_ index: Int) -> CGPoint {
+                    CGPoint(x: face.keypoints[index][0], y: face.keypoints[index][1])
+                }
+                return FaceLayout(
+                    headRect: rect(0), eyeLeftRect: rect(1), eyeRightRect: rect(2), mouthRect: rect(3),
+                    confidence: confidence,
+                    eyeLeftLandmarks: Landmarks.eyeLeft.map(point),
+                    eyeRightLandmarks: Landmarks.eyeRight.map(point)
+                )
+            }
+        }
+        #endif
 
         let points = face.keypoints.compactMap { entry -> (point: CGPoint, score: Float)? in
             guard entry.count >= 2, entry[0].isFinite, entry[1].isFinite else { return nil }

@@ -784,3 +784,118 @@ pub unsafe extern "C" fn castor_rig_estimate_face(
     }
     CASTOR_OK
 }
+
+use castor_rig::review;
+
+unsafe fn read_rects(rects: *const f64) -> [Rect; 4] {
+    let v = slice::from_raw_parts(rects, 16);
+    let r = |k: usize| Rect { x: v[k * 4], y: v[k * 4 + 1], w: v[k * 4 + 2], h: v[k * 4 + 3] };
+    [r(0), r(1), r(2), r(3)]
+}
+
+/// QualityPairInspector's pixel pass: 64-bin histogram and masked-pixel count.
+#[no_mangle]
+pub unsafe extern "C" fn castor_rig_quality_metrics(
+    pixels: *const u8,
+    pixel_length: usize,
+    width: u32,
+    height: u32,
+    mask: *const f32,
+    mask_width: u32,
+    mask_height: u32,
+    out_histogram: *mut f32,
+    out_masked_count: *mut f32,
+) -> i32 {
+    let (Some(b), Some(m)) = (bitmap(pixels, pixel_length, width, height), plane(mask, mask_width, mask_height)) else {
+        return CASTOR_INVALID_ARGUMENT;
+    };
+    if out_histogram.is_null() || out_masked_count.is_null() {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    let r = review::quality_metrics(&b, &m);
+    slice::from_raw_parts_mut(out_histogram, review::HISTOGRAM_BINS).copy_from_slice(&r.histogram);
+    *out_masked_count = r.masked_pixel_count;
+    CASTOR_OK
+}
+
+/// FaceLayoutReviewer.review: issue bits in declaration order and confidence.
+#[no_mangle]
+pub unsafe extern "C" fn castor_rig_review_face_layout(
+    rects: *const f64,
+    confidence: f32,
+    mask: *const f32,
+    mask_width: u32,
+    mask_height: u32,
+    image_width: i64,
+    image_height: i64,
+    out_issues: *mut u32,
+    out_confidence: *mut f32,
+) -> i32 {
+    let Some(m) = plane(mask, mask_width, mask_height) else {
+        return CASTOR_INVALID_ARGUMENT;
+    };
+    if rects.is_null() || out_issues.is_null() || out_confidence.is_null() {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    let (issues, c) = review::review(&read_rects(rects), confidence, &m, image_width, image_height);
+    *out_issues = issues;
+    *out_confidence = c;
+    CASTOR_OK
+}
+
+/// AnimeLandmarkLayout.layout for the chosen detection: `bbox` 4 doubles,
+/// `points` 28 (x, y, score) triples. Writes 16 rect doubles and confidence.
+#[no_mangle]
+pub unsafe extern "C" fn castor_rig_landmark_layout(
+    width: f64,
+    height: f64,
+    bbox: *const f64,
+    points: *const f64,
+    out_rects: *mut f64,
+    out_confidence: *mut f32,
+    out_found: *mut u8,
+) -> i32 {
+    if bbox.is_null() || points.is_null() || out_rects.is_null() || out_confidence.is_null() || out_found.is_null() {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    let b = slice::from_raw_parts(bbox, 4);
+    let p: Vec<[f64; 3]> =
+        slice::from_raw_parts(points, review::LANDMARK_COUNT * 3).chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
+    match review::landmark_layout(width, height, [b[0], b[1], b[2], b[3]], &p) {
+        Some(l) => {
+            let out = slice::from_raw_parts_mut(out_rects, 16);
+            for (k, r) in l.rects.iter().enumerate() {
+                out[k * 4..k * 4 + 4].copy_from_slice(&[r.x, r.y, r.w, r.h]);
+            }
+            *out_confidence = l.confidence;
+            *out_found = 1;
+        }
+        None => *out_found = 0,
+    }
+    CASTOR_OK
+}
+
+/// Bitmap.downscaled's area average into a caller-sized `out_pixels`
+/// (`new_width * new_height * 4` bytes).
+#[no_mangle]
+pub unsafe extern "C" fn castor_rig_area_downscale(
+    pixels: *const u8,
+    pixel_length: usize,
+    width: u32,
+    height: u32,
+    new_width: u32,
+    new_height: u32,
+    out_pixels: *mut u8,
+    out_length: usize,
+) -> i32 {
+    let Some(b) = bitmap(pixels, pixel_length, width, height) else {
+        return CASTOR_INVALID_ARGUMENT;
+    };
+    let (nw, nh) = (new_width as usize, new_height as usize);
+    if nw == 0 || nh == 0 || out_pixels.is_null() || out_length != nw * nh * 4 {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    let r = b.area_downscaled(nw, nh);
+    slice::from_raw_parts_mut(out_pixels, out_length).copy_from_slice(&r.pixels);
+    CASTOR_OK
+}

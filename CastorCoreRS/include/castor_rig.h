@@ -181,6 +181,28 @@ int32_t castor_rig_estimate_face(const uint8_t *pixels, size_t pixel_length, uin
                                  const float *mask, uint32_t mask_width, uint32_t mask_height,
                                  double *out_rects, float *out_confidence, uint8_t *out_found);
 
+/// QualityPairInspector's pixel pass: writes the 64-bin normalized straight-RGB
+/// histogram and the count of mask values >= 0.5.
+int32_t castor_rig_quality_metrics(const uint8_t *pixels, size_t pixel_length, uint32_t width, uint32_t height,
+                                   const float *mask, uint32_t mask_width, uint32_t mask_height,
+                                   float *out_histogram, float *out_masked_count);
+
+/// FaceLayoutReviewer.review: `rects` head, left eye, right eye, mouth (16
+/// doubles, original pixels). `out_issues` bit i = FaceLayoutReviewIssue case i.
+int32_t castor_rig_review_face_layout(const double *rects, float confidence,
+                                      const float *mask, uint32_t mask_width, uint32_t mask_height,
+                                      int64_t image_width, int64_t image_height,
+                                      uint32_t *out_issues, float *out_confidence);
+
+/// AnimeLandmarkLayout.layout for the chosen detection: `bbox` x1,y1,x2,y2 and
+/// 28 (x, y, score) `points`. Writes 16 rect doubles; `out_found` 0 = nil.
+int32_t castor_rig_landmark_layout(double width, double height, const double *bbox, const double *points,
+                                   double *out_rects, float *out_confidence, uint8_t *out_found);
+
+/// Bitmap.downscaled's area average: `out_pixels` holds new_width*new_height*4.
+int32_t castor_rig_area_downscale(const uint8_t *pixels, size_t pixel_length, uint32_t width, uint32_t height,
+                                  uint32_t new_width, uint32_t new_height, uint8_t *out_pixels, size_t out_length);
+
 #ifdef __cplusplus
 }
 #endif

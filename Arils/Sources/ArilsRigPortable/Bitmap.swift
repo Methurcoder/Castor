@@ -2,6 +2,9 @@
 import CoreGraphics
 #endif
 import Foundation
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
 #if canImport(simd)
 import simd
 #endif
@@ -96,13 +99,25 @@ public struct Bitmap: Sendable {
     }
 
     /// Area-averaged downscale so the longest side is at most `maxDimension`.
-    public func downscaled(maxDimension: Int) -> Bitmap {
+    /// `.automatic` uses the shared Rust core (castor-rig) when it is linked.
+    public func downscaled(maxDimension: Int, backend: CoreBackend = .automatic) -> Bitmap {
         let longest = max(width, height)
         guard longest > maxDimension, maxDimension > 0 else { return self }
         let ratio = Double(maxDimension) / Double(longest)
         let newWidth = max(1, Int((Double(width) * ratio).rounded()))
         let newHeight = max(1, Int((Double(height) * ratio).rounded()))
         var result = Bitmap(width: newWidth, height: newHeight)
+        #if CASTOR_RUST_CORE
+        if backend.runsRust {
+            let status = pixels.withUnsafeBufferPointer { p in
+                result.pixels.withUnsafeMutableBufferPointer { o in
+                    castor_rig_area_downscale(p.baseAddress, p.count, UInt32(width), UInt32(height),
+                                              UInt32(newWidth), UInt32(newHeight), o.baseAddress, o.count)
+                }
+            }
+            if status == 0 { return result }
+        }
+        #endif
         for y in 0..<newHeight {
             let sourceY0 = y * height / newHeight
             let sourceY1 = max(sourceY0 + 1, (y + 1) * height / newHeight)

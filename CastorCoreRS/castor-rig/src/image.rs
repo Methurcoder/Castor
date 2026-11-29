@@ -56,6 +56,35 @@ impl Bitmap {
         ]
     }
 
+    /// `Bitmap.downscaled`'s area average onto `new_width` x `new_height`
+    /// (the caller picks the size, as Swift does from `maxDimension`).
+    pub fn area_downscaled(&self, new_width: usize, new_height: usize) -> Bitmap {
+        let mut result = Bitmap::empty(new_width, new_height);
+        let (w, h) = (self.width, self.height);
+        for y in 0..new_height {
+            let sy0 = y * h / new_height;
+            let sy1 = (sy0 + 1).max((y + 1) * h / new_height);
+            for x in 0..new_width {
+                let sx0 = x * w / new_width;
+                let sx1 = (sx0 + 1).max((x + 1) * w / new_width);
+                let mut sum = [0f32; 4];
+                let mut count = 0f32;
+                for sy in sy0..sy1 {
+                    for sx in sx0..sx1 {
+                        let p = self.rgba(sx as i64, sy as i64);
+                        for k in 0..4 {
+                            sum[k] += p[k];
+                        }
+                        count += 1.0;
+                    }
+                }
+                let d = smax(1.0, count);
+                result.set_rgba(x as i64, y as i64, [sum[0] / d, sum[1] / d, sum[2] / d, sum[3] / d]);
+            }
+        }
+        result
+    }
+
     /// `setRGBA`: clamp to 0...1 and round to bytes.
     #[inline(always)]
     pub fn set_rgba(&mut self, x: i64, y: i64, v: V4) {

@@ -2,6 +2,9 @@
 import CoreGraphics
 #endif
 import Foundation
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
 
 /// Reasons an automatically estimated face layout deserves a human check.
 /// These are deliberately data-only so the host app can localize the message.
@@ -171,8 +174,39 @@ public enum FaceLayoutReviewer {
         subjectMask: FloatPlane,
         imageWidth: Int,
         imageHeight: Int,
-        approvalPolicy: FaceLayoutApprovalPolicy = .manualOnly
+        approvalPolicy: FaceLayoutApprovalPolicy = .manualOnly,
+        backend: CoreBackend = .automatic
     ) -> FaceLayoutReview {
+        #if CASTOR_RUST_CORE
+        let rects = [layout.headRect, layout.eyeLeftRect, layout.eyeRightRect, layout.mouthRect]
+        let finite = rects.allSatisfy { r in
+            !r.isNull && r.origin.x.isFinite && r.origin.y.isFinite && r.width.isFinite && r.height.isFinite
+        }
+        if backend.runsRust, finite {
+            var flat: [Double] = []
+            for r in rects {
+                flat.append(Double(r.origin.x)); flat.append(Double(r.origin.y))
+                flat.append(Double(r.size.width)); flat.append(Double(r.size.height))
+            }
+            var bits: UInt32 = 0
+            var confidence: Float = 0
+            let values = subjectMask.values.isEmpty ? [Float(0)] : subjectMask.values
+            let status = flat.withUnsafeBufferPointer { f in
+                values.withUnsafeBufferPointer { m in
+                    castor_rig_review_face_layout(f.baseAddress, layout.confidence,
+                                                  m.baseAddress, UInt32(subjectMask.width), UInt32(subjectMask.height),
+                                                  Int64(imageWidth), Int64(imageHeight), &bits, &confidence)
+                }
+            }
+            if status == 0 {
+                var issues: [FaceLayoutReviewIssue] = []
+                for (index, issue) in FaceLayoutReviewIssue.allCases.enumerated() where bits & (1 << UInt32(index)) != 0 {
+                    issues.append(issue)
+                }
+                return FaceLayoutReview(confidence: confidence, issues: issues, approvalPolicy: approvalPolicy)
+            }
+        }
+        #endif
         let imageRect = CGRect(x: 0, y: 0, width: imageWidth, height: imageHeight)
         let subjectRect = subjectBounds(
             subjectMask,

@@ -10,6 +10,7 @@ pub mod image;
 pub mod integrity;
 pub mod layers;
 pub mod plan;
+pub mod review;
 pub mod mask_fusion;
 pub mod mask_refinement;
 pub mod subject_mask;
