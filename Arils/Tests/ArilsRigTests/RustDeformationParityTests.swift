@@ -17,32 +17,39 @@ private func everyOpRig() -> AvatarRig {
     let mouth = CGRect(x: 135, y: 135, width: 30, height: 12)
     let hair = CGRect(x: 60, y: 20, width: 180, height: 220)
 
+    let bodyOps: [DeformationOp] = [
+        .scale(parameter: .breath, pivot: SIMD2(0.5, 1), gainX: 0.01, gainY: 0.02),
+        .rotate(parameter: .bodyAngleZ, pivot: SIMD2(0.5, 1), degreesPerUnit: 1),
+        .translate(parameter: .bodyAngleX, gainX: 0.004, gainY: 0),
+    ]
     var body = AvatarPart(id: "body", kind: .body, rect: bodyRect, pivot: SIMD2(0.5, 1), zOrder: 0,
-                          mesh: .grid(rect: bodyRect, columns: 6, rows: 8),
-                          deformations: [
-                              .scale(parameter: .breath, pivot: SIMD2(0.5, 1), gainX: 0.01, gainY: 0.02),
-                              .rotate(parameter: .bodyAngleZ, pivot: SIMD2(0.5, 1), degreesPerUnit: 1),
-                              .translate(parameter: .bodyAngleX, gainX: 0.004, gainY: 0),
-                          ])
+                          mesh: .grid(rect: bodyRect, columns: 6, rows: 8), deformations: bodyOps)
     body.mesh.depths = body.mesh.vertices.indices.map { Float($0 % 7) * 2.5 }
 
+    // Built in small typed steps: the CI compiler times out on one literal.
+    var keys: [WarpKeyformKey] = []
+    for x: Float in [-30, 0, 30] {
+        for y: Float in [-15, 0, 15] {
+            var offsets: [SIMD2<Float>] = []
+            for vertex in 0..<81 {
+                let dx: Float = x * 0.01 * Float(vertex % 5)
+                let dy: Float = y * 0.02
+                offsets.append(SIMD2(dx, dy))
+            }
+            keys.append(WarpKeyformKey(parameterXValue: x, parameterYValue: y, vertexOffsets: offsets))
+        }
+    }
+    let fringe = CGRect(x: 0.1, y: 0, width: 0.8, height: 0.35)
+    var headOps: [DeformationOp] = []
+    headOps.append(.rotate3D(parameter: .angleX, axis: .y, pivot: SIMD3(0.5, 0.95, 0), degreesPerUnit: 1))
+    headOps.append(.rotate3D(parameter: .angleY, axis: .x, pivot: SIMD3(0.5, 0.95, 0), degreesPerUnit: -1))
+    headOps.append(.translate(parameter: .angleY, gainX: 0, gainY: -0.003))
+    headOps.append(.rotate(parameter: .angleZ, pivot: SIMD2(0.5, 0.95), degreesPerUnit: 1))
+    headOps.append(.perspectiveShift(parameterX: .angleX, parameterY: .angleY, strength: 0.05))
+    headOps.append(.regionSway(parameter: .hairFrontSway, region: fringe, axis: .horizontal, profile: .bell, gain: 0.04))
+    headOps.append(.warpKeyform(parameterX: .angleX, parameterY: .angleY, keys: keys))
     var head = AvatarPart(id: "head", kind: .head, parentID: "body", rect: headRect, pivot: SIMD2(0.5, 0.95), zOrder: 1,
-                          mesh: .grid(rect: headRect, columns: 8, rows: 8),
-                          deformations: [
-                              .rotate3D(parameter: .angleX, axis: .y, pivot: SIMD3(0.5, 0.95, 0), degreesPerUnit: 1),
-                              .rotate3D(parameter: .angleY, axis: .x, pivot: SIMD3(0.5, 0.95, 0), degreesPerUnit: -1),
-                              .translate(parameter: .angleY, gainX: 0, gainY: -0.003),
-                              .rotate(parameter: .angleZ, pivot: SIMD2(0.5, 0.95), degreesPerUnit: 1),
-                              .perspectiveShift(parameterX: .angleX, parameterY: .angleY, strength: 0.05),
-                              .regionSway(parameter: .hairFrontSway, region: CGRect(x: 0.1, y: 0, width: 0.8, height: 0.35),
-                                          axis: .horizontal, profile: .bell, gain: 0.04),
-                              .warpKeyform(parameterX: .angleX, parameterY: .angleY, keys: [-30, 0, 30].flatMap { x in
-                                  [-15, 0, 15].map { y in
-                                      WarpKeyformKey(parameterXValue: Float(x), parameterYValue: Float(y),
-                                                     vertexOffsets: (0..<81).map { SIMD2(Float(x) * 0.01 * Float($0 % 5), Float(y) * 0.02) })
-                                  }
-                              }),
-                          ])
+                          mesh: .grid(rect: headRect, columns: 8, rows: 8), deformations: headOps)
     head.mesh.depths = head.mesh.vertices.indices.map { 18 + Float(($0 * 7) % 11) * 3 }
 
     func card(_ id: String, _ kind: PartKind, _ rect: CGRect, _ ops: [DeformationOp]) -> AvatarPart {
@@ -51,18 +58,24 @@ private func everyOpRig() -> AvatarRig {
         part.mesh.depths = part.mesh.vertices.indices.map { 30 + Float($0) }
         return part
     }
-    let parts = [
-        AvatarPart(id: "hairBack", kind: .hairBack, rect: hair, zOrder: -1, mesh: .grid(rect: hair, columns: 5, rows: 6),
-                   deformations: [.regionSway(parameter: .hairBackSway, region: CGRect(x: 0, y: 0.3, width: 1, height: 0.7),
-                                              axis: .horizontal, profile: .rampDown, gain: 0.06),
-                                  .regionSway(parameter: .hairBackSway, region: CGRect(x: 0, y: 0, width: 1, height: 0.5),
-                                              axis: .vertical, profile: .rampUp, gain: 0.02)]),
-        body, head,
-        card("eyeLeft", .eyeLeft, eyeL, [.scale(parameter: .eyeLeftOpen, pivot: SIMD2(0.5, 0.6), gainX: 0, gainY: 1)]),
-        card("eyeRight", .eyeRight, eyeR, [.scale(parameter: .eyeRightOpen, pivot: SIMD2(0.5, 0.6), gainX: 0, gainY: 1)]),
-        card("mouth", .mouth, mouth, [.scale(parameter: .mouthOpen, pivot: SIMD2(0.5, 0.3), gainX: 0.1, gainY: 1.5),
-                                      .translate(parameter: "customUnknown", gainX: 0.2, gainY: 0)]),
+    let hairOps: [DeformationOp] = [
+        .regionSway(parameter: .hairBackSway, region: CGRect(x: 0, y: 0.3, width: 1, height: 0.7),
+                    axis: .horizontal, profile: .rampDown, gain: 0.06),
+        .regionSway(parameter: .hairBackSway, region: CGRect(x: 0, y: 0, width: 1, height: 0.5),
+                    axis: .vertical, profile: .rampUp, gain: 0.02),
     ]
+    let hairBack = AvatarPart(id: "hairBack", kind: .hairBack, rect: hair, zOrder: -1,
+                              mesh: .grid(rect: hair, columns: 5, rows: 6), deformations: hairOps)
+    let eyeLeftOps: [DeformationOp] = [.scale(parameter: .eyeLeftOpen, pivot: SIMD2(0.5, 0.6), gainX: 0, gainY: 1)]
+    let eyeRightOps: [DeformationOp] = [.scale(parameter: .eyeRightOpen, pivot: SIMD2(0.5, 0.6), gainX: 0, gainY: 1)]
+    let mouthOps: [DeformationOp] = [
+        .scale(parameter: .mouthOpen, pivot: SIMD2(0.5, 0.3), gainX: 0.1, gainY: 1.5),
+        .translate(parameter: "customUnknown", gainX: 0.2, gainY: 0),
+    ]
+    var parts: [AvatarPart] = [hairBack, body, head]
+    parts.append(card("eyeLeft", .eyeLeft, eyeL, eyeLeftOps))
+    parts.append(card("eyeRight", .eyeRight, eyeR, eyeRightOps))
+    parts.append(card("mouth", .mouth, mouth, mouthOps))
     return AvatarRig(imageWidth: 300, imageHeight: 420, parts: parts, parameters: StandardParameters.all)
 }
 
@@ -73,20 +86,19 @@ private func everyOpRig() -> AvatarRig {
     var mismatched = 0
     for step in 0..<120 {
         let t = Float(step)
-        var parameters: [ParameterID: Float] = [
-            .angleX: sin(t * 0.21) * 32,
-            .angleY: cos(t * 0.17) * 16,
-            .angleZ: sin(t * 0.05) * 8,
-            .bodyAngleX: sin(t * 0.11) * 10,
-            .bodyAngleZ: cos(t * 0.07) * 6,
-            .breath: (sin(t * 0.3) + 1) / 2,
-            .hairFrontSway: sin(t * 0.4),
-            .hairBackSway: cos(t * 0.33),
-            .eyeLeftOpen: step % 17 == 0 ? 0 : 1,
-            .eyeRightOpen: step % 19 == 0 ? 0.1 : 1,
-            .mouthOpen: (sin(t * 0.9) + 1) / 2,
-            "customUnknown": t * 0.01,
-        ]
+        var parameters: [ParameterID: Float] = [:]
+        parameters[.angleX] = sin(t * 0.21) * 32
+        parameters[.angleY] = cos(t * 0.17) * 16
+        parameters[.angleZ] = sin(t * 0.05) * 8
+        parameters[.bodyAngleX] = sin(t * 0.11) * 10
+        parameters[.bodyAngleZ] = cos(t * 0.07) * 6
+        parameters[.breath] = (sin(t * 0.3) + 1) / 2
+        parameters[.hairFrontSway] = sin(t * 0.4)
+        parameters[.hairBackSway] = cos(t * 0.33)
+        parameters[.eyeLeftOpen] = step % 17 == 0 ? 0 : 1
+        parameters[.eyeRightOpen] = step % 19 == 0 ? 0.1 : 1
+        parameters[.mouthOpen] = (sin(t * 0.9) + 1) / 2
+        parameters["customUnknown"] = t * 0.01
         if step % 10 == 0 { parameters[.angleX] = .nan }
         if step % 15 == 0 { parameters.removeValue(forKey: .angleY) }
         if step % 30 == 0 { parameters = [:] }
