@@ -212,9 +212,10 @@ public enum PoseSweepValidator {
         rig: AvatarRig,
         plan: PoseSweepPlan = .supportedHead,
         alphaCoverageByPartID: [String: FloatPlane] = [:],
-        unknownCoverageByPartID: [String: FloatPlane] = [:]
+        unknownCoverageByPartID: [String: FloatPlane] = [:],
+        backend: CoreBackend = .automatic
     ) -> PoseSweepValidationResult {
-        let evaluator = DeformationEvaluator3D(rig: rig)
+        let evaluator = DeformationEvaluator3D(rig: rig, backend: backend)
         let reference = evaluator.evaluate(parameters: [:])
         var metricsByPose: [PoseSweepSample: RigIntegrityMetrics] = [:]
         metricsByPose.reserveCapacity(plan.samples.count)
@@ -230,7 +231,8 @@ public enum PoseSweepValidator {
                 referenceVertices: reference,
                 alphaCoverageByPartID: alphaCoverageByPartID,
                 unknownCoverageByPartID: unknownCoverageByPartID,
-                rasterResolution: plan.rasterResolution
+                rasterResolution: plan.rasterResolution,
+                backend: backend
             )
         }
 

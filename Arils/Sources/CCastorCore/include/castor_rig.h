@@ -135,6 +135,32 @@ int32_t castor_rig_occlusion_repair_mask(const uint8_t *pixels, size_t pixel_len
                                          const CastorLayerPlan *plan, uint8_t sharpen_mask_edges,
                                          uint8_t *out_pixels, size_t out_length, uint8_t *out_found);
 
+/// One part in draw order for the integrity measure. Vertex arrays are x, y
+/// pairs; null evaluated/reference = absent; null planes = none.
+typedef struct CastorIntegrityPart {
+    const float *uvs;
+    size_t uv_count;
+    const uint32_t *indices;
+    size_t index_count;
+    float opacity;
+    const float *evaluated;
+    size_t evaluated_count;
+    const float *reference;
+    size_t reference_count;
+    const float *alpha;
+    uint32_t alpha_width;
+    uint32_t alpha_height;
+    const float *unknown;
+    uint32_t unknown_width;
+    uint32_t unknown_height;
+} CastorIntegrityPart;
+
+/// RigIntegrityMetrics.measure (2D). Writes the inversion count and three
+/// areas (hole, ghost, unknown exposure).
+int32_t castor_rig_integrity(const CastorIntegrityPart *parts, size_t part_count, int64_t image_width,
+                             int64_t image_height, int64_t raster_resolution, int64_t *out_inversions,
+                             float *out_areas);
+
 #ifdef __cplusplus
 }
 #endif

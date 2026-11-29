@@ -595,3 +595,74 @@ pub unsafe extern "C" fn castor_rig_occlusion_repair_mask(
     }
     CASTOR_OK
 }
+
+use castor_rig::integrity::{self, IntegrityPart};
+
+/// Mirrors `CastorIntegrityPart` in castor_rig.h; arrays are x, y pairs.
+#[repr(C)]
+pub struct CastorIntegrityPart {
+    pub uvs: *const f32,
+    pub uv_count: usize,
+    pub indices: *const u32,
+    pub index_count: usize,
+    pub opacity: f32,
+    pub evaluated: *const f32,
+    pub evaluated_count: usize,
+    pub reference: *const f32,
+    pub reference_count: usize,
+    pub alpha: *const f32,
+    pub alpha_width: u32,
+    pub alpha_height: u32,
+    pub unknown: *const f32,
+    pub unknown_width: u32,
+    pub unknown_height: u32,
+}
+
+/// RigIntegrityMetrics.measure (2D): parts in draw order. Writes inversion
+/// count and hole / ghost / unknown-exposure areas.
+#[no_mangle]
+pub unsafe extern "C" fn castor_rig_integrity(
+    parts: *const CastorIntegrityPart,
+    part_count: usize,
+    image_width: i64,
+    image_height: i64,
+    raster_resolution: i64,
+    out_inversions: *mut i64,
+    out_areas: *mut f32,
+) -> i32 {
+    if (parts.is_null() && part_count > 0) || out_inversions.is_null() || out_areas.is_null() {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    let raw: &[CastorIntegrityPart] = if part_count == 0 { &[] } else { slice::from_raw_parts(parts, part_count) };
+    let pairs = |p: *const f32, n: usize| -> Option<&[[f32; 2]]> {
+        if p.is_null() {
+            None
+        } else if n == 0 {
+            Some(&[])
+        } else {
+            Some(slice::from_raw_parts(p as *const [f32; 2], n))
+        }
+    };
+    let mut planes: Vec<(Option<FloatPlane>, Option<FloatPlane>)> = Vec::with_capacity(raw.len());
+    for p in raw {
+        let a = if p.alpha.is_null() { None } else { plane(p.alpha, p.alpha_width, p.alpha_height) };
+        let u = if p.unknown.is_null() { None } else { plane(p.unknown, p.unknown_width, p.unknown_height) };
+        planes.push((a, u));
+    }
+    let mut list: Vec<IntegrityPart> = Vec::with_capacity(raw.len());
+    for (p, (a, u)) in raw.iter().zip(&planes) {
+        list.push(IntegrityPart {
+            uvs: pairs(p.uvs, p.uv_count).unwrap_or(&[]),
+            indices: if p.indices.is_null() || p.index_count == 0 { &[] } else { slice::from_raw_parts(p.indices, p.index_count) },
+            opacity: p.opacity,
+            evaluated: pairs(p.evaluated, p.evaluated_count),
+            reference: pairs(p.reference, p.reference_count),
+            alpha: a.as_ref(),
+            unknown: u.as_ref(),
+        });
+    }
+    let r = integrity::measure(&list, image_width, image_height, raster_resolution);
+    *out_inversions = r.mesh_inversion_count;
+    slice::from_raw_parts_mut(out_areas, 3).copy_from_slice(&[r.hole_area, r.ghost_area, r.unknown_exposure]);
+    CASTOR_OK
+}
