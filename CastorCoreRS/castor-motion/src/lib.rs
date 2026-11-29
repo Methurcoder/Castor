@@ -5,6 +5,9 @@
 //! Every expression keeps Swift's evaluation order and `min`/`max` semantics,
 //! so both backends produce identical floats.
 
+pub mod controller;
+pub mod core;
+
 /// Swift's `Float.pi`, which is rounded toward zero (0x40490FDA), one ulp
 /// below Rust's correctly rounded `std::f32::consts::PI`.
 pub const SWIFT_PI: f32 = f32::from_bits(0x4049_0FDA);
