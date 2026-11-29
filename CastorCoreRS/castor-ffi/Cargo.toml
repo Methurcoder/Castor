@@ -14,3 +14,4 @@ crate-type = ["staticlib", "rlib"]
 castor-gif = { path = "../castor-gif" }
 castor-raster = { path = "../castor-raster" }
 castor-rig = { path = "../castor-rig" }
+castor-motion = { path = "../castor-motion" }

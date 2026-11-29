@@ -1,6 +1,9 @@
 import Foundation
 
 import ArilsCore
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
 
 /// Settings for one sway oscillator (mirrors the rig's `SwayChannel`; the
 /// umbrella module maps between them so ArilsMotion stays rig-agnostic).
@@ -51,8 +54,10 @@ public final class SwaySimulator {
 
     private var channels: [ChannelState]
     private static let maxStep: Float = 1.0 / 60.0
+    private let backend: CoreBackend
 
-    public init(channels: [SwayChannelSettings], seed: UInt64) {
+    public init(channels: [SwayChannelSettings], seed: UInt64, backend: CoreBackend = .automatic) {
+        self.backend = backend
         self.channels = channels.map { settings in
             ChannelState(
                 settings: settings,
@@ -94,6 +99,15 @@ public final class SwaySimulator {
                 + breeze
                 + impulse * 0.45
 
+            #if CASTOR_RUST_CORE
+            if backend.runsRust {
+                castor_motion_sway_step(&channel.position, &channel.velocity, channel.settings.frequency,
+                                        channel.settings.dampingRatio, drive, context.deltaTime)
+                values.add(channel.settings.output, channel.position)
+                channels[index] = channel
+                continue
+            }
+            #endif
             var remaining = min(context.deltaTime, 0.5)
             while remaining > 0 {
                 let dt = min(remaining, Self.maxStep)

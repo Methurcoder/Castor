@@ -7,6 +7,7 @@
 
 pub mod gif;
 pub mod raster;
+pub mod motion;
 pub mod rig;
 
 pub const CASTOR_OK: i32 = 0;

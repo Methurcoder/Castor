@@ -5,6 +5,7 @@
 #include "castor_gif.h"
 #include "castor_raster.h"
 #include "castor_rig.h"
+#include "castor_motion.h"
 
 #ifdef __cplusplus
 extern "C" {

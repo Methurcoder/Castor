@@ -31,8 +31,10 @@ GIF 書き出し（`CastorCoreRS/castor-gif`）と同じ形を、他の部分へ
 
 | もの | 場所 |
 |---|---|
-| Rust の部品（crate） | `CastorCoreRS/<部品名>/`（ワークスペースに追加） |
-| C の取り決め（ヘッダー） | `CastorCoreRS/include/<部品名>.h`。SwiftPM 側へは `scripts/build-castor-core-rs.py` が写す |
+| Rust の部品（crate） | `CastorCoreRS/<部品名>/`。中身だけの普通の Rust（`castor-gif`、`castor-raster`、`castor-rig`、`castor-motion`） |
+| C の窓口 | `CastorCoreRS/castor-ffi` だけが静的ライブラリ（`castor_core`）。全部の C 関数をここに置き、アプリに Rust の標準ライブラリが1つだけ入るようにする |
+| C の取り決め（ヘッダー） | `CastorCoreRS/include/*.h`（`castor_core.h` がまとめ）。`scripts/build-castor-core-rs.py` が `Arils/Sources/CCastorCore/` へ写す |
+| SwiftPM の C ターゲット | `Arils` パッケージの `CCastorCore`。`CASTOR_RUST_CORE=1` のときだけ存在し、`CastorDesktop` は Arils の product として使う。Xcode（Mac アプリ）は変数を設定しないので Swift のまま |
 | Swift の包み | 今の Swift ファイルの中。Rust がなければ Swift 版を使う |
 | Rust 単体のテスト | 各 crate の `tests`。Swift 版で作った正解データ（golden）と比べる |
 | 同じ出力のテスト | 各 Swift テストターゲットの中。`#if CASTOR_RUST_CORE` のときだけ動く |
@@ -118,3 +120,27 @@ GIF 書き出し（`CastorCoreRS/castor-gif`）と同じ形を、他の部分へ
 
 - Mac の描画（Metal）と、ML（Core ML、ONNX Runtime、See-through）。計算の大半が GPU やモデルの中にあるため。
 - 会話の待ち時間。大半は LM Studio / Ollama や外部の agent の中にある。
+
+## 8. 進み具合（2026-11-29）
+
+ブランチ `claude/rust-core`（`claude/rust-gif-core` の段階0の上に、手元にあった最新の動きの調整3コミットを含めて作った）。
+Mac の数字は M5、Release ビルド。Windows は CI のみで、実機では一度も動かしていない。
+
+| 段階 | 移したもの | 出力の一致 | 速さ | Windows CI |
+|---|---|---|---|---|
+| 0 | GIF 書き出し（`castor-gif`） | バイト単位で同じ（Rust/Swift 比較テスト、実キャラクターの GIF） | 60フレーム 1.25〜1.72秒 → 0.60〜1.00秒 | Rust のテスト・リンク・Win32 Release ビルド成功 |
+| 1 | Windows の CPU 描画と縮小（`castor-raster`） | 30フレーム×深度あり/なしでバイト単位で同じ。保存済みキャラクターの絵も同じ | 1フレーム（動き込み）260×340: 1.9〜2.2 → 1.3〜1.5 ms、520×680: 6.9〜7.4 → 4.6〜5.6 ms | push 済み。下記の既存の失敗以外は成功 |
+| 2 | 隠れた部分の穴埋め（`castor-rig` の HoleFiller） | 2種類の範囲でバイト単位で同じ。絵2枚から作ったキャラクターのファイルも同じ | 作成全体が CPU 約76ms（穴埋め10ms）なので体感差なし | Mac の Arils テストに追加 |
+| 3 | ばね（1軸・2軸）と髪の揺れの物理（`castor-motion`） | 400ステップ×4種類のばね、600フレームの揺れでビット単位で同じ。全部 Rust にした版と Swift だけの版で、実キャラクターの絵4枚と GIF が同じ | 動きの計算は91フレームで約10ms しかなく、速さは変わらない（目的は実装の共有） | Mac の Arils テストに追加 |
+
+わかったこと:
+- 1フレームの時間はほぼ全部が描画（Time Profiler で 371ms 中 329ms）。速さに効くのは段階1だけで、段階2・3は実装を1つにするのが目的になる。
+- Swift の `Float.pi` は切り捨てた値（0x40490FDA）で、Rust の `PI`（0x40490FDB）と1ulp違う。Rust 側は Swift の値を使う。
+- 段階0〜3の Rust はすべて外部 crate なし。
+
+まだのもの:
+- 段階2の残り（被写体マスク、パーツ切り出し全体、深度、検査、顔推定、結合）と段階3の残り（各モーション層、変形、口パク解析）。今回は各段階の土台と、最初の部品だけ。
+- Windows 実機での表示・作成・GIF。Mac アプリは Rust を使わない（Xcode のビルドは Swift のまま。このブランチで Mac アプリの Debug ビルド成功を確認）。
+- CI の Windows ジョブは「インストーラの ZIP 展開（日本語・空白・引用符のパス）」で落ちる。Rust を入れる前の元のコミット
+  （`codex/fix-gif-share-window`、run 46218969928）でも同じ所で落ちるので、今回の変更とは別の既存の問題。テストの出力を
+  バイトで読むようにしたので、次の実行で理由が読めるはず。

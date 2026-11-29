@@ -7,12 +7,17 @@ name = "castor-ffi"
 version = "0.2.0"
 dependencies = [
  "castor-gif",
+ "castor-motion",
  "castor-raster",
  "castor-rig",
 ]
 
 [[package]]
 name = "castor-gif"
+version = "0.1.0"
+
+[[package]]
+name = "castor-motion"
 version = "0.1.0"
 
 [[package]]

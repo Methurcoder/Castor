@@ -1,0 +1,10 @@
+[package]
+name = "castor-motion"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Motion physics for Castor (ports of ArilsCore SpringDamper and ArilsMotion SwaySimulator)"
+publish = false
+
+[lib]
+crate-type = ["rlib"]

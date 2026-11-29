@@ -43,7 +43,7 @@ let package = Package(
     targets: [
         // Pure math, geometry, and the parameter model. No Apple framework dependencies
         // beyond Foundation/simd so it stays portable and trivially testable.
-        .target(name: "ArilsCore"),
+        .target(name: "ArilsCore", dependencies: rustDependency, swiftSettings: rustSwiftSettings),
 
         // Rig document model, deformation evaluation, and the automatic rigging pipeline
         // (subject mask, face layout estimation, layer extraction, binding synthesis).
@@ -123,7 +123,7 @@ let package = Package(
             exclude: ["BASELINE.md"]
         ),
 
-        .testTarget(name: "ArilsCoreTests", dependencies: ["ArilsCore"]),
+        .testTarget(name: "ArilsCoreTests", dependencies: ["ArilsCore"], swiftSettings: rustSwiftSettings),
         .testTarget(name: "ArilsRigTests", dependencies: ["ArilsRig", "ArilsPlayer", "ArilsRigPortable"],
                     swiftSettings: rustSwiftSettings),
         .testTarget(name: "ArilsFaceInferenceTests", dependencies: ["ArilsFaceInference", "ArilsInference"]),
