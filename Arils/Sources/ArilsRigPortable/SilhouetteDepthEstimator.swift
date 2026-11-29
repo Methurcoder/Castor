@@ -123,9 +123,12 @@ public struct SilhouetteDepthEstimator: DepthEstimating {
 /// Calls into castor-rig's depth estimators.
 enum RustDepth {
     static func planRects(_ plan: PartPlan) -> [Double] {
-        [plan.headRect, plan.eyeLeftRect, plan.eyeRightRect, plan.mouthRect].flatMap {
-            [Double($0.origin.x), Double($0.origin.y), Double($0.size.width), Double($0.size.height)]
+        var rects: [Double] = []
+        for rect in [plan.headRect, plan.eyeLeftRect, plan.eyeRightRect, plan.mouthRect] {
+            rects.append(Double(rect.origin.x)); rects.append(Double(rect.origin.y))
+            rects.append(Double(rect.size.width)); rects.append(Double(rect.size.height))
         }
+        return rects
     }
 
     static func estimate(strategy: Int32, mask: FloatPlane, thickness: ThicknessProfile?, defaultThickness: Float,

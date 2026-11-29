@@ -52,10 +52,16 @@ public enum SubjectCandidates {
                     }
                 }
                 if status == 0 {
-                    return (0..<count).map { k in
-                        Component(id: Int(raw[k * 6]), pixelCount: Int(raw[k * 6 + 1]), minX: Int(raw[k * 6 + 2]),
-                                  minY: Int(raw[k * 6 + 3]), maxX: Int(raw[k * 6 + 4]), maxY: Int(raw[k * 6 + 5]))
+                    var components: [Component] = []
+                    components.reserveCapacity(count)
+                    for k in 0..<count {
+                        let base: Int = k * 6
+                        let id = Int(raw[base]), pixels = Int(raw[base + 1])
+                        let minX = Int(raw[base + 2]), minY = Int(raw[base + 3])
+                        let maxX = Int(raw[base + 4]), maxY = Int(raw[base + 5])
+                        components.append(Component(id: id, pixelCount: pixels, minX: minX, minY: minY, maxX: maxX, maxY: maxY))
                     }
+                    return components
                 }
             }
         }

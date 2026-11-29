@@ -55,8 +55,10 @@ public enum PartPlanner {
     ) -> PartPlan {
         #if CASTOR_RUST_CORE
         if backend.runsRust {
-            let rects: [Double] = [layout.headRect, layout.eyeLeftRect, layout.eyeRightRect, layout.mouthRect].flatMap {
-                [Double($0.origin.x), Double($0.origin.y), Double($0.size.width), Double($0.size.height)]
+            var rects: [Double] = []
+            for rect in [layout.headRect, layout.eyeLeftRect, layout.eyeRightRect, layout.mouthRect] {
+                rects.append(Double(rect.origin.x)); rects.append(Double(rect.origin.y))
+                rects.append(Double(rect.size.width)); rects.append(Double(rect.size.height))
             }
             var out = [Double](repeating: 0, count: 21)
             let values = subjectMask.values.isEmpty ? [Float(0)] : subjectMask.values
