@@ -16,6 +16,9 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-15
+        with:
+          toolchain: stable
       - name: Build app and setup with their runtime DLLs
         run: python scripts/build-castor-app.py --output "$env:RUNNER_TEMP/CastorPatch/App" --scratch "$env:RUNNER_TEMP/CastorPatchBuild"
       - name: Collect the separate setup payload

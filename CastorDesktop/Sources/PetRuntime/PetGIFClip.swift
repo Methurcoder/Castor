@@ -35,7 +35,7 @@ public enum PetGIFClip {
             let size = CGSize(width: player.front.rig.imageWidth, height: player.front.rig.imageHeight)
             player.front.imageFrame = QualityRegistrationLayout.aspectFitRect(imageSize: size,
                 in: CGRect(x: 0, y: 0, width: dimension, height: dimension))
-            var writer = GIFStream(width: dimension, height: dimension), preview: [PetCanvas] = []
+            var writer = try GIFStream(width: dimension, height: dimension), preview: [PetCanvas] = []
             var canvas = PetCanvas(width: dimension, height: dimension)
             for frame in 0..<(duration * fps) {
                 try Task.checkCancellation()
@@ -58,12 +58,12 @@ public enum PetGIFClip {
                     }
                     canvas.bgra[i + 3] = 255
                 }
-                preview.append(writer.append(canvas, delay: 100 / fps))
-                if writer.data.count + 1 > maximumBytes { break }
+                preview.append(try writer.append(canvas, delay: 100 / fps))
+                if writer.byteCount + 1 > maximumBytes { break }
                 await Task.yield()
             }
-            if preview.count == duration * fps, writer.data.count + 1 <= maximumBytes {
-                return PetGIFClipResult(data: writer.finish(), dimension: dimension, fps: fps, frames: preview)
+            if preview.count == duration * fps, writer.byteCount + 1 <= maximumBytes {
+                return PetGIFClipResult(data: try writer.finish(), dimension: dimension, fps: fps, frames: preview)
             }
         }
         throw ExportError.tooLarge

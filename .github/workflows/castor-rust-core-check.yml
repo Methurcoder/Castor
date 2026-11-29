@@ -1,0 +1,58 @@
+name: Castor Rust core checks
+
+on:
+  pull_request:
+    paths:
+      - "CastorCoreRS/**"
+      - "CastorDesktop/**"
+      - "Arils/**"
+      - "CastorCore/**"
+      - "scripts/build-castor-core-rs.py"
+      - "scripts/tests/test_castor_core_rs.py"
+      - ".github/workflows/castor-rust-core-check.yml"
+  push:
+    paths:
+      - "CastorCoreRS/**"
+      - "CastorDesktop/**"
+      - "Arils/**"
+      - "CastorCore/**"
+      - "scripts/build-castor-core-rs.py"
+      - "scripts/tests/test_castor_core_rs.py"
+      - ".github/workflows/castor-rust-core-check.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust-core:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            python: python3
+          - os: windows-2022
+            python: python
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CASTOR_RUST_CORE: "1"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: compnerd/gha-setup-swift@bbae8ce86bac5a3449f3992b3d88bc4ca25f2057
+        if: runner.os == 'Windows'
+        with:
+          swift-version: swift-6.4.1-release
+          swift-build: 6.4.1-RELEASE
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-15
+        with:
+          toolchain: stable
+      - name: Test the Rust GIF core
+        run: cargo test --manifest-path CastorCoreRS/Cargo.toml
+      - name: Stage the Rust static library
+        run: ${{ matrix.python }} scripts/build-castor-core-rs.py
+      - name: Check the Rust/Swift contract
+        run: ${{ matrix.python }} scripts/tests/test_castor_core_rs.py
+      - name: Test the shared runtime with the Rust backend
+        run: swift test --package-path CastorDesktop
