@@ -1,6 +1,9 @@
 import Foundation
 
 import ArilsCore
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
 
 /// Mouth track computed from a whole speech clip *before* it plays — the
 /// accurate lip-sync path for TTS, where the audio exists ahead of time.
@@ -62,12 +65,49 @@ public struct LipSyncTimeline: Sendable, Equatable {
 
     /// Analyzes a mono clip into a timeline.
     public static func analyze(samples: [Float], sampleRate: Double, frameRate: Double = 60) -> LipSyncTimeline {
+        analyze(samples: samples, sampleRate: sampleRate, frameRate: frameRate, backend: .automatic)
+    }
+
+    /// `.rust` analyzes the whole clip in the shared Rust core (portable DFT).
+    public static func analyze(samples: [Float], sampleRate: Double, frameRate: Double = 60,
+                               backend: CoreBackend) -> LipSyncTimeline {
+        guard !samples.isEmpty, sampleRate.isFinite, sampleRate > 0, frameRate > 0 else {
+            return LipSyncTimeline(frameRate: max(1, frameRate), frames: [])
+        }
+        #if CASTOR_RUST_CORE
+        if backend.runsRust {
+            let count = castor_lipsync_timeline_frame_count(samples.count, sampleRate, frameRate)
+            var open = [Float](repeating: 0, count: count), form = [Float](repeating: 0, count: count)
+            let status = samples.withUnsafeBufferPointer { s in
+                open.withUnsafeMutableBufferPointer { o in
+                    form.withUnsafeMutableBufferPointer { f in
+                        castor_lipsync_timeline(s.baseAddress, s.count, sampleRate, frameRate,
+                                                o.baseAddress, f.baseAddress, count)
+                    }
+                }
+            }
+            if status == 0 {
+                return LipSyncTimeline(frameRate: frameRate, frames: zip(open, form).map {
+                    LipSyncFrame(open: $0, form: $1, smoothing: frameSmoothing)
+                })
+            }
+        }
+        #endif
+        let analyzer = LipSyncAnalyzer()
+        return analyze(samples: samples, sampleRate: sampleRate, frameRate: frameRate) {
+            analyzer.analyze(window: $0, sampleRate: sampleRate, backend: .swift).form
+        }
+    }
+
+    /// The Swift timeline with a chosen vowel-shape analysis (tests compare the
+    /// portable one with Rust on every platform).
+    static func analyze(samples: [Float], sampleRate: Double, frameRate: Double,
+                        form formOf: ([Float]) -> Float) -> LipSyncTimeline {
         guard !samples.isEmpty, sampleRate.isFinite, sampleRate > 0, frameRate > 0 else {
             return LipSyncTimeline(frameRate: max(1, frameRate), frames: [])
         }
         let frameCount = Int(ceil(Double(samples.count) / sampleRate * frameRate))
         let half = max(1, Int(0.01 * sampleRate))
-        let analyzer = LipSyncAnalyzer()
 
         var decibels = [Float](repeating: -120, count: frameCount)
         var forms = [Float](repeating: 0, count: frameCount)
@@ -88,7 +128,7 @@ public struct LipSyncTimeline: Sendable, Equatable {
                 let source = start + offset
                 if source >= 0, source < samples.count { window[offset] = samples[source] }
             }
-            forms[index] = analyzer.analyze(window: window, sampleRate: sampleRate).form
+            forms[index] = formOf(window)
         }
 
         let voiced = decibels.filter { $0 > -60 }.sorted()

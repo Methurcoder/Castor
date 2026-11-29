@@ -4,6 +4,9 @@ import Accelerate
 import Foundation
 
 import ArilsCore
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
 
 /// Turns speech audio into `LipSyncFrame`s.
 ///
@@ -170,7 +173,26 @@ public final class LipSyncAnalyzer: @unchecked Sendable {
     // MARK: - Analysis core (pure given its inputs; exposed for tests)
 
     public func analyze(window: [Float], sampleRate: Double) -> LipSyncFrame {
+        analyze(window: window, sampleRate: sampleRate, backend: .automatic)
+    }
+
+    /// `.rust` runs the portable DFT in the shared Rust core
+    /// (CastorCoreRS/castor-motion); `.swift` keeps Accelerate where it exists.
+    public func analyze(window: [Float], sampleRate: Double, backend: CoreBackend) -> LipSyncFrame {
         precondition(window.count == Self.windowSize)
+        #if CASTOR_RUST_CORE
+        if backend.runsRust {
+            var open: Float = 0, form: Float = 0
+            let status = window.withUnsafeBufferPointer {
+                castor_lipsync_analyze($0.baseAddress, $0.count, sampleRate, &open, &form)
+            }
+            if status == 0 { return LipSyncFrame(open: open, form: form) }
+        }
+        #endif
+        #if !canImport(Accelerate)
+        // Windows/Linux: the one portable implementation the Rust port mirrors.
+        return Self.portableAnalyze(window: window, sampleRate: sampleRate, hann: hannWindow)
+        #else
 
         // Openness from RMS over the newest quarter (~5 ms resolution beats
         // a full-window average for attack sharpness).
@@ -219,6 +241,35 @@ public final class LipSyncAnalyzer: @unchecked Sendable {
             if total > 1e-9 {
                 form = Interpolation.clamp((highBand - lowBand) / total * 1.6, -1...1)
             }
+        }
+        return LipSyncFrame(open: open, form: form)
+        #endif
+    }
+
+    /// The analysis without Accelerate, on every platform (the Windows path
+    /// and the reference for the Rust port).
+    static func portableAnalyze(window: [Float], sampleRate: Double, hann: [Float]) -> LipSyncFrame {
+        let recent = Array(window.suffix(windowSize / 4))
+        let meanSquare = recent.reduce(0) { $0 + $1 * $1 } / Float(max(1, recent.count))
+        let decibels = 20 * log10(max(sqrt(meanSquare), 1e-6))
+        let open = Interpolation.clamp((decibels + 42) / 28, 0...1)
+        guard sampleRate.isFinite, sampleRate > 0 else { return LipSyncFrame(open: open, form: 0) }
+        var form: Float = 0
+        if open > 0.02 {
+            let binWidth = sampleRate / Double(windowSize)
+            let windowed = zip(window, hann).map { $0 * $1 }
+            func bandEnergy(_ low: Double, _ high: Double) -> Float {
+                let first = max(1, Int(low / binWidth))
+                let last = min(windowSize / 2 - 1, Int(high / binWidth))
+                guard last >= first else { return 0 }
+                var energy: Float = 0
+                for bin in first...last { energy += portableBinPower(windowed, bin: bin) }
+                return energy
+            }
+            let lowBand = bandEnergy(100, 800)
+            let highBand = bandEnergy(1500, 5000)
+            let total = lowBand + highBand
+            if total > 1e-9 { form = Interpolation.clamp((highBand - lowBand) / total * 1.6, -1...1) }
         }
         return LipSyncFrame(open: open, form: form)
     }

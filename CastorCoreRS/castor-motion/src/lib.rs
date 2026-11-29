@@ -7,6 +7,7 @@
 
 pub mod controller;
 pub mod core;
+pub mod lipsync;
 
 /// Swift's `Float.pi`, which is rounded toward zero (0x40490FDA), one ulp
 /// below Rust's correctly rounded `std::f32::consts::PI`.

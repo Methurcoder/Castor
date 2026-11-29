@@ -372,3 +372,65 @@ pub unsafe extern "C" fn castor_motion_controller_history_entry(
     *out_start = start;
     CASTOR_OK
 }
+
+// -------------------------------------------------------------- lip sync ---
+
+use castor_motion::lipsync;
+
+/// `LipSyncAnalyzer.analyze` (portable DFT): `window` holds 1024 samples.
+#[no_mangle]
+pub unsafe extern "C" fn castor_lipsync_analyze(
+    window: *const f32,
+    window_length: usize,
+    sample_rate: f64,
+    out_open: *mut f32,
+    out_form: *mut f32,
+) -> i32 {
+    if window.is_null() || out_open.is_null() || out_form.is_null() || window_length != lipsync::WINDOW_SIZE {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    let hann = lipsync::hann_window(lipsync::WINDOW_SIZE);
+    let (open, form) = lipsync::analyze(slice::from_raw_parts(window, window_length), sample_rate, &hann);
+    *out_open = open;
+    *out_form = form;
+    CASTOR_OK
+}
+
+/// Number of frames `castor_lipsync_timeline` writes for these samples.
+#[no_mangle]
+pub extern "C" fn castor_lipsync_timeline_frame_count(sample_count: usize, sample_rate: f64, frame_rate: f64) -> usize {
+    if sample_count == 0 || !sample_rate.is_finite() || !(sample_rate > 0.0) || !(frame_rate > 0.0) {
+        return 0;
+    }
+    (sample_count as f64 / sample_rate * frame_rate).ceil() as usize
+}
+
+/// `LipSyncTimeline.analyze`: writes open and form per frame.
+#[no_mangle]
+pub unsafe extern "C" fn castor_lipsync_timeline(
+    samples: *const f32,
+    sample_count: usize,
+    sample_rate: f64,
+    frame_rate: f64,
+    out_open: *mut f32,
+    out_form: *mut f32,
+    frame_capacity: usize,
+) -> i32 {
+    if (samples.is_null() && sample_count > 0) || out_open.is_null() || out_form.is_null() {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    let expected = castor_lipsync_timeline_frame_count(sample_count, sample_rate, frame_rate);
+    if frame_capacity < expected {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    let input = if sample_count == 0 { &[][..] } else { slice::from_raw_parts(samples, sample_count) };
+    let hann = lipsync::hann_window(lipsync::WINDOW_SIZE);
+    let frames = lipsync::timeline(input, sample_rate, frame_rate, &hann);
+    let open = slice::from_raw_parts_mut(out_open, frame_capacity);
+    let form = slice::from_raw_parts_mut(out_form, frame_capacity);
+    for (i, (o, f)) in frames.iter().enumerate() {
+        open[i] = *o;
+        form[i] = *f;
+    }
+    CASTOR_OK
+}

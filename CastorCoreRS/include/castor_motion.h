@@ -99,6 +99,15 @@ size_t castor_motion_controller_history_count(const CastorMotionController *cont
 int32_t castor_motion_controller_history_entry(const CastorMotionController *controller, size_t index,
                                                int32_t *out_kind, double *out_start);
 
+/// LipSyncAnalyzer.analyze (portable DFT); `window` holds 1024 samples.
+int32_t castor_lipsync_analyze(const float *window, size_t window_length, double sample_rate,
+                               float *out_open, float *out_form);
+/// Frames castor_lipsync_timeline writes for these samples.
+size_t castor_lipsync_timeline_frame_count(size_t sample_count, double sample_rate, double frame_rate);
+/// LipSyncTimeline.analyze: open and form per frame.
+int32_t castor_lipsync_timeline(const float *samples, size_t sample_count, double sample_rate, double frame_rate,
+                                float *out_open, float *out_form, size_t frame_capacity);
+
 #ifdef __cplusplus
 }
 #endif
