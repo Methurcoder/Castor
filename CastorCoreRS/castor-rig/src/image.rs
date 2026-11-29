@@ -29,6 +29,10 @@ pub struct Bitmap {
 }
 
 impl Bitmap {
+    pub fn empty(width: usize, height: usize) -> Self {
+        Self { width, height, pixels: vec![0; width * height * 4] }
+    }
+
     pub fn new(width: usize, height: usize, pixels: Vec<u8>) -> Option<Self> {
         (pixels.len() == width.checked_mul(height)?.checked_mul(4)?).then_some(Self { width, height, pixels })
     }
@@ -50,6 +54,58 @@ impl Bitmap {
             self.pixels[i + 2] as f32 / 255.0,
             self.pixels[i + 3] as f32 / 255.0,
         ]
+    }
+
+    /// `setRGBA`: clamp to 0...1 and round to bytes.
+    #[inline(always)]
+    pub fn set_rgba(&mut self, x: i64, y: i64, v: V4) {
+        if !self.contains(x, y) {
+            return;
+        }
+        let i = (y as usize * self.width + x as usize) * 4;
+        for k in 0..4 {
+            let c = v[k].max(0.0).min(1.0);
+            self.pixels[i + k] = (c * 255.0 + 0.5) as u8;
+        }
+    }
+
+    #[inline(always)]
+    pub fn alpha(&self, x: i64, y: i64) -> f32 {
+        if !self.contains(x, y) {
+            return 0.0;
+        }
+        self.pixels[(y as usize * self.width + x as usize) * 4 + 3] as f32 / 255.0
+    }
+
+    /// `scaleAlpha(x:y:by:)`: only shrinks; bytes truncate.
+    #[inline(always)]
+    pub fn scale_alpha(&mut self, x: i64, y: i64, factor: f32) {
+        if !self.contains(x, y) || !(factor < 1.0) {
+            return;
+        }
+        let f = smax(0.0, factor);
+        let i = (y as usize * self.width + x as usize) * 4;
+        for k in 0..4 {
+            self.pixels[i + k] = (self.pixels[i + k] as f32 * f) as u8;
+        }
+    }
+
+    /// `cropped(to:)` with CGRect bounds.
+    pub fn cropped(&self, r: &Rect) -> Bitmap {
+        let min_x = 0i64.max(r.min_x() as i64);
+        let min_y = 0i64.max(r.min_y() as i64);
+        let max_x = (self.width as i64).min(r.max_x().ceil() as i64);
+        let max_y = (self.height as i64).min(r.max_y().ceil() as i64);
+        if !(max_x > min_x && max_y > min_y) {
+            return Bitmap::empty(0, 0);
+        }
+        let (w, h) = ((max_x - min_x) as usize, (max_y - min_y) as usize);
+        let mut out = Bitmap::empty(w, h);
+        for y in 0..h {
+            let src = ((min_y as usize + y) * self.width + min_x as usize) * 4;
+            out.pixels[y * w * 4..(y + 1) * w * 4].copy_from_slice(&self.pixels[src..src + w * 4]);
+        }
+        out
     }
 
     /// Straight RGB when alpha passes `threshold`.
@@ -214,6 +270,31 @@ impl Rect {
         let x1 = dmax(self.max_x(), other.max_x());
         let y1 = dmax(self.max_y(), other.max_y());
         Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+    }
+    pub fn null() -> Rect {
+        Rect { x: f64::INFINITY, y: f64::INFINITY, w: 0.0, h: 0.0 }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.is_null() || self.w == 0.0 || self.h == 0.0
+    }
+    pub fn intersection(&self, other: &Rect) -> Rect {
+        if self.is_null() || other.is_null() {
+            return Rect::null();
+        }
+        let x0 = dmax(self.min_x(), other.min_x());
+        let y0 = dmax(self.min_y(), other.min_y());
+        let x1 = dmin(self.max_x(), other.max_x());
+        let y1 = dmin(self.max_y(), other.max_y());
+        if x1 < x0 || y1 < y0 {
+            return Rect::null();
+        }
+        Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+    }
+    pub fn offset(&self, dx: f64, dy: f64) -> Rect {
+        if self.is_null() {
+            return *self;
+        }
+        Rect { x: self.x + dx, y: self.y + dy, w: self.w, h: self.h }
     }
     pub fn inset(&self, dx: f64, dy: f64) -> Rect {
         let s = self.standardized();

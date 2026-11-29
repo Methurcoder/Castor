@@ -94,6 +94,47 @@ int32_t castor_rig_depth_diagnostics(const float *depth_values, uint32_t depth_w
                                      const double *plan_rects, const uint8_t *pixels, size_t pixel_length,
                                      uint32_t source_width, uint32_t source_height, float *out_values);
 
+/// What LayerFactory reads from a PartPlan, plus the head disocclusion
+/// envelope's distances. Rects are x, y, width, height; landmarks are x, y pairs.
+typedef struct CastorLayerPlan {
+    uint32_t image_width;
+    uint32_t image_height;
+    double subject[4];
+    double head[4];
+    double eye_left[4];
+    double eye_right[4];
+    double mouth[4];
+    double collar_height;
+    const double *eye_left_landmarks;
+    size_t eye_left_landmark_count;
+    const double *eye_right_landmarks;
+    size_t eye_right_landmark_count;
+    float horizontal_opaque_depth;
+    float horizontal_extent;
+    float vertical_extent;
+} CastorLayerPlan;
+
+/// The six extracted layers.
+typedef struct CastorLayers CastorLayers;
+
+/// LayerFactory.extract; `inpainted` may be null.
+int32_t castor_rig_extract_layers(const uint8_t *pixels, size_t pixel_length, uint32_t width, uint32_t height,
+                                  const float *mask, uint32_t mask_width, uint32_t mask_height,
+                                  const CastorLayerPlan *plan, uint8_t sharpen_mask_edges,
+                                  const uint8_t *inpainted, size_t inpainted_length,
+                                  uint32_t inpainted_width, uint32_t inpainted_height,
+                                  CastorLayers **out_layers);
+/// Layer 0...5 (body, neck seam, head, left eye, right eye, mouth): size and
+/// borrowed RGBA8 bytes, valid until castor_rig_layers_destroy.
+int32_t castor_rig_layers_get(const CastorLayers *layers, size_t index, uint32_t *out_width,
+                              uint32_t *out_height, const uint8_t **out_pixels);
+void castor_rig_layers_destroy(CastorLayers *layers);
+/// LayerFactory.occlusionRepairMask; `out_found` is 0 for nil.
+int32_t castor_rig_occlusion_repair_mask(const uint8_t *pixels, size_t pixel_length, uint32_t width, uint32_t height,
+                                         const float *mask, uint32_t mask_width, uint32_t mask_height,
+                                         const CastorLayerPlan *plan, uint8_t sharpen_mask_edges,
+                                         uint8_t *out_pixels, size_t out_length, uint8_t *out_found);
+
 #ifdef __cplusplus
 }
 #endif

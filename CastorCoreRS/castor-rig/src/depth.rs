@@ -110,7 +110,7 @@ impl HeadProfile {
         }
     }
 
-    fn lower_boundary_y(&self, x: f64) -> f64 {
+    pub fn lower_boundary_y(&self, x: f64) -> f64 {
         let half_rect = dmax(1.0, self.head.width() / 2.0);
         let transition = dmax(1.0, half_rect - self.face_half_width);
         let distance = (x - self.face_axis_x).abs();

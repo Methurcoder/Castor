@@ -440,3 +440,158 @@ pub unsafe extern "C" fn castor_rig_depth_diagnostics(
     slice::from_raw_parts_mut(out_values, 3).copy_from_slice(&[a, b, c]);
     CASTOR_OK
 }
+
+use castor_rig::layers::{self, Envelope, LayerPlan};
+
+/// Mirrors `CastorLayerPlan` in castor_rig.h. Rects are x, y, width, height.
+#[repr(C)]
+pub struct CastorLayerPlan {
+    pub image_width: u32,
+    pub image_height: u32,
+    pub subject: [f64; 4],
+    pub head: [f64; 4],
+    pub eye_left: [f64; 4],
+    pub eye_right: [f64; 4],
+    pub mouth: [f64; 4],
+    pub collar_height: f64,
+    pub eye_left_landmarks: *const f64,
+    pub eye_left_landmark_count: usize,
+    pub eye_right_landmarks: *const f64,
+    pub eye_right_landmark_count: usize,
+    pub horizontal_opaque_depth: f32,
+    pub horizontal_extent: f32,
+    pub vertical_extent: f32,
+}
+
+unsafe fn layer_plan(p: &CastorLayerPlan) -> (LayerPlan, Envelope) {
+    let rect = |r: [f64; 4]| Rect { x: r[0], y: r[1], w: r[2], h: r[3] };
+    let points = |ptr: *const f64, n: usize| -> Vec<(f64, f64)> {
+        if ptr.is_null() || n == 0 {
+            return Vec::new();
+        }
+        slice::from_raw_parts(ptr, n * 2).chunks(2).map(|c| (c[0], c[1])).collect()
+    };
+    (
+        LayerPlan {
+            image_width: p.image_width as usize,
+            image_height: p.image_height as usize,
+            subject: rect(p.subject),
+            head: rect(p.head),
+            eye_left: rect(p.eye_left),
+            eye_right: rect(p.eye_right),
+            mouth: rect(p.mouth),
+            collar_height: p.collar_height,
+            eye_left_landmarks: points(p.eye_left_landmarks, p.eye_left_landmark_count),
+            eye_right_landmarks: points(p.eye_right_landmarks, p.eye_right_landmark_count),
+        },
+        Envelope { horizontal_opaque_depth: p.horizontal_opaque_depth, horizontal_extent: p.horizontal_extent, vertical_extent: p.vertical_extent },
+    )
+}
+
+/// The six extracted layers (body, neck seam, head, left eye, right eye, mouth).
+pub struct CastorLayers {
+    layers: [Bitmap; 6],
+}
+
+/// LayerFactory.extract. `inpainted` may be null. The caller reads the
+/// layers with `castor_rig_layers_get` and releases them with
+/// `castor_rig_layers_destroy`.
+#[no_mangle]
+pub unsafe extern "C" fn castor_rig_extract_layers(
+    pixels: *const u8,
+    pixel_length: usize,
+    width: u32,
+    height: u32,
+    mask: *const f32,
+    mask_width: u32,
+    mask_height: u32,
+    plan: *const CastorLayerPlan,
+    sharpen_mask_edges: u8,
+    inpainted: *const u8,
+    inpainted_length: usize,
+    inpainted_width: u32,
+    inpainted_height: u32,
+    out_layers: *mut *mut CastorLayers,
+) -> i32 {
+    let (Some(source), Some(m)) = (bitmap(pixels, pixel_length, width, height), plane(mask, mask_width, mask_height)) else {
+        return CASTOR_INVALID_ARGUMENT;
+    };
+    if plan.is_null() || out_layers.is_null() {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    let inpainted = if inpainted.is_null() {
+        None
+    } else {
+        match bitmap(inpainted, inpainted_length, inpainted_width, inpainted_height) {
+            Some(b) => Some(b),
+            None => return CASTOR_INVALID_ARGUMENT,
+        }
+    };
+    let (plan, envelope) = layer_plan(&*plan);
+    let e = layers::extract(&source, &m, &plan, sharpen_mask_edges != 0, inpainted.as_ref(), &envelope);
+    *out_layers = Box::into_raw(Box::new(CastorLayers { layers: [e.body, e.neck_seam, e.head, e.eye_left, e.eye_right, e.mouth] }));
+    CASTOR_OK
+}
+
+/// Layer `index` (0...5): size and a borrowed pointer to its RGBA8 bytes.
+#[no_mangle]
+pub unsafe extern "C" fn castor_rig_layers_get(
+    layers: *const CastorLayers,
+    index: usize,
+    out_width: *mut u32,
+    out_height: *mut u32,
+    out_pixels: *mut *const u8,
+) -> i32 {
+    if layers.is_null() || index >= 6 || out_width.is_null() || out_height.is_null() || out_pixels.is_null() {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    let b = &(*layers).layers[index];
+    *out_width = b.width as u32;
+    *out_height = b.height as u32;
+    *out_pixels = b.pixels.as_ptr();
+    CASTOR_OK
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn castor_rig_layers_destroy(layers: *mut CastorLayers) {
+    if !layers.is_null() {
+        drop(Box::from_raw(layers));
+    }
+}
+
+/// LayerFactory.occlusionRepairMask: writes width*height*4 bytes; `out_found`
+/// is 0 when nothing needs repair.
+#[no_mangle]
+pub unsafe extern "C" fn castor_rig_occlusion_repair_mask(
+    pixels: *const u8,
+    pixel_length: usize,
+    width: u32,
+    height: u32,
+    mask: *const f32,
+    mask_width: u32,
+    mask_height: u32,
+    plan: *const CastorLayerPlan,
+    sharpen_mask_edges: u8,
+    out_pixels: *mut u8,
+    out_length: usize,
+    out_found: *mut u8,
+) -> i32 {
+    let (Some(source), Some(m)) = (bitmap(pixels, pixel_length, width, height), plane(mask, mask_width, mask_height)) else {
+        return CASTOR_INVALID_ARGUMENT;
+    };
+    if plan.is_null() || out_found.is_null() {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    let (plan, envelope) = layer_plan(&*plan);
+    match layers::occlusion_repair_mask(&source, &m, &plan, sharpen_mask_edges != 0, &envelope) {
+        Some(b) => {
+            if out_pixels.is_null() || out_length < b.pixels.len() {
+                return CASTOR_INVALID_ARGUMENT;
+            }
+            slice::from_raw_parts_mut(out_pixels, b.pixels.len()).copy_from_slice(&b.pixels);
+            *out_found = 1;
+        }
+        None => *out_found = 0,
+    }
+    CASTOR_OK
+}
