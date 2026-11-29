@@ -1,0 +1,161 @@
+//! C ABI for `castor-raster`: part textures and the CPU rasterizer.
+
+use std::slice;
+
+use castor_raster::{PartDraw, Rasterizer, Texture, Thresholds};
+
+use crate::{CASTOR_INTERNAL_ERROR, CASTOR_INVALID_ARGUMENT, CASTOR_OK};
+
+pub struct CastorRasterTexture {
+    texture: Texture,
+}
+
+pub struct CastorRasterizer {
+    rasterizer: Rasterizer,
+}
+
+/// Mirrors `CastorRasterPart` in castor_raster.h.
+#[repr(C)]
+pub struct CastorRasterPart {
+    pub texture: *const CastorRasterTexture,
+    pub opacity: f32,
+    /// x, y, z per vertex.
+    pub screen_xyz: *const f32,
+    pub vertex_count: usize,
+    /// u, v per vertex.
+    pub uvs: *const f32,
+    pub uv_count: usize,
+    pub indices: *const u32,
+    pub index_count: usize,
+}
+
+unsafe fn make_texture(texture: Texture, out: *mut *mut CastorRasterTexture) -> i32 {
+    *out = Box::into_raw(Box::new(CastorRasterTexture { texture }));
+    CASTOR_OK
+}
+
+/// Premultiplied RGBA floats, 4 per pixel.
+#[no_mangle]
+pub unsafe extern "C" fn castor_raster_texture_create(
+    width: u32,
+    height: u32,
+    premultiplied_rgba: *const f32,
+    float_count: usize,
+    out_texture: *mut *mut CastorRasterTexture,
+) -> i32 {
+    if premultiplied_rgba.is_null() || out_texture.is_null() || width == 0 || height == 0 {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    let Some(needed) = (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4)) else {
+        return CASTOR_INVALID_ARGUMENT;
+    };
+    if float_count < needed {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    let pixels = slice::from_raw_parts(premultiplied_rgba, needed).to_vec();
+    match Texture::new(width as usize, height as usize, pixels) {
+        Some(texture) => make_texture(texture, out_texture),
+        None => CASTOR_INVALID_ARGUMENT,
+    }
+}
+
+/// Box-filtered reduction; a factor of 0 or 1 copies the texture.
+#[no_mangle]
+pub unsafe extern "C" fn castor_raster_texture_reduced(
+    texture: *const CastorRasterTexture,
+    factor: u32,
+    out_texture: *mut *mut CastorRasterTexture,
+) -> i32 {
+    if texture.is_null() || out_texture.is_null() {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    make_texture((*texture).texture.reduced(factor as usize), out_texture)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn castor_raster_texture_size(
+    texture: *const CastorRasterTexture,
+    out_width: *mut u32,
+    out_height: *mut u32,
+) -> i32 {
+    if texture.is_null() || out_width.is_null() || out_height.is_null() {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    *out_width = (*texture).texture.width() as u32;
+    *out_height = (*texture).texture.height() as u32;
+    CASTOR_OK
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn castor_raster_texture_destroy(texture: *mut CastorRasterTexture) {
+    if !texture.is_null() {
+        drop(Box::from_raw(texture));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn castor_rasterizer_create(out_rasterizer: *mut *mut CastorRasterizer) -> i32 {
+    if out_rasterizer.is_null() {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    *out_rasterizer = Box::into_raw(Box::new(CastorRasterizer { rasterizer: Rasterizer::new() }));
+    CASTOR_OK
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn castor_rasterizer_destroy(rasterizer: *mut CastorRasterizer) {
+    if !rasterizer.is_null() {
+        drop(Box::from_raw(rasterizer));
+    }
+}
+
+/// Draws the parts in order into `bgra_out` (premultiplied BGRA, top-down).
+#[no_mangle]
+pub unsafe extern "C" fn castor_rasterizer_render(
+    rasterizer: *mut CastorRasterizer,
+    width: u32,
+    height: u32,
+    parts: *const CastorRasterPart,
+    part_count: usize,
+    use_depth: i32,
+    view_opacity: f32,
+    opaque_alpha_threshold: f32,
+    minimum_visible_alpha: f32,
+    bgra_out: *mut u8,
+    bgra_length: usize,
+) -> i32 {
+    if rasterizer.is_null() || bgra_out.is_null() || (parts.is_null() && part_count > 0) {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    let Some(needed) = (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4)) else {
+        return CASTOR_INVALID_ARGUMENT;
+    };
+    if width == 0 || height == 0 || bgra_length < needed {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    let raw_parts: &[CastorRasterPart] = if part_count == 0 { &[] } else { slice::from_raw_parts(parts, part_count) };
+    let mut draws: Vec<PartDraw> = Vec::with_capacity(raw_parts.len());
+    for part in raw_parts {
+        if part.texture.is_null()
+            || (part.vertex_count > 0 && part.screen_xyz.is_null())
+            || (part.uv_count > 0 && part.uvs.is_null())
+            || (part.index_count > 0 && part.indices.is_null())
+        {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let screen: &[[f32; 3]] = if part.vertex_count == 0 {
+            &[]
+        } else {
+            slice::from_raw_parts(part.screen_xyz as *const [f32; 3], part.vertex_count)
+        };
+        let uvs: &[[f32; 2]] = if part.uv_count == 0 { &[] } else { slice::from_raw_parts(part.uvs as *const [f32; 2], part.uv_count) };
+        let indices: &[u32] = if part.index_count == 0 { &[] } else { slice::from_raw_parts(part.indices, part.index_count) };
+        draws.push(PartDraw { texture: &(*part.texture).texture, opacity: part.opacity, screen, uvs, indices });
+    }
+    let out = slice::from_raw_parts_mut(bgra_out, needed);
+    let thresholds = Thresholds { opaque_alpha: opaque_alpha_threshold, minimum_visible_alpha };
+    match (*rasterizer).rasterizer.render(width as usize, height as usize, &draws, use_depth != 0, view_opacity, thresholds, out) {
+        Ok(()) => CASTOR_OK,
+        Err(_) => CASTOR_INTERNAL_ERROR,
+    }
+}

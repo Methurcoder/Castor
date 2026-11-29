@@ -14,6 +14,12 @@ guard arguments.count >= 3 else {
     print("usage: pet-snapshot PET_FILE OUT_PREFIX [WIDTH HEIGHT] [--pose YAW PITCH | --turn VALUE]")
     exit(1)
 }
+// CASTOR_RASTER_BACKEND=swift|rust picks the rasterizer (default: automatic).
+switch ProcessInfo.processInfo.environment["CASTOR_RASTER_BACKEND"] {
+case "swift": PetPlayer.defaultRasterBackend = .swift
+case "rust": PetPlayer.defaultRasterBackend = .rust
+default: break
+}
 let width = arguments.count > 3 ? Int(arguments[3]) ?? 260 : 260
 let height = arguments.count > 4 ? Int(arguments[4]) ?? 340 : 340
 

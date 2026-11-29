@@ -1,11 +1,15 @@
 [workspace]
 resolver = "2"
-members = ["castor-gif"]
+members = ["castor-gif", "castor-raster", "castor-ffi"]
 
-# The core is linked into the app as a static library. Optimize the pure CPU
-# paths and keep the release artifact free of unwind tables.
+# castor-ffi is the only staticlib: one Rust standard library in the app, and
+# every C entry point in one archive. The other crates are plain Rust.
 [profile.release]
 opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"
+
+# Keep debug test builds fast enough for the pixel loops.
+[profile.test]
+opt-level = 2

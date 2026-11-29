@@ -7,7 +7,7 @@
 use std::ptr;
 use std::slice;
 
-use crate::{GifError, GifWriter};
+use castor_gif::{GifError, GifWriter};
 
 pub const CASTOR_GIF_OK: i32 = 0;
 pub const CASTOR_GIF_INVALID_ARGUMENT: i32 = 1;

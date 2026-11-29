@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Build the shared Rust core and stage its static library for SwiftPM.
+"""Build the shared Rust core and stage it for SwiftPM.
 
-The Swift package only links the Rust core when CASTOR_RUST_CORE=1 is set in
-the environment. Without it the pure Swift fallback is used, so developers who
-do not have a Rust toolchain can still build and test the app.
+CastorCoreRS/castor-ffi is the only static library (castor_core); it holds
+every C entry point, so the app links one copy of the Rust standard library.
+This script copies the archive and the C headers into Arils/Sources/CCastorCore.
+SwiftPM links it only when CASTOR_RUST_CORE=1 is set; without it every target
+uses its Swift implementation, so no Rust toolchain is required.
 
 This script never uploads or publishes anything.
 """
 import argparse
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -16,10 +17,11 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "CastorCoreRS" / "Cargo.toml"
-STAGE = ROOT / "CastorDesktop" / "Sources" / "CCastorGIF"
+RUST_HEADERS = ROOT / "CastorCoreRS" / "include"
+STAGE = ROOT / "Arils" / "Sources" / "CCastorCore"
 STAGE_LIB = STAGE / "lib"
-STAGE_HEADER = STAGE / "include" / "castor_gif.h"
-RUST_HEADER = ROOT / "CastorCoreRS" / "include" / "castor_gif.h"
+STAGE_HEADERS = STAGE / "include"
+LIBRARY_NAMES = ("libcastor_core.a", "castor_core.lib")
 
 
 def find_cargo(explicit: str | None) -> str:
@@ -35,11 +37,9 @@ def find_cargo(explicit: str | None) -> str:
 
 
 def static_library_name(target: str | None) -> str:
-    if target and "windows" in target and "msvc" in target:
-        return "castor_gif.lib"
-    if sys.platform == "win32":
-        return "castor_gif.lib"
-    return "libcastor_gif.a"
+    if (target and "windows" in target and "msvc" in target) or (not target and sys.platform == "win32"):
+        return "castor_core.lib"
+    return "libcastor_core.a"
 
 
 def main() -> None:
@@ -51,7 +51,7 @@ def main() -> None:
 
     cargo = find_cargo(args.cargo)
     profile = "debug" if args.debug else "release"
-    command = [cargo, "build", "--manifest-path", str(MANIFEST)]
+    command = [cargo, "build", "--manifest-path", str(MANIFEST), "-p", "castor-ffi"]
     if not args.debug:
         command.append("--release")
     if args.target:
@@ -66,14 +66,15 @@ def main() -> None:
         raise SystemExit(f"Rust static library was not produced: {library}")
 
     STAGE_LIB.mkdir(parents=True, exist_ok=True)
-    for stale in ("libcastor_gif.a", "castor_gif.lib"):
+    for stale in LIBRARY_NAMES:
         path = STAGE_LIB / stale
         if path.exists() and path.name != library.name:
             path.unlink()
     shutil.copy2(library, STAGE_LIB / library.name)
 
-    STAGE_HEADER.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(RUST_HEADER, STAGE_HEADER)
+    STAGE_HEADERS.mkdir(parents=True, exist_ok=True)
+    for header in sorted(RUST_HEADERS.glob("*.h")):
+        shutil.copy2(header, STAGE_HEADERS / header.name)
 
     print(f"Staged {library.name} in {STAGE_LIB}")
     print("Build Swift with CASTOR_RUST_CORE=1 to link the Rust backend.")

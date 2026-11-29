@@ -236,8 +236,9 @@ class DistributionTests(unittest.TestCase):
                 environment.pop(key,None)
         system=Path(os.environ.get('SystemRoot',r'C:\Windows'))
         environment['PATH']=os.pathsep.join([str(system/'System32'),str(system/'System32/WindowsPowerShell/v1.0')])
-        result=subprocess.run([os.environ['CASTOR_SETUP_EXE'],'--check-extract',str(archive),str(destination)],capture_output=True,text=True,timeout=30,env=environment)
-        self.assertEqual(result.returncode,0,result.stderr)
+        # Bytes, not text: the setup may write UTF-8 the runner's code page cannot decode.
+        result=subprocess.run([os.environ['CASTOR_SETUP_EXE'],'--check-extract',str(archive),str(destination)],capture_output=True,timeout=30,env=environment)
+        self.assertEqual(result.returncode,0,(result.stdout+result.stderr).decode('utf-8','replace'))
         self.assertEqual((destination/'CastorPet.exe').read_bytes(),b'fixture')
         self.assertEqual((destination/'swiftCore.dll').read_bytes(),b'runtime fixture')
 

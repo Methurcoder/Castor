@@ -1,0 +1,19 @@
+#ifndef CASTOR_CORE_H
+#define CASTOR_CORE_H
+
+/* Umbrella header for the single Rust static library (castor_core). */
+#include "castor_gif.h"
+#include "castor_raster.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/// Static, NUL-terminated version string of the core; do not free.
+const uint8_t *castor_core_version(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-pub mod ffi;
+
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GifError {

@@ -1,7 +1,7 @@
 import Foundation
 
 #if CASTOR_RUST_CORE
-import CCastorGIF
+import CCastorCore
 #endif
 
 /// GIF89a writer. Uses the shared Rust core when it is linked, otherwise the

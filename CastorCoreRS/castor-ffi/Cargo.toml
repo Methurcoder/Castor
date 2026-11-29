@@ -1,0 +1,15 @@
+[package]
+name = "castor-ffi"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+description = "C ABI for Castor's shared Rust core (the only static library)"
+publish = false
+
+[lib]
+name = "castor_core"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+castor-gif = { path = "../castor-gif" }
+castor-raster = { path = "../castor-raster" }

@@ -8,4 +8,4 @@ publish = false
 
 [lib]
 name = "castor_gif"
-crate-type = ["staticlib", "rlib"]
+crate-type = ["rlib"]
