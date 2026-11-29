@@ -78,6 +78,22 @@ int32_t castor_rig_supported_extraction_mask(const float *extraction, uint32_t e
                                              uint32_t selected_width, uint32_t selected_height,
                                              float *out_mask, size_t out_length);
 
+/// Depth estimation: strategy 0 = row ellipse, 1 = face-aware ribbon.
+/// `plan_rects`: head, left eye, right eye, mouth as x, y, width, height
+/// (16 doubles; only for strategy 1). `rows` may be null. Writes mask-size depths.
+int32_t castor_rig_estimate_depth(int32_t strategy, const float *mask, uint32_t width, uint32_t height,
+                                  const float *rows, size_t row_count, float default_thickness,
+                                  float boundary_ribbon_pixels, const double *plan_rects,
+                                  const uint8_t *pixels, size_t pixel_length, uint32_t source_width,
+                                  uint32_t source_height, float *out_depth, size_t out_length);
+/// FaceAwareRibbonDepthEstimator.diagnostics: three values.
+int32_t castor_rig_depth_diagnostics(const float *depth_values, uint32_t depth_width, uint32_t depth_height,
+                                     const float *mask, uint32_t width, uint32_t height,
+                                     const float *rows, size_t row_count, float default_thickness,
+                                     float boundary_ribbon_pixels, uint8_t includes_fringe_relief,
+                                     const double *plan_rects, const uint8_t *pixels, size_t pixel_length,
+                                     uint32_t source_width, uint32_t source_height, float *out_values);
+
 #ifdef __cplusplus
 }
 #endif

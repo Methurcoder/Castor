@@ -348,3 +348,95 @@ pub unsafe extern "C" fn castor_rig_supported_extraction_mask(
         CASTOR_INVALID_ARGUMENT
     }
 }
+
+use castor_rig::depth::{self, Plan, Ribbon};
+use castor_rig::image::Rect;
+
+/// Head, left eye, right eye and mouth rects as x, y, width, height (Double).
+unsafe fn read_plan(rects: *const f64) -> Option<Plan> {
+    if rects.is_null() {
+        return None;
+    }
+    let r = slice::from_raw_parts(rects, 16);
+    let rect = |k: usize| Rect { x: r[k * 4], y: r[k * 4 + 1], w: r[k * 4 + 2], h: r[k * 4 + 3] };
+    Some(Plan { head: rect(0), eye_left: rect(1), eye_right: rect(2), mouth: rect(3) })
+}
+
+/// Depth estimation. `strategy` 0 = row ellipse (SilhouetteDepthEstimator),
+/// 1 = face-aware ribbon (needs plan and source). `rows` may be null for no
+/// side thickness. Writes mask-size depths.
+#[no_mangle]
+pub unsafe extern "C" fn castor_rig_estimate_depth(
+    strategy: i32,
+    mask: *const f32,
+    width: u32,
+    height: u32,
+    rows: *const f32,
+    row_count: usize,
+    default_thickness: f32,
+    boundary_ribbon_pixels: f32,
+    plan_rects: *const f64,
+    pixels: *const u8,
+    pixel_length: usize,
+    source_width: u32,
+    source_height: u32,
+    out_depth: *mut f32,
+    out_length: usize,
+) -> i32 {
+    let Some(m) = plane(mask, width, height) else { return CASTOR_INVALID_ARGUMENT };
+    let thickness = if rows.is_null() { None } else { Some(slice::from_raw_parts(rows, row_count)) };
+    let result = match strategy {
+        0 => depth::silhouette(&m, thickness, default_thickness),
+        1 => {
+            let (Some(plan), Some(source)) = (read_plan(plan_rects), bitmap(pixels, pixel_length, source_width, source_height)) else {
+                return CASTOR_INVALID_ARGUMENT;
+            };
+            depth::face_aware(&Ribbon { default_thickness, boundary_ribbon_pixels }, &m, thickness, &plan, &source)
+        }
+        _ => return CASTOR_INVALID_ARGUMENT,
+    };
+    if write(out_depth, out_length, &result.values) {
+        CASTOR_OK
+    } else {
+        CASTOR_INVALID_ARGUMENT
+    }
+}
+
+/// FaceAwareRibbonDepthEstimator.diagnostics: writes boundary depth,
+/// fringe-face separation and fringe coverage into `out_values`.
+#[no_mangle]
+pub unsafe extern "C" fn castor_rig_depth_diagnostics(
+    depth_values: *const f32,
+    depth_width: u32,
+    depth_height: u32,
+    mask: *const f32,
+    width: u32,
+    height: u32,
+    rows: *const f32,
+    row_count: usize,
+    default_thickness: f32,
+    boundary_ribbon_pixels: f32,
+    includes_fringe_relief: u8,
+    plan_rects: *const f64,
+    pixels: *const u8,
+    pixel_length: usize,
+    source_width: u32,
+    source_height: u32,
+    out_values: *mut f32,
+) -> i32 {
+    let (Some(d), Some(m), Some(plan), Some(source)) = (
+        plane(depth_values, depth_width, depth_height),
+        plane(mask, width, height),
+        read_plan(plan_rects),
+        bitmap(pixels, pixel_length, source_width, source_height),
+    ) else {
+        return CASTOR_INVALID_ARGUMENT;
+    };
+    if out_values.is_null() {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    let thickness = if rows.is_null() { None } else { Some(slice::from_raw_parts(rows, row_count)) };
+    let (a, b, c) = depth::diagnostics(&Ribbon { default_thickness, boundary_ribbon_pixels }, &d, &m, &plan, &source, thickness, includes_fringe_relief != 0);
+    slice::from_raw_parts_mut(out_values, 3).copy_from_slice(&[a, b, c]);
+    CASTOR_OK
+}

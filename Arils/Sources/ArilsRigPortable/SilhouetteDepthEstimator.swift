@@ -1,4 +1,8 @@
 import Foundation
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
+import ArilsCore
 
 public struct ThicknessProfile: Codable, Equatable, Sendable {
     /// Normalized thickness for each source-mask row.
@@ -61,14 +65,24 @@ public protocol DepthEstimating: Sendable {
 /// the front silhouette's distance from its boundary distributes that depth.
 public struct SilhouetteDepthEstimator: DepthEstimating {
     public var defaultThickness: Float
+    /// `.automatic` uses the shared Rust core (castor-rig) when it is linked.
+    public var backend: CoreBackend
 
-    public init(defaultThickness: Float = 0.28) {
+    public init(defaultThickness: Float = 0.28, backend: CoreBackend = .automatic) {
         self.defaultThickness = max(0, defaultThickness)
+        self.backend = backend
     }
 
     public func estimate(frontMask: FloatPlane, sideThickness: ThicknessProfile?) -> DepthMap {
         var result = DepthMap(width: frontMask.width, height: frontMask.height)
         guard frontMask.width > 0, frontMask.height > 0 else { return result }
+        #if CASTOR_RUST_CORE
+        if backend.runsRust,
+           let values = RustDepth.estimate(strategy: 0, mask: frontMask, thickness: sideThickness,
+                                           defaultThickness: defaultThickness, ribbon: 0, plan: nil, source: nil) {
+            return DepthMap(width: frontMask.width, height: frontMask.height, values: values)
+        }
+        #endif
 
         // Per-row inflation is intentionally conservative. It guarantees zero
         // depth at each silhouette edge and a monotonic rise toward its center,
@@ -93,10 +107,53 @@ public struct SilhouetteDepthEstimator: DepthEstimating {
                     let normalized = max(0, 1 - abs(Float(x) - center) / radius)
                     // Elliptic cross-section; half-thickness is the visible
                     // front surface's positive depth.
-                    result[x, y] = 0.5 * thickness * sqrt(max(0, 1 - pow(1 - normalized, 2)))
+                    // An explicit square: optimized builds already turn pow(x, 2)
+                    // into x * x, unoptimized ones called powf (which differs
+                    // in the last bit for some inputs). Now both multiply.
+                    let inverse = 1 - normalized
+                    result[x, y] = 0.5 * thickness * sqrt(max(0, 1 - inverse * inverse))
                 }
             }
         }
         return result
     }
 }
+
+#if CASTOR_RUST_CORE
+/// Calls into castor-rig's depth estimators.
+enum RustDepth {
+    static func planRects(_ plan: PartPlan) -> [Double] {
+        [plan.headRect, plan.eyeLeftRect, plan.eyeRightRect, plan.mouthRect].flatMap {
+            [Double($0.origin.x), Double($0.origin.y), Double($0.size.width), Double($0.size.height)]
+        }
+    }
+
+    static func estimate(strategy: Int32, mask: FloatPlane, thickness: ThicknessProfile?, defaultThickness: Float,
+                         ribbon: Float, plan: PartPlan?, source: Bitmap?) -> [Float]? {
+        var out = [Float](repeating: 0, count: mask.values.count)
+        let rects = plan.map(planRects) ?? [0]
+        let pixels = source?.pixels ?? [0]
+        // A present but empty profile must still reach Rust as non-null.
+        let rows = thickness.map { $0.rows.isEmpty ? [0] : $0.rows } ?? [0]
+        let rowCount = thickness?.rows.count ?? 0
+        let hasRows = thickness != nil
+        let status = mask.values.withUnsafeBufferPointer { m in
+            rects.withUnsafeBufferPointer { r in
+                pixels.withUnsafeBufferPointer { p in
+                    rows.withUnsafeBufferPointer { t in
+                        out.withUnsafeMutableBufferPointer { o in
+                            castor_rig_estimate_depth(strategy, m.baseAddress, UInt32(mask.width), UInt32(mask.height),
+                                                      hasRows ? t.baseAddress : nil, rowCount, defaultThickness, ribbon,
+                                                      plan == nil ? nil : r.baseAddress, p.baseAddress,
+                                                      source == nil ? 0 : p.count,
+                                                      UInt32(source?.width ?? 0), UInt32(source?.height ?? 0),
+                                                      o.baseAddress, o.count)
+                        }
+                    }
+                }
+            }
+        }
+        return status == 0 ? out : nil
+    }
+}
+#endif

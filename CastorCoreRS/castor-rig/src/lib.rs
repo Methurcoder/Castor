@@ -3,6 +3,7 @@
 //! Ports of `Arils/Sources/ArilsRigPortable`. Each function keeps the Swift
 //! floating-point order so both backends produce identical bytes.
 
+pub mod depth;
 pub mod hole_filler;
 pub mod image;
 pub mod mask_fusion;

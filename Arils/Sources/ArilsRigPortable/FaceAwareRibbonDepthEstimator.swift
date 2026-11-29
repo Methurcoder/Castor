@@ -7,6 +7,9 @@ import simd
 #endif
 
 import ArilsCore
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
 
 /// Build-time choice used by the Quality pipeline and comparison tools. The
 /// archive stores the resulting mesh depths, so changing this value never
@@ -53,9 +56,17 @@ public struct FaceAwareRibbonDepthEstimator: Sendable {
     public var defaultThickness: Float
     public var boundaryRibbonPixels: Float
 
+    /// `.automatic` uses the shared Rust core (castor-rig) when it is linked.
+    public var backend: CoreBackend = .automatic
+
     public init(defaultThickness: Float = 0.28, boundaryRibbonPixels: Float = 3.5) {
         self.defaultThickness = max(0, defaultThickness)
         self.boundaryRibbonPixels = max(1, boundaryRibbonPixels)
+    }
+
+    public init(defaultThickness: Float = 0.28, boundaryRibbonPixels: Float = 3.5, backend: CoreBackend) {
+        self.init(defaultThickness: defaultThickness, boundaryRibbonPixels: boundaryRibbonPixels)
+        self.backend = backend
     }
 
     public func estimate(
@@ -64,7 +75,15 @@ public struct FaceAwareRibbonDepthEstimator: Sendable {
         plan: PartPlan,
         source: Bitmap
     ) -> DepthMap {
-        let baseline = SilhouetteDepthEstimator(defaultThickness: defaultThickness)
+        #if CASTOR_RUST_CORE
+        if backend.runsRust, frontMask.width > 0, frontMask.height > 0,
+           let values = RustDepth.estimate(strategy: 1, mask: frontMask, thickness: sideThickness,
+                                           defaultThickness: defaultThickness, ribbon: boundaryRibbonPixels,
+                                           plan: plan, source: source) {
+            return DepthMap(width: frontMask.width, height: frontMask.height, values: values)
+        }
+        #endif
+        let baseline = SilhouetteDepthEstimator(defaultThickness: defaultThickness, backend: .swift)
             .estimate(frontMask: frontMask, sideThickness: sideThickness)
         guard frontMask.width > 0, frontMask.height > 0,
               source.width > 0, source.height > 0 else { return baseline }
@@ -154,6 +173,36 @@ public struct FaceAwareRibbonDepthEstimator: Sendable {
               depth.width > 0, depth.height > 0 else {
             return QualityDepthDiagnostics(boundaryDepth: 0, fringeFaceSeparation: 0)
         }
+        #if CASTOR_RUST_CORE
+        if backend.runsRust {
+            var out = [Float](repeating: 0, count: 3)
+            let rects = RustDepth.planRects(plan)
+            let rows = sideThickness.map { $0.rows.isEmpty ? [0] : $0.rows } ?? [0]
+            let rowCount = sideThickness?.rows.count ?? 0
+            let status = depth.values.withUnsafeBufferPointer { d in
+                frontMask.values.withUnsafeBufferPointer { m in
+                    rows.withUnsafeBufferPointer { r in
+                        rects.withUnsafeBufferPointer { pr in
+                            source.pixels.withUnsafeBufferPointer { p in
+                                out.withUnsafeMutableBufferPointer { o in
+                                    castor_rig_depth_diagnostics(
+                                        d.baseAddress, UInt32(depth.width), UInt32(depth.height),
+                                        m.baseAddress, UInt32(frontMask.width), UInt32(frontMask.height),
+                                        sideThickness == nil ? nil : r.baseAddress, rowCount,
+                                        defaultThickness, boundaryRibbonPixels, includesFringeRelief ? 1 : 0,
+                                        pr.baseAddress, p.baseAddress, p.count, UInt32(source.width), UInt32(source.height),
+                                        o.baseAddress)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if status == 0 {
+                return QualityDepthDiagnostics(boundaryDepth: out[0], fringeFaceSeparation: out[1], fringeCoverage: out[2])
+            }
+        }
+        #endif
         let face = FaceGeometry(plan: plan)
         let faceReference = Self.faceReferenceColor(source: source, geometry: face)
         let headProfile = Self.depthOwnershipProfile(

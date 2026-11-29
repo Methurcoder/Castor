@@ -131,3 +131,96 @@ impl FloatPlane {
         result
     }
 }
+
+#[inline(always)]
+pub fn dmin(x: f64, y: f64) -> f64 {
+    if y < x {
+        y
+    } else {
+        x
+    }
+}
+
+#[inline(always)]
+pub fn dmax(x: f64, y: f64) -> f64 {
+    if y >= x {
+        y
+    } else {
+        x
+    }
+}
+
+/// `CGRect` stored as origin and size (Double) with CoreGraphics' accessors.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl Rect {
+    pub fn is_null(&self) -> bool {
+        self.x.is_infinite() || self.y.is_infinite()
+    }
+    fn standardized(&self) -> Rect {
+        let (x, w) = if self.w < 0.0 { (self.x + self.w, -self.w) } else { (self.x, self.w) };
+        let (y, h) = if self.h < 0.0 { (self.y + self.h, -self.h) } else { (self.y, self.h) };
+        Rect { x, y, w, h }
+    }
+    pub fn min_x(&self) -> f64 {
+        self.standardized().x
+    }
+    pub fn min_y(&self) -> f64 {
+        self.standardized().y
+    }
+    pub fn max_x(&self) -> f64 {
+        let s = self.standardized();
+        s.x + s.w
+    }
+    pub fn max_y(&self) -> f64 {
+        let s = self.standardized();
+        s.y + s.h
+    }
+    pub fn mid_x(&self) -> f64 {
+        let s = self.standardized();
+        s.x + s.w / 2.0
+    }
+    pub fn mid_y(&self) -> f64 {
+        let s = self.standardized();
+        s.y + s.h / 2.0
+    }
+    pub fn width(&self) -> f64 {
+        self.w.abs()
+    }
+    pub fn height(&self) -> f64 {
+        self.h.abs()
+    }
+    pub fn contains(&self, px: f64, py: f64) -> bool {
+        if self.is_null() {
+            return false;
+        }
+        px >= self.min_x() && px < self.max_x() && py >= self.min_y() && py < self.max_y()
+    }
+    pub fn union(&self, other: &Rect) -> Rect {
+        if self.is_null() {
+            return *other;
+        }
+        if other.is_null() {
+            return *self;
+        }
+        let x0 = dmin(self.min_x(), other.min_x());
+        let y0 = dmin(self.min_y(), other.min_y());
+        let x1 = dmax(self.max_x(), other.max_x());
+        let y1 = dmax(self.max_y(), other.max_y());
+        Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+    }
+    pub fn inset(&self, dx: f64, dy: f64) -> Rect {
+        let s = self.standardized();
+        let r = Rect { x: s.x + dx, y: s.y + dy, w: s.w - 2.0 * dx, h: s.h - 2.0 * dy };
+        if r.w < 0.0 || r.h < 0.0 {
+            return Rect { x: f64::INFINITY, y: f64::INFINITY, w: 0.0, h: 0.0 };
+        }
+        r
+    }
+}
