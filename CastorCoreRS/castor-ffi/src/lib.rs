@@ -7,6 +7,7 @@
 
 pub mod gif;
 pub mod raster;
+pub mod rig;
 
 pub const CASTOR_OK: i32 = 0;
 pub const CASTOR_INVALID_ARGUMENT: i32 = 1;

@@ -1,0 +1,6 @@
+//! Character-creation image processing shared by macOS and Windows.
+//!
+//! Ports of `Arils/Sources/ArilsRigPortable`. Each function keeps the Swift
+//! floating-point order so both backends produce identical bytes.
+
+pub mod hole_filler;

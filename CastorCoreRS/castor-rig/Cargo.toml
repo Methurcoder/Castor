@@ -1,0 +1,10 @@
+[package]
+name = "castor-rig"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Character-creation image processing for Castor (ports of ArilsRigPortable)"
+publish = false
+
+[lib]
+crate-type = ["rlib"]

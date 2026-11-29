@@ -4,6 +4,7 @@
 /* Umbrella header for the single Rust static library (castor_core). */
 #include "castor_gif.h"
 #include "castor_raster.h"
+#include "castor_rig.h"
 
 #ifdef __cplusplus
 extern "C" {

@@ -5,6 +5,9 @@ import Foundation
 #if canImport(simd)
 import simd
 #endif
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
 
 /// Diffusion-based inpainting: fills a hole by iteratively averaging inward
 /// from the surrounding known pixels (Jacobi relaxation on the color field).
@@ -23,11 +26,25 @@ public enum HoleFiller {
     static let workingMaxDimension = 128
     static let iterations = 170
 
+    /// Which implementation fills the hole. Both write identical bytes; the
+    /// Rust one (CastorCoreRS/castor-rig) exists only with CASTOR_RUST_CORE.
+    public enum Backend: Sendable { case automatic, swift, rust }
+
+    /// Whether `.automatic` uses the shared Rust core in this build.
+    public static var usesRust: Bool {
+        #if CASTOR_RUST_CORE
+        return true
+        #else
+        return false
+        #endif
+    }
+
     /// Fills `hole` (true = pixel to synthesize) in-place within `region` of
     /// the bitmap. `hole` receives coordinates relative to `region`'s origin.
     public static func fillHole(
         in bitmap: inout Bitmap,
         region: CGRect,
+        backend: Backend = .automatic,
         hole: (Int, Int) -> Bool
     ) {
         let minX = max(0, Int(region.minX))
@@ -37,6 +54,24 @@ public enum HoleFiller {
         guard maxX > minX, maxY > minY else { return }
         let regionWidth = maxX - minX + 1
         let regionHeight = maxY - minY + 1
+
+        #if CASTOR_RUST_CORE
+        if backend != .swift {
+            // `hole` is a pure function of the region coordinate; evaluate it once.
+            var mask = [UInt8](repeating: 0, count: regionWidth * regionHeight)
+            for y in 0..<regionHeight { for x in 0..<regionWidth where hole(x, y) { mask[y * regionWidth + x] = 1 } }
+            let width = bitmap.width, height = bitmap.height
+            let status = bitmap.pixels.withUnsafeMutableBufferPointer { pixels in
+                mask.withUnsafeBufferPointer { maskBuffer in
+                    castor_rig_fill_hole(pixels.baseAddress, pixels.count, UInt32(width), UInt32(height),
+                                         UInt32(minX), UInt32(minY), UInt32(maxX), UInt32(maxY),
+                                         maskBuffer.baseAddress, maskBuffer.count,
+                                         UInt32(workingMaxDimension), UInt32(iterations))
+                }
+            }
+            if status == Int32(CASTOR_GIF_OK) || backend == .rust { return }
+        }
+        #endif
 
         // Choose the working (possibly downscaled) grid.
         let longest = max(regionWidth, regionHeight)

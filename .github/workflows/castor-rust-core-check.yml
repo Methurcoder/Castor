@@ -56,3 +56,6 @@ jobs:
         run: ${{ matrix.python }} scripts/tests/test_castor_core_rs.py
       - name: Test the shared runtime with the Rust backend
         run: swift test --package-path CastorDesktop
+      - name: Test Arils rigging and motion with the Rust backend
+        if: runner.os == 'macOS'
+        run: swift test --package-path Arils --filter "ArilsRigTests|ArilsMotionTests|ArilsCoreTests"
