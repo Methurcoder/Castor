@@ -4,3 +4,5 @@
 //! floating-point order so both backends produce identical bytes.
 
 pub mod hole_filler;
+pub mod image;
+pub mod subject_mask;

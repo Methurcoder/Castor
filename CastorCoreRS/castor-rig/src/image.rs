@@ -1,0 +1,133 @@
+//! `Bitmap` and `FloatPlane` (ArilsRigPortable/Bitmap.swift) with the Swift
+//! arithmetic: premultiplied RGBA8, values as byte / 255.
+
+pub type V4 = [f32; 4];
+
+#[inline(always)]
+pub fn smin(x: f32, y: f32) -> f32 {
+    if y < x {
+        y
+    } else {
+        x
+    }
+}
+
+#[inline(always)]
+pub fn smax(x: f32, y: f32) -> f32 {
+    if y >= x {
+        y
+    } else {
+        x
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bitmap {
+    pub width: usize,
+    pub height: usize,
+    pub pixels: Vec<u8>,
+}
+
+impl Bitmap {
+    pub fn new(width: usize, height: usize, pixels: Vec<u8>) -> Option<Self> {
+        (pixels.len() == width.checked_mul(height)?.checked_mul(4)?).then_some(Self { width, height, pixels })
+    }
+
+    pub fn contains(&self, x: i64, y: i64) -> bool {
+        x >= 0 && (x as usize) < self.width && y >= 0 && (y as usize) < self.height
+    }
+
+    /// Premultiplied RGBA in 0...1; out of bounds is transparent black.
+    #[inline(always)]
+    pub fn rgba(&self, x: i64, y: i64) -> V4 {
+        if !self.contains(x, y) {
+            return [0.0; 4];
+        }
+        let i = (y as usize * self.width + x as usize) * 4;
+        [
+            self.pixels[i] as f32 / 255.0,
+            self.pixels[i + 1] as f32 / 255.0,
+            self.pixels[i + 2] as f32 / 255.0,
+            self.pixels[i + 3] as f32 / 255.0,
+        ]
+    }
+
+    /// Straight RGB when alpha passes `threshold`.
+    #[inline(always)]
+    pub fn straight_rgb(&self, x: i64, y: i64, threshold: f32) -> Option<[f32; 3]> {
+        let p = self.rgba(x, y);
+        if !(p[3] > threshold) {
+            return None;
+        }
+        Some([p[0] / p[3], p[1] / p[3], p[2] / p[3]])
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FloatPlane {
+    pub width: usize,
+    pub height: usize,
+    pub values: Vec<f32>,
+}
+
+impl FloatPlane {
+    pub fn filled(width: usize, height: usize, fill: f32) -> Self {
+        Self { width, height, values: vec![fill; width * height] }
+    }
+
+    #[inline(always)]
+    pub fn get(&self, x: i64, y: i64) -> f32 {
+        if x < 0 || y < 0 || x as usize >= self.width || y as usize >= self.height {
+            return 0.0;
+        }
+        self.values[y as usize * self.width + x as usize]
+    }
+
+    #[inline(always)]
+    pub fn set(&mut self, x: i64, y: i64, v: f32) {
+        if x < 0 || y < 0 || x as usize >= self.width || y as usize >= self.height {
+            return;
+        }
+        self.values[y as usize * self.width + x as usize] = v;
+    }
+
+    /// `sample(u:v:)`: bilinear in normalized coordinates.
+    pub fn sample(&self, u: f32, v: f32) -> f32 {
+        if self.width == 0 || self.height == 0 {
+            return 0.0;
+        }
+        let w = self.width as i64;
+        let h = self.height as i64;
+        let x = smin(smax(u, 0.0), 1.0) * (w - 1) as f32;
+        let y = smin(smax(v, 0.0), 1.0) * (h - 1) as f32;
+        let x0 = x.floor() as i64;
+        let y0 = y.floor() as i64;
+        let fx = x - x0 as f32;
+        let fy = y - y0 as f32;
+        let x1 = (x0 + 1).min(w - 1);
+        let y1 = (y0 + 1).min(h - 1);
+        let top = self.get(x0, y0) + (self.get(x1, y0) - self.get(x0, y0)) * fx;
+        let bottom_left = self.get(x0, y1);
+        let bottom_right = self.get(x1, y1);
+        let bottom = bottom_left + (bottom_right - bottom_left) * fx;
+        top + (bottom - top) * fy
+    }
+
+    pub fn resized(&self, width: usize, height: usize) -> FloatPlane {
+        if width == 0 || height == 0 {
+            return FloatPlane::filled(0, 0, 0.0);
+        }
+        if self.width == width && self.height == height {
+            return self.clone();
+        }
+        let mut result = FloatPlane::filled(width, height, 0.0);
+        for y in 0..height {
+            let v = if height > 1 { y as f32 / (height - 1) as f32 } else { 0.0 };
+            for x in 0..width {
+                let u = if width > 1 { x as f32 / (width - 1) as f32 } else { 0.0 };
+                result.values[y * width + x] = self.sample(u, v);
+            }
+        }
+        result
+    }
+}

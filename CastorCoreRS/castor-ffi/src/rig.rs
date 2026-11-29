@@ -35,3 +35,75 @@ pub unsafe extern "C" fn castor_rig_fill_hole(
         Err(FillError::InvalidBitmap | FillError::InvalidRegion | FillError::InvalidMask) => CASTOR_INVALID_ARGUMENT,
     }
 }
+
+use castor_rig::image::{Bitmap, FloatPlane};
+use castor_rig::subject_mask;
+
+unsafe fn bitmap(pixels: *const u8, length: usize, width: u32, height: u32) -> Option<Bitmap> {
+    if pixels.is_null() {
+        return None;
+    }
+    Bitmap::new(width as usize, height as usize, slice::from_raw_parts(pixels, length).to_vec())
+}
+
+/// Border-colour flood fill on a premultiplied RGBA8 bitmap. Writes
+/// width*height mask values and sets `out_found` to 0 when no plausible
+/// background was found (the mask is then untouched).
+#[no_mangle]
+pub unsafe extern "C" fn castor_rig_border_background_mask(
+    pixels: *const u8,
+    pixel_length: usize,
+    width: u32,
+    height: u32,
+    out_mask: *mut f32,
+    mask_length: usize,
+    out_found: *mut u8,
+) -> i32 {
+    let Some(b) = bitmap(pixels, pixel_length, width, height) else { return CASTOR_INVALID_ARGUMENT };
+    if out_mask.is_null() || out_found.is_null() || mask_length < b.width * b.height {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    match subject_mask::border_background_mask(&b) {
+        Some(mask) => {
+            slice::from_raw_parts_mut(out_mask, mask.values.len()).copy_from_slice(&mask.values);
+            *out_found = 1;
+        }
+        None => *out_found = 0,
+    }
+    CASTOR_OK
+}
+
+/// Edge-aware upsampling of a mask to `full`'s size (all sizes non-zero).
+#[no_mangle]
+pub unsafe extern "C" fn castor_rig_guided_upsample(
+    source: *const f32,
+    source_width: u32,
+    source_height: u32,
+    low_pixels: *const u8,
+    low_length: usize,
+    low_width: u32,
+    low_height: u32,
+    full_pixels: *const u8,
+    full_length: usize,
+    full_width: u32,
+    full_height: u32,
+    out_mask: *mut f32,
+    mask_length: usize,
+) -> i32 {
+    let (sw, sh) = (source_width as usize, source_height as usize);
+    let (Some(low), Some(full)) = (bitmap(low_pixels, low_length, low_width, low_height), bitmap(full_pixels, full_length, full_width, full_height)) else {
+        return CASTOR_INVALID_ARGUMENT;
+    };
+    if source.is_null() || out_mask.is_null() || sw == 0 || sh == 0 || full.width == 0 || full.height == 0
+        || mask_length < full.width * full.height
+    {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    let plane = FloatPlane { width: sw, height: sh, values: slice::from_raw_parts(source, sw * sh).to_vec() };
+    let result = subject_mask::guided_upsampled(&plane, &low, &full);
+    if result.values.len() != full.width * full.height {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    slice::from_raw_parts_mut(out_mask, result.values.len()).copy_from_slice(&result.values);
+    CASTOR_OK
+}

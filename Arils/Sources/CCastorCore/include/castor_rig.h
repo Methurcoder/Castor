@@ -17,6 +17,16 @@ int32_t castor_rig_fill_hole(uint8_t *rgba, size_t rgba_length, uint32_t width, 
                              const uint8_t *hole, size_t hole_length,
                              uint32_t working_max_dimension, uint32_t iterations);
 
+/// Border-colour flood fill (BorderBackgroundSubjectMaskProvider). Writes
+/// width*height values; `out_found` is 0 when no background was found.
+int32_t castor_rig_border_background_mask(const uint8_t *pixels, size_t pixel_length, uint32_t width, uint32_t height,
+                                          float *out_mask, size_t mask_length, uint8_t *out_found);
+/// SubjectMaskResampling.guidedUpsampled; writes full_width*full_height values.
+int32_t castor_rig_guided_upsample(const float *source, uint32_t source_width, uint32_t source_height,
+                                   const uint8_t *low_pixels, size_t low_length, uint32_t low_width, uint32_t low_height,
+                                   const uint8_t *full_pixels, size_t full_length, uint32_t full_width, uint32_t full_height,
+                                   float *out_mask, size_t mask_length);
+
 #ifdef __cplusplus
 }
 #endif

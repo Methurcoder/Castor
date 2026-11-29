@@ -2,6 +2,10 @@ import Foundation
 #if canImport(simd)
 import simd
 #endif
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
+import ArilsCore
 
 public struct SubjectMaskSet: Sendable {
     public var analysis: FloatPlane
@@ -93,8 +97,14 @@ public struct AlphaSubjectMaskProvider: SubjectMaskProviding {
 
 public struct BorderBackgroundSubjectMaskProvider: SubjectMaskProviding {
     public let isAuthoritativeAlpha = false
+    /// `.automatic` uses the shared Rust core (castor-rig) when it is linked.
+    public var backend: CoreBackend = .automatic
 
     public init() {}
+
+    public init(backend: CoreBackend) {
+        self.backend = backend
+    }
 
     public func mask(for context: AnalysisContext) async -> FloatPlane? {
         analysisMask(for: context)
@@ -107,13 +117,15 @@ public struct BorderBackgroundSubjectMaskProvider: SubjectMaskProviding {
             extraction = SubjectMaskResampling.guidedUpsampled(
                 analysis,
                 lowResolutionGuide: context.analysis,
-                fullResolutionGuide: original
+                fullResolutionGuide: original,
+                backend: backend
             )
         } else if let original = context.decodedOriginalBitmap {
             extraction = SubjectMaskResampling.guidedUpsampled(
                 analysis,
                 lowResolutionGuide: context.analysis,
-                fullResolutionGuide: original
+                fullResolutionGuide: original,
+                backend: backend
             )
         } else {
             return nil
@@ -121,9 +133,24 @@ public struct BorderBackgroundSubjectMaskProvider: SubjectMaskProviding {
         return SubjectMaskSet(analysis: analysis, extraction: extraction)
     }
 
-    private func analysisMask(for context: AnalysisContext) -> FloatPlane? {
+    func analysisMask(for context: AnalysisContext) -> FloatPlane? {
         let bitmap = context.analysis
         guard bitmap.width >= 8, bitmap.height >= 8 else { return nil }
+        #if CASTOR_RUST_CORE
+        if backend.runsRust {
+            var mask = [Float](repeating: 0, count: bitmap.width * bitmap.height)
+            var found: UInt8 = 0
+            let status = bitmap.pixels.withUnsafeBufferPointer { p in
+                mask.withUnsafeMutableBufferPointer { m in
+                    castor_rig_border_background_mask(p.baseAddress, p.count, UInt32(bitmap.width), UInt32(bitmap.height),
+                                                      m.baseAddress, m.count, &found)
+                }
+            }
+            if status == 0 {
+                return found != 0 ? FloatPlane(width: bitmap.width, height: bitmap.height, values: mask) : nil
+            }
+        }
+        #endif
 
         var borderColors: [SIMD3<Float>] = []
         borderColors.reserveCapacity((bitmap.width + bitmap.height) * 2)
@@ -247,7 +274,8 @@ public enum SubjectMaskResampling {
     public static func guidedUpsampled(
         _ source: FloatPlane,
         lowResolutionGuide: Bitmap,
-        fullResolutionGuide: Bitmap
+        fullResolutionGuide: Bitmap,
+        backend: CoreBackend = .automatic
     ) -> FloatPlane {
         let width = fullResolutionGuide.width
         let height = fullResolutionGuide.height
@@ -259,6 +287,24 @@ public enum SubjectMaskResampling {
               lowResolutionGuide.height == source.height else {
             return source.resized(width: width, height: height)
         }
+        #if CASTOR_RUST_CORE
+        if backend.runsRust {
+            var out = [Float](repeating: 0, count: width * height)
+            let status = source.values.withUnsafeBufferPointer { s in
+                lowResolutionGuide.pixels.withUnsafeBufferPointer { l in
+                    fullResolutionGuide.pixels.withUnsafeBufferPointer { f in
+                        out.withUnsafeMutableBufferPointer { o in
+                            castor_rig_guided_upsample(
+                                s.baseAddress, UInt32(source.width), UInt32(source.height),
+                                l.baseAddress, l.count, UInt32(lowResolutionGuide.width), UInt32(lowResolutionGuide.height),
+                                f.baseAddress, f.count, UInt32(width), UInt32(height), o.baseAddress, o.count)
+                        }
+                    }
+                }
+            }
+            if status == 0 { return FloatPlane(width: width, height: height, values: out) }
+        }
+        #endif
 
         var result = source.resized(width: width, height: height)
         let radius = 2
