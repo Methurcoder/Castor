@@ -48,6 +48,36 @@ int32_t castor_rig_refine_mask(const float *mask, uint32_t mask_width, uint32_t 
                                const CastorRefineOptions *options, float *out_mask, size_t out_length,
                                float *out_stats, uint8_t *out_accepted);
 
+typedef struct CastorFusionOptions {
+    float margin_fraction;
+    float minimum_agreement;
+    float probability_floor;
+    float probability_ceiling;
+    float maximum_addition_half_thickness;
+} CastorFusionOptions;
+
+/// SubjectMaskFusion.fuse; `out_found` is 0 for nil.
+int32_t castor_rig_fuse_masks(const float *vision, uint32_t vision_width, uint32_t vision_height,
+                              const float *model, uint32_t model_width, uint32_t model_height,
+                              const CastorFusionOptions *options, float *out_mask, size_t out_length,
+                              float *out_agreement, uint8_t *out_found);
+/// SubjectMaskFusion.modelOnly; `out_found` is 0 for nil.
+int32_t castor_rig_model_only_mask(const float *model, uint32_t width, uint32_t height,
+                                   const CastorFusionOptions *options, float *out_mask, size_t out_length,
+                                   uint8_t *out_found);
+/// 8-connected subject components: up to `capacity` entries of six values
+/// (id, pixel count, min x, min y, max x, max y); `out_count` is the total.
+int32_t castor_rig_subject_components(const float *mask, uint32_t width, uint32_t height,
+                                      uint64_t *out_components, size_t capacity, size_t *out_count);
+/// SubjectCandidates.mask(in:selecting:); `out_found` is 0 for nil.
+int32_t castor_rig_select_subject(const float *mask, uint32_t width, uint32_t height, uint64_t candidate,
+                                  float *out_mask, size_t out_length, uint8_t *out_found);
+/// SubjectCandidates.extractionMask(_:supportedBy:).
+int32_t castor_rig_supported_extraction_mask(const float *extraction, uint32_t extraction_width,
+                                             uint32_t extraction_height, const float *selected,
+                                             uint32_t selected_width, uint32_t selected_height,
+                                             float *out_mask, size_t out_length);
+
 #ifdef __cplusplus
 }
 #endif

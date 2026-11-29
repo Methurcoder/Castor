@@ -5,5 +5,6 @@
 
 pub mod hole_filler;
 pub mod image;
+pub mod mask_fusion;
 pub mod mask_refinement;
 pub mod subject_mask;

@@ -1,4 +1,8 @@
 import Foundation
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
+import ArilsCore
 
 /// Fuses Vision's foreground region with the anime segmentation model.
 ///
@@ -44,14 +48,41 @@ public enum SubjectMaskFusion {
     }
 
     /// The fused mask, or nil when the model disagrees with Vision's region.
+    #if CASTOR_RUST_CORE
+    static func raw(_ o: Options) -> CastorFusionOptions {
+        CastorFusionOptions(margin_fraction: o.marginFraction, minimum_agreement: o.minimumAgreement,
+                            probability_floor: o.probabilityFloor, probability_ceiling: o.probabilityCeiling,
+                            maximum_addition_half_thickness: o.maximumAdditionHalfThickness)
+    }
+    #endif
+
     public static func fuse(
         vision: FloatPlane,
         model: FloatPlane,
-        options: Options = Options()
+        options: Options = Options(),
+        backend: CoreBackend = .automatic
     ) -> Result? {
         let width = vision.width
         let height = vision.height
         guard width > 0, height > 0, model.width == width, model.height == height else { return nil }
+        #if CASTOR_RUST_CORE
+        if backend.runsRust {
+            var out = [Float](repeating: 0, count: width * height)
+            var agreement: Float = 0, found: UInt8 = 0
+            var o = raw(options)
+            let status = vision.values.withUnsafeBufferPointer { v in
+                model.values.withUnsafeBufferPointer { m in
+                    out.withUnsafeMutableBufferPointer { r in
+                        castor_rig_fuse_masks(v.baseAddress, UInt32(width), UInt32(height), m.baseAddress,
+                                              UInt32(width), UInt32(height), &o, r.baseAddress, r.count, &agreement, &found)
+                    }
+                }
+            }
+            if status == 0 {
+                return found != 0 ? Result(mask: FloatPlane(width: width, height: height, values: out), agreement: agreement) : nil
+            }
+        }
+        #endif
         let count = width * height
 
         var regionCount = 0
@@ -173,8 +204,23 @@ public enum SubjectMaskFusion {
 
     /// The model alone, for images where Vision found nothing. Rejects an
     /// empty or near-full-frame answer, which means it found no character.
-    public static func modelOnly(_ model: FloatPlane, options: Options = Options()) -> FloatPlane? {
+    public static func modelOnly(_ model: FloatPlane, options: Options = Options(),
+                                 backend: CoreBackend = .automatic) -> FloatPlane? {
         guard !model.values.isEmpty else { return nil }
+        #if CASTOR_RUST_CORE
+        if backend.runsRust {
+            var out = [Float](repeating: 0, count: model.values.count)
+            var found: UInt8 = 0
+            var o = raw(options)
+            let status = model.values.withUnsafeBufferPointer { m in
+                out.withUnsafeMutableBufferPointer { r in
+                    castor_rig_model_only_mask(m.baseAddress, UInt32(model.width), UInt32(model.height), &o,
+                                               r.baseAddress, r.count, &found)
+                }
+            }
+            if status == 0 { return found != 0 ? FloatPlane(width: model.width, height: model.height, values: out) : nil }
+        }
+        #endif
         let covered = model.values.reduce(0) { $0 + ($1 >= 0.5 ? 1 : 0) }
         let coverage = Float(covered) / Float(model.values.count)
         guard coverage >= 0.02, coverage <= 0.9 else { return nil }

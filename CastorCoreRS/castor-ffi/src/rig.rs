@@ -171,3 +171,180 @@ pub unsafe extern "C" fn castor_rig_refine_mask(
     *out_accepted = r.accepted as u8;
     CASTOR_OK
 }
+
+use castor_rig::mask_fusion::{self, FusionOptions};
+
+unsafe fn plane(values: *const f32, width: u32, height: u32) -> Option<FloatPlane> {
+    let (w, h) = (width as usize, height as usize);
+    if values.is_null() && w * h > 0 {
+        return None;
+    }
+    let v = if w * h == 0 { Vec::new() } else { slice::from_raw_parts(values, w * h).to_vec() };
+    Some(FloatPlane { width: w, height: h, values: v })
+}
+
+unsafe fn write(out: *mut f32, capacity: usize, values: &[f32]) -> bool {
+    if out.is_null() || capacity < values.len() {
+        return false;
+    }
+    slice::from_raw_parts_mut(out, values.len()).copy_from_slice(values);
+    true
+}
+
+/// Mirrors `CastorFusionOptions` in castor_rig.h.
+#[repr(C)]
+pub struct CastorFusionOptions {
+    pub margin_fraction: f32,
+    pub minimum_agreement: f32,
+    pub probability_floor: f32,
+    pub probability_ceiling: f32,
+    pub maximum_addition_half_thickness: f32,
+}
+
+fn fusion_options(o: &CastorFusionOptions) -> FusionOptions {
+    FusionOptions {
+        margin_fraction: o.margin_fraction,
+        minimum_agreement: o.minimum_agreement,
+        probability_floor: o.probability_floor,
+        probability_ceiling: o.probability_ceiling,
+        maximum_addition_half_thickness: o.maximum_addition_half_thickness,
+    }
+}
+
+/// SubjectMaskFusion.fuse; `out_found` 0 = nil.
+#[no_mangle]
+pub unsafe extern "C" fn castor_rig_fuse_masks(
+    vision: *const f32,
+    vision_width: u32,
+    vision_height: u32,
+    model: *const f32,
+    model_width: u32,
+    model_height: u32,
+    options: *const CastorFusionOptions,
+    out_mask: *mut f32,
+    out_length: usize,
+    out_agreement: *mut f32,
+    out_found: *mut u8,
+) -> i32 {
+    let (Some(v), Some(m)) = (plane(vision, vision_width, vision_height), plane(model, model_width, model_height)) else {
+        return CASTOR_INVALID_ARGUMENT;
+    };
+    if options.is_null() || out_agreement.is_null() || out_found.is_null() {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    match mask_fusion::fuse(&v, &m, &fusion_options(&*options)) {
+        Some((mask, agreement)) => {
+            if !write(out_mask, out_length, &mask.values) {
+                return CASTOR_INVALID_ARGUMENT;
+            }
+            *out_agreement = agreement;
+            *out_found = 1;
+        }
+        None => *out_found = 0,
+    }
+    CASTOR_OK
+}
+
+/// SubjectMaskFusion.modelOnly; `out_found` 0 = nil.
+#[no_mangle]
+pub unsafe extern "C" fn castor_rig_model_only_mask(
+    model: *const f32,
+    width: u32,
+    height: u32,
+    options: *const CastorFusionOptions,
+    out_mask: *mut f32,
+    out_length: usize,
+    out_found: *mut u8,
+) -> i32 {
+    let Some(m) = plane(model, width, height) else { return CASTOR_INVALID_ARGUMENT };
+    if options.is_null() || out_found.is_null() {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    match mask_fusion::model_only(&m, &fusion_options(&*options)) {
+        Some(mask) => {
+            if !write(out_mask, out_length, &mask.values) {
+                return CASTOR_INVALID_ARGUMENT;
+            }
+            *out_found = 1;
+        }
+        None => *out_found = 0,
+    }
+    CASTOR_OK
+}
+
+/// SubjectCandidates components: writes up to `capacity` entries of
+/// (id, pixel count, min x, min y, max x, max y) and returns the total count
+/// through `out_count`.
+#[no_mangle]
+pub unsafe extern "C" fn castor_rig_subject_components(
+    mask: *const f32,
+    width: u32,
+    height: u32,
+    out_components: *mut u64,
+    capacity: usize,
+    out_count: *mut usize,
+) -> i32 {
+    let Some(m) = plane(mask, width, height) else { return CASTOR_INVALID_ARGUMENT };
+    if out_count.is_null() || (out_components.is_null() && capacity > 0) {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    let (components, _) = mask_fusion::detect(&m);
+    *out_count = components.len();
+    if capacity > 0 {
+        let out = slice::from_raw_parts_mut(out_components, capacity * 6);
+        for (k, c) in components.iter().take(capacity).enumerate() {
+            out[k * 6..k * 6 + 6].copy_from_slice(&[c.id as u64, c.pixel_count as u64, c.min_x as u64, c.min_y as u64, c.max_x as u64, c.max_y as u64]);
+        }
+    }
+    CASTOR_OK
+}
+
+/// SubjectCandidates.mask(in:selecting:); `out_found` 0 = nil.
+#[no_mangle]
+pub unsafe extern "C" fn castor_rig_select_subject(
+    mask: *const f32,
+    width: u32,
+    height: u32,
+    candidate: u64,
+    out_mask: *mut f32,
+    out_length: usize,
+    out_found: *mut u8,
+) -> i32 {
+    let Some(m) = plane(mask, width, height) else { return CASTOR_INVALID_ARGUMENT };
+    if out_found.is_null() {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    match mask_fusion::select(&m, candidate as usize) {
+        Some(result) => {
+            if !write(out_mask, out_length, &result.values) {
+                return CASTOR_INVALID_ARGUMENT;
+            }
+            *out_found = 1;
+        }
+        None => *out_found = 0,
+    }
+    CASTOR_OK
+}
+
+/// SubjectCandidates.extractionMask(_:supportedBy:); writes extraction-size values.
+#[no_mangle]
+pub unsafe extern "C" fn castor_rig_supported_extraction_mask(
+    extraction: *const f32,
+    extraction_width: u32,
+    extraction_height: u32,
+    selected: *const f32,
+    selected_width: u32,
+    selected_height: u32,
+    out_mask: *mut f32,
+    out_length: usize,
+) -> i32 {
+    let (Some(e), Some(s)) = (plane(extraction, extraction_width, extraction_height), plane(selected, selected_width, selected_height)) else {
+        return CASTOR_INVALID_ARGUMENT;
+    };
+    let result = mask_fusion::extraction_mask(&e, &s);
+    if write(out_mask, out_length, &result.values) {
+        CASTOR_OK
+    } else {
+        CASTOR_INVALID_ARGUMENT
+    }
+}
