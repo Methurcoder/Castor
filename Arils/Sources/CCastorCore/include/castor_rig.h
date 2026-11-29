@@ -161,6 +161,20 @@ int32_t castor_rig_integrity(const CastorIntegrityPart *parts, size_t part_count
                              int64_t image_height, int64_t raster_resolution, int64_t *out_inversions,
                              float *out_areas);
 
+/// PartPlanner.plan: layout rects (head, left eye, right eye, mouth; 16
+/// doubles) in; subject, head, left eye, right eye, mouth rects and the collar
+/// height out (21 doubles).
+int32_t castor_rig_part_plan(const double *layout_rects, const float *mask, uint32_t mask_width,
+                             uint32_t mask_height, int64_t image_width, int64_t image_height, double *out_values);
+/// LayerFactory.mouthWarpKeyforms offsets: 5 keys x vertex_count x (x, y).
+int32_t castor_rig_mouth_warp_offsets(const float *vertices, size_t vertex_count, float *out_offsets,
+                                      size_t out_length);
+/// BindingSynthesizer.makeDepthRig per-vertex depths.
+int32_t castor_rig_sampled_depths(const float *vertices, size_t vertex_count, int64_t image_width,
+                                  int64_t image_height, const float *depth, uint32_t depth_width,
+                                  uint32_t depth_height, float scale, float cap, uint8_t has_cap,
+                                  float *out_depths, size_t out_length);
+
 #ifdef __cplusplus
 }
 #endif

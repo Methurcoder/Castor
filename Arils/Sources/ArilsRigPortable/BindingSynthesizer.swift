@@ -7,6 +7,9 @@ import simd
 #endif
 
 import ArilsCore
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
 
 /// Turns a `PartPlan` into a complete `AvatarRig`: meshes, parenting, pivots,
 /// deformation bindings, and physics channels.
@@ -202,7 +205,8 @@ public enum BindingSynthesizer {
         depthMap: DepthMap,
         depthScalePixels: Float? = nil,
         maximumHeadDepthPixels: Float? = nil,
-        headMeshResolution: Int = 12
+        headMeshResolution: Int = 12,
+        backend: CoreBackend = .automatic
     ) -> AvatarRig {
         var rig = makeRig(plan: plan)
         rig.formatVersion = AvatarRig.currentFormatVersion
@@ -222,6 +226,30 @@ public enum BindingSynthesizer {
             case .body, .hairBack, .hairFront, .accessory:
                 false
             }
+            #if CASTOR_RUST_CORE
+            if backend.runsRust {
+                let count = part.mesh.vertices.count
+                let flat: [Float] = part.mesh.vertices.flatMap { [$0.x, $0.y] } + [0]
+                var depths = [Float](repeating: 0, count: max(1, count))
+                let cap = capsHeadSurface ? headDepthCap : nil
+                let values = depthMap.values.isEmpty ? [Float(0)] : depthMap.values
+                let status = flat.withUnsafeBufferPointer { v in
+                    values.withUnsafeBufferPointer { d in
+                        depths.withUnsafeMutableBufferPointer { o in
+                            castor_rig_sampled_depths(v.baseAddress, count, Int64(plan.imageWidth), Int64(plan.imageHeight),
+                                                      d.baseAddress, UInt32(depthMap.width), UInt32(depthMap.height),
+                                                      depthScalePixels, cap ?? 0, cap == nil ? 0 : 1, o.baseAddress, o.count)
+                        }
+                    }
+                }
+                if status == 0 {
+                    part.mesh.depths = Array(depths.prefix(count))
+                    applyHeadRotations(&part)
+                    rig.parts[index] = part
+                    continue
+                }
+            }
+            #endif
             part.mesh.depths = part.mesh.vertices.map { vertex in
                 let u = vertex.x / Float(max(1, plan.imageWidth))
                 let v = vertex.y / Float(max(1, plan.imageHeight))
@@ -231,26 +259,7 @@ public enum BindingSynthesizer {
                 }
                 return sampled
             }
-            if part.kind == .head {
-                part.deformations.removeAll { operation in
-                    switch operation {
-                    case .perspectiveShift:
-                        return true
-                    case let .translate(parameter, _, _):
-                        return parameter == .angleX || parameter == .angleY
-                    default:
-                        return false
-                    }
-                }
-                part.deformations.insert(
-                    .rotate3D(parameter: .angleX, axis: .y, pivot: SIMD3(0.5, 0.98, 0), degreesPerUnit: 1),
-                    at: 1
-                )
-                part.deformations.insert(
-                    .rotate3D(parameter: .angleY, axis: .x, pivot: SIMD3(0.5, 0.98, 0), degreesPerUnit: 1),
-                    at: 2
-                )
-            }
+            applyHeadRotations(&part)
             rig.parts[index] = part
         }
         return rig
@@ -264,6 +273,30 @@ public enum BindingSynthesizer {
     /// better skull-size signals, so keep facial layers within this bound.
     /// The body depth remains uncapped because broad clothing is real body
     /// geometry and does not participate in the head pitch operation.
+
+    /// v2 heads swap the 2D turn bindings for rotate3D (shared by both depth paths).
+    private static func applyHeadRotations(_ part: inout AvatarPart) {
+        guard part.kind == .head else { return }
+        part.deformations.removeAll { operation in
+            switch operation {
+            case .perspectiveShift:
+                return true
+            case let .translate(parameter, _, _):
+                return parameter == .angleX || parameter == .angleY
+            default:
+                return false
+            }
+        }
+        part.deformations.insert(
+            .rotate3D(parameter: .angleX, axis: .y, pivot: SIMD3(0.5, 0.98, 0), degreesPerUnit: 1),
+            at: 1
+        )
+        part.deformations.insert(
+            .rotate3D(parameter: .angleY, axis: .x, pivot: SIMD3(0.5, 0.98, 0), degreesPerUnit: 1),
+            at: 2
+        )
+    }
+
     static func recommendedHeadDepthCap(plan: PartPlan) -> Float {
         let headWidth = Float(plan.headRect.width)
         guard headWidth.isFinite, headWidth > 0 else { return 0 }

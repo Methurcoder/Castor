@@ -2,6 +2,10 @@
 import CoreGraphics
 #endif
 import Foundation
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
+import ArilsCore
 
 /// Geometry of the planned cut, in original-image pixels. Everything the layer
 /// extraction and binding synthesis need, with rects validated and padded.
@@ -46,8 +50,35 @@ public enum PartPlanner {
         layout: FaceLayout,
         subjectMask: FloatPlane,
         imageWidth: Int,
-        imageHeight: Int
+        imageHeight: Int,
+        backend: CoreBackend = .automatic
     ) -> PartPlan {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust {
+            let rects: [Double] = [layout.headRect, layout.eyeLeftRect, layout.eyeRightRect, layout.mouthRect].flatMap {
+                [Double($0.origin.x), Double($0.origin.y), Double($0.size.width), Double($0.size.height)]
+            }
+            var out = [Double](repeating: 0, count: 21)
+            let values = subjectMask.values.isEmpty ? [Float(0)] : subjectMask.values
+            let status = rects.withUnsafeBufferPointer { r in
+                values.withUnsafeBufferPointer { m in
+                    out.withUnsafeMutableBufferPointer { o in
+                        castor_rig_part_plan(r.baseAddress, m.baseAddress, UInt32(subjectMask.width), UInt32(subjectMask.height),
+                                             Int64(imageWidth), Int64(imageHeight), o.baseAddress)
+                    }
+                }
+            }
+            if status == 0 {
+                func rect(_ k: Int) -> CGRect {
+                    CGRect(x: out[k * 4], y: out[k * 4 + 1], width: out[k * 4 + 2], height: out[k * 4 + 3])
+                }
+                return PartPlan(imageWidth: imageWidth, imageHeight: imageHeight, subjectRect: rect(0), headRect: rect(1),
+                                eyeLeftRect: rect(2), eyeRightRect: rect(3), mouthRect: rect(4),
+                                collarHeight: CGFloat(out[20]),
+                                eyeLeftLandmarks: layout.eyeLeftLandmarks, eyeRightLandmarks: layout.eyeRightLandmarks)
+            }
+        }
+        #endif
         let imageRect = CGRect(x: 0, y: 0, width: imageWidth, height: imageHeight)
 
         // Subject bounding box from the analysis mask, scaled up.

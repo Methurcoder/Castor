@@ -666,3 +666,83 @@ pub unsafe extern "C" fn castor_rig_integrity(
     slice::from_raw_parts_mut(out_areas, 3).copy_from_slice(&[r.hole_area, r.ghost_area, r.unknown_exposure]);
     CASTOR_OK
 }
+
+use castor_rig::plan as part_plan;
+
+/// PartPlanner.plan. `layout_rects`: head, left eye, right eye, mouth (16
+/// doubles). Writes subject, head, left eye, right eye, mouth rects and the
+/// collar height (21 doubles).
+#[no_mangle]
+pub unsafe extern "C" fn castor_rig_part_plan(
+    layout_rects: *const f64,
+    mask: *const f32,
+    mask_width: u32,
+    mask_height: u32,
+    image_width: i64,
+    image_height: i64,
+    out_values: *mut f64,
+) -> i32 {
+    let (Some(p), Some(m)) = (read_plan(layout_rects), plane(mask, mask_width, mask_height)) else {
+        return CASTOR_INVALID_ARGUMENT;
+    };
+    if out_values.is_null() {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    let layout = part_plan::Layout { head: p.head, eye_left: p.eye_left, eye_right: p.eye_right, mouth: p.mouth };
+    let (s, h, l, r, mo, collar) = part_plan::part_plan(&layout, &m, image_width, image_height);
+    let out = slice::from_raw_parts_mut(out_values, 21);
+    for (k, rect) in [s, h, l, r, mo].iter().enumerate() {
+        out[k * 4..k * 4 + 4].copy_from_slice(&[rect.x, rect.y, rect.w, rect.h]);
+    }
+    out[20] = collar;
+    CASTOR_OK
+}
+
+/// LayerFactory.mouthWarpKeyforms: writes 5 * vertex_count x, y offsets.
+#[no_mangle]
+pub unsafe extern "C" fn castor_rig_mouth_warp_offsets(
+    vertices: *const f32,
+    vertex_count: usize,
+    out_offsets: *mut f32,
+    out_length: usize,
+) -> i32 {
+    if (vertices.is_null() && vertex_count > 0) || out_offsets.is_null() || out_length < vertex_count * 10 {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    let v: &[[f32; 2]] = if vertex_count == 0 { &[] } else { slice::from_raw_parts(vertices as *const [f32; 2], vertex_count) };
+    let keys = part_plan::mouth_warp_offsets(v);
+    let out = slice::from_raw_parts_mut(out_offsets, vertex_count * 10);
+    for (k, key) in keys.iter().enumerate() {
+        for (i, o) in key.iter().enumerate() {
+            out[(k * vertex_count + i) * 2] = o[0];
+            out[(k * vertex_count + i) * 2 + 1] = o[1];
+        }
+    }
+    CASTOR_OK
+}
+
+/// makeDepthRig's per-vertex depth: `cap` <= 0 or non-finite = uncapped.
+#[no_mangle]
+pub unsafe extern "C" fn castor_rig_sampled_depths(
+    vertices: *const f32,
+    vertex_count: usize,
+    image_width: i64,
+    image_height: i64,
+    depth: *const f32,
+    depth_width: u32,
+    depth_height: u32,
+    scale: f32,
+    cap: f32,
+    has_cap: u8,
+    out_depths: *mut f32,
+    out_length: usize,
+) -> i32 {
+    let Some(d) = plane(depth, depth_width, depth_height) else { return CASTOR_INVALID_ARGUMENT };
+    if (vertices.is_null() && vertex_count > 0) || out_depths.is_null() || out_length < vertex_count {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    let v: &[[f32; 2]] = if vertex_count == 0 { &[] } else { slice::from_raw_parts(vertices as *const [f32; 2], vertex_count) };
+    let values = part_plan::sampled_depths(v, image_width, image_height, &d, scale, (has_cap != 0).then_some(cap));
+    slice::from_raw_parts_mut(out_depths, vertex_count).copy_from_slice(&values);
+    CASTOR_OK
+}

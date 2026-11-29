@@ -32,7 +32,25 @@ public struct ExtractedLayers: Sendable {
 public enum LayerFactory {
     /// Five procedural mouth poses on the existing 4x4 mouth mesh: four
     /// corners of (open, form) plus a neutral center corrective.
-    public static func mouthWarpKeyforms(mesh: DeformableMesh) -> [WarpKeyformKey] {
+    public static func mouthWarpKeyforms(mesh: DeformableMesh, backend: CoreBackend = .automatic) -> [WarpKeyformKey] {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust {
+            let count = mesh.vertices.count
+            let flat: [Float] = mesh.vertices.flatMap { [$0.x, $0.y] } + [0]
+            var out = [Float](repeating: 0, count: max(1, count * 10))
+            let status = flat.withUnsafeBufferPointer { v in
+                out.withUnsafeMutableBufferPointer { o in castor_rig_mouth_warp_offsets(v.baseAddress, count, o.baseAddress, o.count) }
+            }
+            if status == 0 {
+                let keys: [(Float, Float)] = [(0, -1), (0, 1), (1, -1), (1, 1), (0.5, 0)]
+                return keys.enumerated().map { k, key in
+                    WarpKeyformKey(parameterXValue: key.0, parameterYValue: key.1, vertexOffsets: (0..<count).map { i in
+                        SIMD2(out[(k * count + i) * 2], out[(k * count + i) * 2 + 1])
+                    })
+                }
+            }
+        }
+        #endif
         func offsets(open: Float, form: Float) -> [SIMD2<Float>] {
             let minX = mesh.vertices.map(\.x).min() ?? 0
             let maxX = mesh.vertices.map(\.x).max() ?? minX
