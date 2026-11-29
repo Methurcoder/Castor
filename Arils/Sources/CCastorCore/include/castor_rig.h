@@ -27,6 +27,27 @@ int32_t castor_rig_guided_upsample(const float *source, uint32_t source_width, u
                                    const uint8_t *full_pixels, size_t full_length, uint32_t full_width, uint32_t full_height,
                                    float *out_mask, size_t mask_length);
 
+typedef struct CastorRefineOptions {
+    float band_fraction;
+    float color_tolerance;
+    float noise_scale;
+    float minimum_color_tolerance;
+    float edge_barrier;
+    float minimum_region_edge_support;
+    float pocket_color_share;
+    float pocket_edge_support;
+    float maximum_removed_fraction;
+    float edge_alignment_slack;
+} CastorRefineOptions;
+
+/// SubjectMaskBoundaryRefinement.refine. Writes the resulting mask, four
+/// stats (removed fraction, edge alignment before/after, tolerance) and the
+/// accepted flag.
+int32_t castor_rig_refine_mask(const float *mask, uint32_t mask_width, uint32_t mask_height,
+                               const uint8_t *pixels, size_t pixel_length, uint32_t width, uint32_t height,
+                               const CastorRefineOptions *options, float *out_mask, size_t out_length,
+                               float *out_stats, uint8_t *out_accepted);
+
 #ifdef __cplusplus
 }
 #endif

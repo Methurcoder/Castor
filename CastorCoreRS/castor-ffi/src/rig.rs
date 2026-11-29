@@ -107,3 +107,67 @@ pub unsafe extern "C" fn castor_rig_guided_upsample(
     slice::from_raw_parts_mut(out_mask, result.values.len()).copy_from_slice(&result.values);
     CASTOR_OK
 }
+
+use castor_rig::mask_refinement::{self, Options as RefineOptions};
+
+/// Mirrors `CastorRefineOptions` in castor_rig.h.
+#[repr(C)]
+pub struct CastorRefineOptions {
+    pub band_fraction: f32,
+    pub color_tolerance: f32,
+    pub noise_scale: f32,
+    pub minimum_color_tolerance: f32,
+    pub edge_barrier: f32,
+    pub minimum_region_edge_support: f32,
+    pub pocket_color_share: f32,
+    pub pocket_edge_support: f32,
+    pub maximum_removed_fraction: f32,
+    pub edge_alignment_slack: f32,
+}
+
+/// SubjectMaskBoundaryRefinement.refine. `out_mask` receives width*height
+/// values (the refined mask when accepted, otherwise the input); `out_stats`
+/// receives removed fraction, edge alignment before and after, tolerance.
+#[no_mangle]
+pub unsafe extern "C" fn castor_rig_refine_mask(
+    mask: *const f32,
+    mask_width: u32,
+    mask_height: u32,
+    pixels: *const u8,
+    pixel_length: usize,
+    width: u32,
+    height: u32,
+    options: *const CastorRefineOptions,
+    out_mask: *mut f32,
+    out_length: usize,
+    out_stats: *mut f32,
+    out_accepted: *mut u8,
+) -> i32 {
+    let Some(image) = bitmap(pixels, pixel_length, width, height) else { return CASTOR_INVALID_ARGUMENT };
+    let (mw, mh) = (mask_width as usize, mask_height as usize);
+    if mask.is_null() || options.is_null() || out_mask.is_null() || out_stats.is_null() || out_accepted.is_null()
+        || out_length < mw * mh
+    {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    let o = &*options;
+    let options = RefineOptions {
+        band_fraction: o.band_fraction,
+        color_tolerance: o.color_tolerance,
+        noise_scale: o.noise_scale,
+        minimum_color_tolerance: o.minimum_color_tolerance,
+        edge_barrier: o.edge_barrier,
+        minimum_region_edge_support: o.minimum_region_edge_support,
+        pocket_color_share: o.pocket_color_share,
+        pocket_edge_support: o.pocket_edge_support,
+        maximum_removed_fraction: o.maximum_removed_fraction,
+        edge_alignment_slack: o.edge_alignment_slack,
+    };
+    let plane = FloatPlane { width: mw, height: mh, values: slice::from_raw_parts(mask, mw * mh).to_vec() };
+    let r = mask_refinement::refine(&plane, &image, options);
+    slice::from_raw_parts_mut(out_mask, mw * mh).copy_from_slice(&r.mask.values);
+    let stats = slice::from_raw_parts_mut(out_stats, 4);
+    stats.copy_from_slice(&[r.removed_fraction, r.edge_alignment_before, r.edge_alignment_after, r.tolerance]);
+    *out_accepted = r.accepted as u8;
+    CASTOR_OK
+}

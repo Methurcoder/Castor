@@ -2,6 +2,10 @@ import Foundation
 #if canImport(simd)
 import simd
 #endif
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
+import ArilsCore
 
 /// Fuses an estimated (Vision) subject mask with the image's own colors to
 /// recover the true silhouette at the boundary.
@@ -84,13 +88,43 @@ public enum SubjectMaskBoundaryRefinement {
     public static func refine(
         _ mask: FloatPlane,
         image: Bitmap,
-        options: Options = Options()
+        options: Options = Options(),
+        backend: CoreBackend = .automatic
     ) -> Result {
         let width = image.width
         let height = image.height
         guard width > 2, height > 2, mask.width == width, mask.height == height else {
             return Result(mask: mask, removedFraction: 0, edgeAlignmentBefore: 0, edgeAlignmentAfter: 0, accepted: false, tolerance: 0)
         }
+        #if CASTOR_RUST_CORE
+        if backend.runsRust {
+            var raw = CastorRefineOptions(
+                band_fraction: options.bandFraction, color_tolerance: options.colorTolerance,
+                noise_scale: options.noiseScale, minimum_color_tolerance: options.minimumColorTolerance,
+                edge_barrier: options.edgeBarrier, minimum_region_edge_support: options.minimumRegionEdgeSupport,
+                pocket_color_share: options.pocketColorShare, pocket_edge_support: options.pocketEdgeSupport,
+                maximum_removed_fraction: options.maximumRemovedFraction, edge_alignment_slack: options.edgeAlignmentSlack)
+            var out = [Float](repeating: 0, count: mask.values.count)
+            var stats = [Float](repeating: 0, count: 4)
+            var accepted: UInt8 = 0
+            let status = mask.values.withUnsafeBufferPointer { m in
+                image.pixels.withUnsafeBufferPointer { p in
+                    out.withUnsafeMutableBufferPointer { o in
+                        stats.withUnsafeMutableBufferPointer { st in
+                            castor_rig_refine_mask(m.baseAddress, UInt32(mask.width), UInt32(mask.height),
+                                                   p.baseAddress, p.count, UInt32(width), UInt32(height),
+                                                   &raw, o.baseAddress, o.count, st.baseAddress, &accepted)
+                        }
+                    }
+                }
+            }
+            if status == 0 {
+                return Result(mask: FloatPlane(width: mask.width, height: mask.height, values: out),
+                              removedFraction: stats[0], edgeAlignmentBefore: stats[1], edgeAlignmentAfter: stats[2],
+                              accepted: accepted != 0, tolerance: stats[3])
+            }
+        }
+        #endif
         let count = width * height
 
         var colors = [SIMD3<Float>](repeating: .zero, count: count)
