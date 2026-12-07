@@ -9,6 +9,10 @@ import CastorCore
 struct ArilsAISetupView: View {
     let palette: CastorPalette
     let openRigging: (NSImage?) -> Void
+    /// Opened from the creation steps with an image already chosen: only the
+    /// optional pose correction is shown, and `openRigging` receives the
+    /// corrected image, or nil to keep the original.
+    private let postureOnly: Bool
     @State private var step: Step = .referenceSet
     @State private var draft = ArilsAISettingsStore.current
     @State private var sourceImage: NSImage?
@@ -26,26 +30,41 @@ struct ArilsAISetupView: View {
     private var prompt: String { PoseCorrectionGuidance.prompt(language:language) }
     private var memoryGB: Int {Int((Double(ProcessInfo.processInfo.physicalMemory)/1_073_741_824).rounded())}
 
+    init(palette: CastorPalette, postureImage: NSImage? = nil, openRigging: @escaping (NSImage?) -> Void) {
+        self.palette = palette
+        self.openRigging = openRigging
+        postureOnly = postureImage != nil
+        _sourceImage = State(initialValue: postureImage)
+        _step = State(initialValue: postureImage != nil ? .posture : .referenceSet)
+    }
+
     var body: some View {
         VStack(spacing:16) {
             HStack {
                 VStack(alignment:.leading,spacing:4) {
-                    Label(T("AIで設定","Setting with AI"),systemImage:"wand.and.stars").font(.title2.weight(.semibold))
-                    Text(T("画像と設定を準備します。AIの提案は、確認して承認するまで適用しません。","Prepare your image and settings. AI suggestions are applied only after your review and approval."))
+                    Label(postureOnly ? T("姿勢を直す（任意）","Straighten the pose (optional)") : T("AIで設定","Setting with AI"),systemImage:"wand.and.stars").font(.title2.weight(.semibold))
+                    Text(postureOnly
+                        ? T("画像生成AIで、立った正面の姿勢に描き直した画像を作ります。使うかどうかは結果を見て決めます。","Use an image generator to redraw the character standing upright. You decide after seeing the result.")
+                        : T("画像と設定を準備します。AIの提案は、確認して承認するまで適用しません。","Prepare your image and settings. AI suggestions are applied only after your review and approval."))
                         .font(.callout).foregroundStyle(palette.secondaryText)
                 }
-                Spacer();Text("\(step.rawValue+1) / 5").font(.caption.monospaced())
+                Spacer()
+                if !postureOnly {Text("\(step.rawValue+1) / 5").font(.caption.monospaced())}
             }
             Divider()
             ScrollView {
                 VStack(alignment:.leading,spacing:16) {assistantBubble(question);stepContent}
                     .frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,4)
             }
+            if postureOnly {
+                HStack {Spacer();Button(T("閉じる","Close")){stopGeneration();openRigging(nil)}.disabled(generation.isWorking)}
+            } else {
             HStack {
                 if step != .referenceSet {Button(T("戻る","Back")){stopGeneration();step=Step(rawValue:max(0,step.rawValue-1)) ?? .referenceSet}.disabled(generation.isWorking)}
                 Spacer()
                 Button(T("最初から","Start over")){stopGeneration();draft=ArilsAISettingsStore.current;sourceImage=nil;correctedImage=nil;poseHasTilt=nil;poseGeneration=UUID();showPrompt=false;imageError=nil;step = .referenceSet}
                     .buttonStyle(.plain).foregroundStyle(palette.secondaryText)
+            }
             }
         }
         .padding(24).frame(maxWidth:720,maxHeight:560)
@@ -56,6 +75,9 @@ struct ArilsAISetupView: View {
             Button(T("送信して生成","Send and generate")){generateImage()}
         } message: {
             Text(T("元画像のコピーを、設定済みのCodex接続からOpenAIへ送ります。アカウントの利用枠・料金が適用される場合があります。元画像は上書きせず、生成結果を確認してから使います。","A copy of the reference will be sent to OpenAI through your configured Codex connection. Your account's limits or charges may apply. The original is kept; you review the generated image before using it."))
+        }
+        .onAppear {
+            if postureOnly, poseHasTilt == nil, let cg=sourceImage?.cgImage(forProposedRect:nil,context:nil,hints:nil) {startTiltHint(for:cg)}
         }
         .onDisappear {stopGeneration()}
     }
@@ -122,15 +144,15 @@ struct ArilsAISetupView: View {
             Image(nsImage:correctedImage).resizable().scaledToFit().frame(maxHeight:210)
             Text(T("顔・服・手足を確認してください。生成画像は元のデザインから変わることがあります。","Check the face, clothes and limbs. Generated images may differ from the original design.")).font(.caption)
             HStack {
-                Button(T("この生成画像を使う","Use this generated image")){sourceImage=correctedImage;poseHasTilt=nil;poseGeneration=UUID();self.correctedImage=nil;step = .underpaint}
-                Button(T("元画像を使う","Use original image")){self.correctedImage=nil;step = .underpaint}
+                Button(T("この生成画像を使う","Use this generated image")){if postureOnly {openRigging(correctedImage);return};sourceImage=correctedImage;poseHasTilt=nil;poseGeneration=UUID();self.correctedImage=nil;step = .underpaint}
+                Button(T("元画像を使う","Use original image")){self.correctedImage=nil;afterPosture()}
             }
         } else {
             HStack {
                 Button(T("はい（任意）","Yes (optional)")) {
                     if draft.provider == .codex {externalGenerationConfirmation=true}else{showPrompt=true}
                 }.buttonStyle(.borderedProminent)
-                Button(T("いいえ、そのまま作成","No, use this pose")){step = .underpaint}
+                Button(postureOnly ? T("いいえ、そのまま使う","No, keep this pose") : T("いいえ、そのまま作成","No, use this pose")){afterPosture()}
             }
         }
         if let approval=generation.pendingApproval {
@@ -146,7 +168,7 @@ struct ArilsAISetupView: View {
             HStack {
                 Button(T("プロンプトをコピー","Copy prompt")){NSPasteboard.general.clearContents();NSPasteboard.general.setString(prompt,forType:.string)}
                 Button(T("生成した画像を読み込む","Load generated image")){imageImporterPresented=true}
-                Button(T("元画像で続ける","Continue with original")){step = .underpaint}
+                Button(T("元画像で続ける","Continue with original")){afterPosture()}
             }
         }
     }
@@ -160,24 +182,31 @@ struct ArilsAISetupView: View {
                   width>0,height>0,width<=4096,height<=4096,
                   let cg=CGImageSourceCreateImageAtIndex(source,0,nil) else {throw ArilsAIAdjustmentError.imageEncodingFailed}
             sourceImage=NSImage(cgImage:cg,size:.zero);correctedImage=nil;imageError=nil;poseHasTilt=nil
-            let token=UUID();poseGeneration=token
-            Task { @MainActor in
-                let hint=await Task.detached(priority:.userInitiated) { () -> Bool? in
-                    let request=VNDetectHumanBodyPoseRequest()
-                    do {
-                        try VNImageRequestHandler(cgImage:cg,options:[:]).perform([request])
-                        guard let poses=request.results,poses.count==1,
-                              let neck=try? poses[0].recognizedPoint(.neck),let root=try? poses[0].recognizedPoint(.root),
-                              neck.confidence>=0.4,root.confidence>=0.4 else{return nil}
-                        let dx=abs(neck.location.x-root.location.x),dy=abs(neck.location.y-root.location.y)
-                        guard dx*dx+dy*dy>=0.0025 else{return nil}
-                        return dx>dy*0.7
-                    } catch{return nil}
-                }.value
-                if poseGeneration==token {poseHasTilt=hint}
-            }
+            if postureOnly {openRigging(sourceImage);return}
+            startTiltHint(for:cg)
             if step == .referenceSet {step = .provider}else{showPrompt=false;step = .posture}
         } catch CocoaError.userCancelled {} catch {imageError=error.localizedDescription}
+    }
+    private func afterPosture() {
+        if postureOnly {openRigging(nil)} else {step = .underpaint}
+    }
+    private func startTiltHint(for cg: CGImage) {
+        let token=UUID();poseGeneration=token
+        Task { @MainActor in
+            let hint=await Task.detached(priority:.userInitiated) { () -> Bool? in
+                let request=VNDetectHumanBodyPoseRequest()
+                do {
+                    try VNImageRequestHandler(cgImage:cg,options:[:]).perform([request])
+                    guard let poses=request.results,poses.count==1,
+                          let neck=try? poses[0].recognizedPoint(.neck),let root=try? poses[0].recognizedPoint(.root),
+                          neck.confidence>=0.4,root.confidence>=0.4 else{return nil}
+                    let dx=abs(neck.location.x-root.location.x),dy=abs(neck.location.y-root.location.y)
+                    guard dx*dx+dy*dy>=0.0025 else{return nil}
+                    return dx>dy*0.7
+                } catch{return nil}
+            }.value
+            if poseGeneration==token {poseHasTilt=hint}
+        }
     }
     private func generateImage() {
         guard let sourceImage else{return}

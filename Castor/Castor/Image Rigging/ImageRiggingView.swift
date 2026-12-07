@@ -81,17 +81,45 @@ struct ImageRiggingView: View {
     @State private var isQualityFrontCandidateSelectionPresented = false
     @AppStorage(ManualRiggingSettingsStore.enabledKey)
     private var isManualRiggingEnabled = ManualRiggingSettingsStore.defaultEnabled
+    @State private var creationStep: CreationStep = .image
+    @State private var hiddenRepair: HiddenRegionRepair = HiddenRegionRepairSettingsStore.current
+    @State private var seeThroughStatus: SeeThroughHelperStatus = .unknown
+    @State private var repairNote: String?
+    @State private var buildStartedAt: Date?
+    @State private var buildFinishedAt: Date?
+    @State private var buildEstimate: TimeInterval = 20
+    @State private var buildDetail = ""
+    @State private var buildTask: Task<Void, Never>?
+    @State private var isPostureSheetPresented = false
 
     var body: some View {
-        HStack(spacing: 18) {
-            editorPanel
-            if isManualRiggingEnabled {
-                inspectorPanel
+        VStack(spacing: 14) {
+            CreationStepBar(
+                palette: palette,
+                japanese: isJapanese,
+                current: creationStep,
+                isDone: isStepDone,
+                isReachable: isStepReachable
+            ) { creationStep = $0 }
+            HStack(alignment: .top, spacing: 16) {
+                editorPanel
+                stepPanel
+                    .frame(width: 300)
+                if isManualRiggingEnabled {
+                    inspectorPanel
+                }
             }
         }
-        .frame(maxWidth: 980, maxHeight: 620)
+        .frame(maxWidth: isManualRiggingEnabled ? 1260 : 980, maxHeight: 660)
         .onAppear {
             if image == nil, let initialImage { importImageData(initialImage,imageName:"AI setup reference") }
+            refreshSeeThroughStatus()
+        }
+        .sheet(isPresented: $isPostureSheetPresented) {
+            ArilsAISetupView(palette: palette, postureImage: image) { corrected in
+                isPostureSheetPresented = false
+                if let corrected { importImageData(corrected, imageName: "Pose-corrected reference") }
+            }
         }
         .fileImporter(isPresented: $isRigImporterPresented, allowedContentTypes: [.json]) { result in
             importRig(result)
@@ -121,13 +149,13 @@ struct ImageRiggingView: View {
                     image: image,
                     proposal: proposal,
                     initialLayout: arilsFaceLayout,
+                    buildsImmediately: false,
                     build: { correctedLayout in
                         isFaceAlignmentPresented = false
                         arilsFaceLayout = correctedLayout
-                        buildConfirmedArilsPreview(
-                            selecting: pendingArilsCandidate,
-                            faceLayout: correctedLayout
-                        )
+                        arilsSelectedCandidate = pendingArilsCandidate ?? arilsSelectedCandidate
+                        statusText = "Face alignment confirmed."
+                        creationStep = .build
                     },
                     cancel: {
                         isFaceAlignmentPresented = false
@@ -278,15 +306,37 @@ struct ImageRiggingView: View {
                     VStack(spacing: 12) {
                         Image(systemName: "photo.badge.plus")
                             .font(.system(size: 42))
-                        Text(L("Image Rigging"))
+                        Text(T("イラストをここにドロップ", "Drop an illustration here"))
                             .font(.title2.weight(.semibold))
-                        Text(L(statusText))
+                        Text(T("正面を向いた1人の絵。背景は透過がおすすめです。", "One character facing forward. A transparent background works best."))
                             .font(.callout)
                             .foregroundStyle(palette.secondaryText)
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture { openImagePanel() }
                 }
             }
             .frame(minWidth: 520, minHeight: 520)
+            .overlay {
+                if let buildStartedAt {
+                    CupNoodleProgressView(
+                        palette: palette,
+                        japanese: isJapanese,
+                        startedAt: buildStartedAt,
+                        estimate: buildEstimate,
+                        finishedAt: buildFinishedAt,
+                        detail: buildDetail,
+                        cancel: cancelBuild
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(
+                        (palette.background.first ?? .black).opacity(0.96),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
+                    .transition(.opacity)
+                }
+            }
             .castorGlassSurface(
                 palette: palette,
                 borderColor: isImageDropTargeted ? palette.meterFill : nil,
@@ -302,146 +352,6 @@ struct ImageRiggingView: View {
                 perform: handleImageDrop
             )
 
-            if !isManualRiggingEnabled, image != nil {
-                Text(L(statusText))
-                    .font(.caption)
-                    .foregroundStyle(palette.secondaryText)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 4)
-            }
-
-            ScrollView(.horizontal, showsIndicators: true) {
-                HStack(spacing: 10) {
-                Button {
-                    openImagePanel()
-                } label: {
-                    Label(L("Import Image"), systemImage: "photo")
-                }
-
-                if isManualRiggingEnabled {
-                    Button {
-                        isRigImporterPresented = true
-                    } label: {
-                        Label(L("Load JSON"), systemImage: "doc")
-                    }
-
-                    Button {
-                        saveRig()
-                    } label: {
-                        Label(L("Save JSON"), systemImage: "square.and.arrow.down")
-                    }
-                    .disabled(document == nil)
-
-                    Button {
-                        isRigApplied.toggle()
-                        statusText = isRigApplied ? "Rig applied." : "Editing ranges."
-                    } label: {
-                        Label(L(isRigApplied ? "Edit Ranges" : "Apply Rig"), systemImage: isRigApplied ? "slider.horizontal.3" : "play.fill")
-                    }
-                    .disabled(document == nil)
-                }
-
-                Button {
-                    toggleArilsPreview()
-                } label: {
-                    if isArilsRigging {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Label(L("Arils"), systemImage: isArilsPreviewOn ? "wand.and.stars.inverse" : "wand.and.stars")
-                    }
-                }
-                .disabled(image == nil || isArilsRigging || (isArilsPreviewOn && !isManualRiggingEnabled))
-                .help(isArilsPreviewOn
-                    ? L("Back to the classic rig preview")
-                    : L("Auto-rig with the Arils engine and preview (hover: gaze, drag the head: gently touch)"))
-
-                Button {
-                    pendingArilsCandidate = arilsSelectedCandidate
-                    isFaceAlignmentPresented = true
-                } label: {
-                    Label(L("Adjust Face"), systemImage: "face.dashed")
-                }
-                .disabled(image == nil || faceLayoutProposal == nil || isArilsRigging)
-                .help(L("Review and correct the head, eye, and mouth positions"))
-
-                Button {
-                    beginQualitySideAlignment()
-                } label: {
-                    Label(L("Adjust Side"), systemImage: "person.crop.rectangle.badge.plus")
-                }
-                .disabled(qualitySideImage == nil || isArilsRigging)
-                .help(L("Review the head, eye, mouth, and neck markers in the Quality side reference"))
-
-                Button {
-                    isQualitySideImporterPresented = true
-                } label: {
-                    Label(L("Add Quality View"), systemImage: "rectangle.on.rectangle")
-                }
-                .disabled(image == nil || isArilsRigging)
-                .help(L(Self.qualityReferenceHelp))
-
-                Picker(L("Arils mode"), selection: $arilsPreviewMode) {
-                    Text(L("Standard")).tag(ArilsPreviewMode.standard)
-                    Text(L("2D Quality"))
-                        .help(L(Self.qualityReferenceHelp))
-                        .tag(ArilsPreviewMode.quality2D)
-                    Text(L("3D Quality"))
-                        .help(L(Self.qualityReferenceHelp))
-                        .tag(ArilsPreviewMode.quality3D)
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .frame(width: 310)
-                // The segmented picker is backed by one native control, so
-                // keep the same help on the control as a reliable fallback in
-                // addition to the per-Quality segment annotations above.
-                .help(L(Self.qualityReferenceHelp))
-                .onChange(of: arilsPreviewMode) { _, mode in
-                    selectArilsPreviewMode(mode)
-                }
-
-                Button {
-                    isVoiceSelectionPresented = true
-                } label: {
-                    Label(L("Voice"), systemImage: "person.wave.2")
-                }
-                .disabled(image == nil || document == nil)
-                .help(L("Choose the imported character's voice and personality"))
-
-                Button {
-                    importSavedPet()
-                } label: {
-                    Label(L("保存キャラクターを読み込む"), systemImage: "square.and.arrow.down")
-                }
-                .help(L("MacまたはWindowsで保存したCastorキャラクターのJSONを読み込みます。"))
-
-                Button {
-                    savePet()
-                } label: {
-                    Label(L("Save Character"), systemImage: "sparkles")
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(palette.meterFill)
-                .disabled(!canSavePet)
-
-                Button {
-                    sharePetGIF()
-                } label: {
-                    Label(L("GIFを作ってXで共有"), systemImage: "square.and.arrow.up")
-                }
-                .disabled(!canSavePet)
-                .help(L("GIFを保存してXを開きます。GIFはXで手動添付してください。"))
-                }
-                .fixedSize(horizontal: true, vertical: false)
-            }
-            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .castorGlassSurface(
-                palette: palette,
-                isElevated: false
-            )
         }
     }
 
@@ -700,6 +610,11 @@ struct ImageRiggingView: View {
         isQualitySideCandidateSelectionPresented = false
         isQualitySideFaceAlignmentPresented = false
         isQualityAutoTurnOn = true
+        buildTask?.cancel()
+        buildTask = nil
+        endBuildProgress()
+        repairNote = nil
+        creationStep = .face
         if isManualRiggingEnabled {
             statusText = "Starter rig created."
         } else {
@@ -826,12 +741,20 @@ struct ImageRiggingView: View {
         let frontGeneration = arilsImageGeneration
         arilsSelectedCandidate = candidate
         isArilsRigging = true
-        statusText = LaMaInpaintingSettingsStore.isEnabled
-            ? "Building Arils and applying LaMa underpaint…"
+        let usesSeeThrough = isSeeThroughSelected
+        statusText = usesSeeThrough
+            ? "Building Arils and filling hidden areas with See-through…"
             : "Building Arils from the confirmed face layout…"
-        Task { @MainActor in
+        beginBuildProgress(
+            estimate: CreationTimeEstimate.seconds(for: usesSeeThrough ? .seeThrough : .standard),
+            detail: usesSeeThrough
+                ? T("See-through で後ろ髪や首を描き足しています。", "See-through is filling in the hair and neck behind the face.")
+                : T("パーツに分けて動きをつけています。", "Cutting the parts and adding motion.")
+        )
+        buildTask?.cancel()
+        buildTask = Task { @MainActor in
             defer {
-                if frontGeneration == arilsImageGeneration {
+                if frontGeneration == arilsImageGeneration, !Task.isCancelled {
                     isArilsRigging = false
                 }
             }
@@ -848,7 +771,8 @@ struct ImageRiggingView: View {
                     selecting: candidate,
                     faceLayout: faceLayout
                 )
-                guard frontGeneration == arilsImageGeneration else { return }
+                guard frontGeneration == arilsImageGeneration, !Task.isCancelled else { return }
+                finishBuildProgress(record: usesSeeThrough ? .seeThrough : .standard)
                 // The preview shows the face motion setting; the saved pet
                 // stays as built either way.
                 arilsEngine = CharacterEngine(
@@ -867,7 +791,8 @@ struct ImageRiggingView: View {
                     laMaClient: laMaClient
                 )
             } catch {
-                guard frontGeneration == arilsImageGeneration else { return }
+                guard frontGeneration == arilsImageGeneration, !Task.isCancelled else { return }
+                endBuildProgress()
                 statusText = arilsFailureStatus(error)
             }
         }
@@ -1116,15 +1041,22 @@ struct ImageRiggingView: View {
         let sideGeneration = qualitySideImageGeneration
         isQualityAssessmentPresented = false
         isArilsRigging = true
-        statusText = LaMaInpaintingSettingsStore.isEnabled
-            ? "Building Arils-2D-Quality and applying LaMa underpaint…"
+        let usesSeeThrough = isSeeThroughSelected
+        statusText = usesSeeThrough
+            ? "Building Arils-2D-Quality and filling hidden areas with See-through…"
             : "Building Arils-2D-Quality…"
-        Task { @MainActor in
+        beginBuildProgress(
+            estimate: CreationTimeEstimate.seconds(for: .quality)
+                + (usesSeeThrough ? 2 * CreationTimeEstimate.seconds(for: .seeThrough) : 0),
+            detail: T("正面と横向きの2枚をつなげています。", "Joining the front and side views.")
+        )
+        buildTask?.cancel()
+        buildTask = Task { @MainActor in
             defer {
                 if generationsAreCurrent(
                     front: frontGeneration,
                     side: sideGeneration
-                ) {
+                ), !Task.isCancelled {
                     isArilsRigging = false
                 }
             }
@@ -1161,7 +1093,8 @@ struct ImageRiggingView: View {
                 guard generationsAreCurrent(
                     front: frontGeneration,
                     side: sideGeneration
-                ) else { return }
+                ), !Task.isCancelled else { return }
+                finishBuildProgress(record: usesSeeThrough ? nil : .quality)
                 let engine = try QualityCharacterEngine(
                     archive: archive,
                     configuration: .init(followingHair: NaturalFaceMotionSettingsStore.isEnabled)
@@ -1184,7 +1117,8 @@ struct ImageRiggingView: View {
                 guard generationsAreCurrent(
                     front: frontGeneration,
                     side: sideGeneration
-                ) else { return }
+                ), !Task.isCancelled else { return }
+                endBuildProgress()
                 statusText = "Arils-2D-Quality build failed: \(error)"
             }
         }
@@ -1362,13 +1296,13 @@ struct ImageRiggingView: View {
         front == arilsImageGeneration && side == qualitySideImageGeneration
     }
 
-    /// LaMa is archive-build-only and opt-in. Candidate discovery and face
-    /// review stay deterministic and never wait for the optional service.
+    /// See-through is archive-build-only and opt-in. Candidate discovery and
+    /// face review stay deterministic and never wait for the optional helper.
     private func makeArchiveRiggingPipeline() -> (AutoRigPipeline, LaMaInpaintingClient?) {
-        guard LaMaInpaintingSettingsStore.isEnabled else {
+        guard isSeeThroughSelected else {
             return (ArilsRiggingPipelines.make(), nil)
         }
-        let client = LaMaInpaintingClient()
+        let client = SeeThroughInpainting.makeClient()
         return (ArilsRiggingPipelines.make(occlusionInpainter: client), client)
     }
 
@@ -1376,12 +1310,19 @@ struct ImageRiggingView: View {
         base: String,
         laMaClient: LaMaInpaintingClient?
     ) -> String {
-        guard let report = laMaClient?.report, report.attempts > 0 else { return base }
-        if report.usedFallback {
-            let reason = report.lastFailure.map { " (\($0))" } ?? ""
-            return "\(base) LaMa was unavailable for \(report.failures) view(s), so standard repair was used\(reason)."
+        guard let report = laMaClient?.report, report.attempts > 0 else {
+            repairNote = nil
+            return base
         }
-        return "\(base) LaMa underpaint was applied."
+        if report.usedFallback {
+            repairNote = T(
+                "See-through を使えなかったため、標準の補修で作りました。",
+                "See-through was unavailable, so standard repair was used."
+            ) + (report.lastFailure.map { "（\($0)）" } ?? "")
+        } else {
+            repairNote = T("隠れた部分を See-through で描き足しました。", "See-through filled in the hidden areas.")
+        }
+        return base
     }
 
     private func selectArilsPreviewMode(_ mode: ArilsPreviewMode) {
@@ -1468,7 +1409,11 @@ struct ImageRiggingView: View {
             // the standard archive as fallback, and always the classic
             // RiggedCharacterRenderer document for old-path compatibility.
             let arilsArchiveData = try arilsEngine?.archiveData()
-            let qualityArchiveData = try qualityEngine?.archive.data()
+            // "Front only" in the side step means the pet should not turn to
+            // the side view, so the Quality archive is left out.
+            let qualityArchiveData = arilsPreviewMode == .standard && arilsEngine != nil
+                ? nil
+                : try qualityEngine?.archive.data()
             try PetCharacterStore.save(
                 image: image,
                 document: document,
@@ -1486,6 +1431,445 @@ struct ImageRiggingView: View {
             CastorPetController.shared.showPet()
         } catch {
             statusText = "Character save failed: \(error.localizedDescription)"
+        }
+    }
+}
+
+// MARK: - Creation steps
+
+extension ImageRiggingView {
+    fileprivate var isJapanese: Bool { displayLanguage == .japanese }
+    fileprivate func T(_ japanese: String, _ english: String) -> String { isJapanese ? japanese : english }
+
+    fileprivate func isStepDone(_ step: CreationStep) -> Bool {
+        switch step {
+        case .image: image != nil
+        case .face: arilsFaceLayout != nil || arilsEngine != nil
+        case .build: arilsEngine != nil
+        case .side: qualityEngine != nil
+        }
+    }
+
+    fileprivate func isStepReachable(_ step: CreationStep) -> Bool {
+        switch step {
+        case .image: true
+        case .face: image != nil
+        case .build: arilsFaceLayout != nil || arilsEngine != nil
+        case .side: arilsEngine != nil || qualityEngine != nil
+        }
+    }
+
+    /// See-through is used only when it was chosen, this Mac can run it and
+    /// the helper answered. Otherwise the standard repair is used.
+    fileprivate var isSeeThroughSelected: Bool {
+        hiddenRepair == .seeThrough && SeeThroughRequirements.meetsRequirements && seeThroughStatus == .ready
+    }
+
+    fileprivate func refreshSeeThroughStatus() {
+        guard SeeThroughRequirements.meetsRequirements else {
+            seeThroughStatus = .unavailable
+            return
+        }
+        seeThroughStatus = .checking
+        Task { @MainActor in
+            do {
+                _ = try await SeeThroughInpainting.makeClient().availability()
+                seeThroughStatus = .ready
+            } catch {
+                seeThroughStatus = .unavailable
+            }
+        }
+    }
+
+    fileprivate func beginBuildProgress(estimate: TimeInterval, detail: String) {
+        buildEstimate = estimate
+        buildDetail = detail
+        buildFinishedAt = nil
+        withAnimation(.easeOut(duration: 0.2)) { buildStartedAt = Date() }
+    }
+
+    /// Shows the slurp for a moment, then reveals the finished character.
+    fileprivate func finishBuildProgress(record kind: CreationTimeEstimate.Kind?) {
+        guard let startedAt = buildStartedAt else { return }
+        if let kind { CreationTimeEstimate.record(Date().timeIntervalSince(startedAt), for: kind) }
+        let finished = Date()
+        buildFinishedAt = finished
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(CupNoodleProgressView.slurpDuration))
+            guard buildFinishedAt == finished else { return }
+            endBuildProgress()
+        }
+    }
+
+    fileprivate func endBuildProgress() {
+        withAnimation(.easeIn(duration: 0.25)) {
+            buildStartedAt = nil
+            buildFinishedAt = nil
+        }
+    }
+
+    fileprivate func cancelBuild() {
+        buildTask?.cancel()
+        buildTask = nil
+        isArilsRigging = false
+        endBuildProgress()
+        statusText = "Build was cancelled."
+    }
+
+    fileprivate func startBuild() {
+        guard let faceLayout = arilsFaceLayout else { return }
+        buildConfirmedArilsPreview(selecting: arilsSelectedCandidate, faceLayout: faceLayout)
+    }
+
+    fileprivate func resetCreation() {
+        buildTask?.cancel()
+        buildTask = nil
+        endBuildProgress()
+        arilsImageGeneration = UUID()
+        qualitySideImageGeneration = UUID()
+        image = nil
+        document = nil
+        arilsEngine = nil
+        qualityEngine = nil
+        arilsPreviewMode = .standard
+        isArilsPreviewOn = false
+        isArilsRigging = false
+        arilsPreparedInput = nil
+        arilsCandidates = []
+        arilsSelectedCandidate = nil
+        arilsFaceLayout = nil
+        faceLayoutProposal = nil
+        pendingArilsCandidate = nil
+        qualitySideImage = nil
+        qualitySidePreparedInput = nil
+        qualitySideFaceLayoutProposal = nil
+        qualitySideFaceLayout = nil
+        repairNote = nil
+        creationStep = .image
+        statusText = "Import an illustration to create a starter rig."
+    }
+
+    fileprivate var stepTitle: String {
+        switch creationStep {
+        case .image: T("1. 画像を選ぶ", "1. Choose an image")
+        case .face: T("2. 顔の位置を確認", "2. Check the face")
+        case .build: arilsEngine == nil ? T("3. キャラクターを作成", "3. Create the character") : T("キャラクターができました", "Your character is ready")
+        case .side: T("4. 横向きの画像（任意）", "4. Side view (optional)")
+        }
+    }
+
+    fileprivate var stepPanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(stepTitle)
+                    .font(.title3.weight(.semibold))
+                Spacer(minLength: 8)
+                moreMenu
+            }
+            stepContent
+            Spacer(minLength: 0)
+            if image != nil {
+                Text(L(statusText))
+                    .font(.caption)
+                    .foregroundStyle(palette.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(18)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .castorGlassSurface(palette: palette)
+    }
+
+    @ViewBuilder
+    fileprivate var stepContent: some View {
+        switch creationStep {
+        case .image: imageStep
+        case .face: faceStep
+        case .build: buildStep
+        case .side: sideStep
+        }
+    }
+
+    @ViewBuilder
+    private var imageStep: some View {
+        note(T("キャラクターにしたいイラストを1枚選びます。左の枠へドラッグ＆ドロップしても読み込めます。",
+               "Choose one illustration to bring to life. You can also drop it on the left."))
+        if image == nil {
+            primaryButton(T("画像を選ぶ…", "Choose image…"), systemImage: "photo") { openImagePanel() }
+        } else {
+            doneRow(T("画像を読み込みました", "Image loaded"))
+            primaryButton(T("次へ", "Next"), systemImage: "chevron.right") { creationStep = .face }
+            secondaryButton(T("別の画像を選ぶ…", "Choose another image…"), systemImage: "photo") { openImagePanel() }
+            Button(T("寝た姿勢や大きな傾きを直す（任意）…", "Straighten a lying or tilted pose (optional)…")) {
+                isPostureSheetPresented = true
+            }
+            .buttonStyle(.link)
+            .font(.caption)
+        }
+    }
+
+    @ViewBuilder
+    private var faceStep: some View {
+        if let proposal = faceLayoutProposal {
+            note(T("目・口・頭の位置を自動で見つけました。ずれていたら、確認画面で点を動かして直します。",
+                   "The eyes, mouth and head were found automatically. If they are off, drag the markers in the review."))
+            if proposal.review.requiresReview, arilsFaceLayout == nil {
+                warningRow(T("自動で見つけた位置に自信がありません。確認してください。", "The automatic result is uncertain. Please check it."))
+            }
+            if arilsFaceLayout == nil {
+                primaryButton(T("顔の位置を確認する…", "Review face markers…"), systemImage: "face.dashed") { openFrontFaceReview() }
+            } else {
+                doneRow(T("この位置で作成します", "This alignment will be used"))
+                primaryButton(T("次へ", "Next"), systemImage: "chevron.right") { creationStep = .build }
+                secondaryButton(T("もう一度確認する…", "Review again…"), systemImage: "face.dashed") { openFrontFaceReview() }
+            }
+            Picker(T("AIの提案に使う接続", "AI for suggestions"), selection: aiProviderBinding) {
+                ForEach(ArilsAIProvider.allCases) { provider in
+                    Text(provider == .ollama ? T("端末内（LM Studio / Ollama）", "On this Mac (LM Studio / Ollama)") : provider.label)
+                        .tag(provider)
+                }
+            }
+            .font(.caption)
+            .help(T("確認画面の「AIで提案」で使います。Codex / Claude Code は送信前に確認します。",
+                    "Used by “Suggest with AI” in the review. Codex and Claude Code ask before sending the image."))
+        } else if isArilsRigging {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(T("顔を探しています…", "Finding the face…"))
+            }
+        } else if image != nil {
+            note(T("まだ顔の位置を探していません。", "The face has not been located yet."))
+            primaryButton(T("顔を探す", "Find the face"), systemImage: "face.dashed") { toggleArilsPreview() }
+        }
+    }
+
+    @ViewBuilder
+    private var buildStep: some View {
+        if buildStartedAt != nil, buildFinishedAt == nil {
+            note(T("作成しています。左に残り時間の目安が出ます。", "Creating. The remaining time is shown on the left."))
+        } else if arilsEngine != nil {
+            doneRow(T("作成しました", "Created"))
+            if let repairNote { note(repairNote) }
+            note(T("マウスを近づけると視線が動きます。下の idle / thinking などで表情を試せます。",
+                   "Hover to move the gaze. Try expressions with idle / thinking below."))
+            primaryButton(T("デスクトップに出す", "Show on desktop"), systemImage: "sparkles") { savePet() }
+                .disabled(!canSavePet)
+            secondaryButton(T("声と性格を選ぶ…", "Voice and personality…"), systemImage: "person.wave.2") { isVoiceSelectionPresented = true }
+                .disabled(document == nil)
+            secondaryButton(T("GIFを作ってXで共有…", "Make a GIF for X…"), systemImage: "square.and.arrow.up") { sharePetGIF() }
+                .disabled(!canSavePet)
+            Divider()
+            note(T("首をもっと立体的に回したいときは、横向きの画像を追加できます。", "To turn the head further, you can add a side view."))
+            secondaryButton(T("横向きの画像も使う", "Add a side view"), systemImage: "chevron.right") { creationStep = .side }
+        } else {
+            note(T("首を動かすと見える、絵に描かれていない部分（後ろ髪・首など）をどう埋めるか選びます。",
+                   "Choose how to fill the parts the drawing does not show, such as the hair and neck behind the face."))
+            repairOption(.standard,
+                         title: T("標準", "Standard"),
+                         detail: T("追加の準備はいりません。すぐに終わります。", "No setup needed. Finishes quickly."),
+                         enabled: true)
+            repairOption(.seeThrough,
+                         title: T("See-through で描き足す", "Fill in with See-through"),
+                         detail: seeThroughDetail,
+                         enabled: SeeThroughRequirements.meetsRequirements && seeThroughStatus == .ready,
+                         beta: true)
+            if SeeThroughRequirements.meetsRequirements, seeThroughStatus == .unavailable {
+                Button(T("See-through をもう一度確認", "Check See-through again")) { refreshSeeThroughStatus() }
+                    .buttonStyle(.link)
+                    .font(.caption)
+            }
+            primaryButton(T("キャラクターを作成", "Create character"), systemImage: "wand.and.stars") { startBuild() }
+                .disabled(arilsFaceLayout == nil || isArilsRigging)
+        }
+    }
+
+    private var seeThroughDetail: String {
+        if !SeeThroughRequirements.meetsRequirements {
+            return T("Apple Silicon・メモリ\(SeeThroughRequirements.minimumMemoryGB)GB以上のMacで使えます（このMacは\(SeeThroughRequirements.memoryGB)GB）。",
+                     "Needs Apple Silicon with \(SeeThroughRequirements.minimumMemoryGB) GB of memory or more (this Mac: \(SeeThroughRequirements.memoryGB) GB).")
+        }
+        switch seeThroughStatus {
+        case .unknown, .checking:
+            return T("補助ツールを確認しています…", "Checking the helper…")
+        case .unavailable:
+            return T("See-through の補助ツールが起動していません。", "The See-through helper is not running.")
+        case .ready:
+            let minutes = max(1, Int((CreationTimeEstimate.seconds(for: .seeThrough) / 60).rounded()))
+            return T("後ろ髪や首を描き足します。約\(minutes)分かかります。", "Draws the hidden hair and neck. Takes about \(minutes) min.")
+        }
+    }
+
+    @ViewBuilder
+    private var sideStep: some View {
+        if qualityEngine != nil {
+            doneRow(T("横向きの画像を使えるようになりました", "The side view is ready"))
+            Text(T("首の回し方", "How the head turns"))
+                .font(.callout.weight(.semibold))
+            turnOption(.standard, title: T("正面だけ", "Front only"),
+                       detail: T("横向きの画像を使いません。", "Does not use the side view."))
+                .disabled(arilsEngine == nil)
+            turnOption(.quality2D, title: T("横顔に切り替え", "Switch to the side face"),
+                       detail: T("正面と横顔をなめらかに入れ替えます。", "Blends smoothly between front and side."))
+            turnOption(.quality3D, title: T("奥行きで回す", "Turn with depth"),
+                       detail: T("奥行きをつけて回し、横顔につなげます。", "Turns with depth into the side face."))
+            primaryButton(T("デスクトップに出す", "Show on desktop"), systemImage: "sparkles") { savePet() }
+                .disabled(!canSavePet)
+            HStack {
+                secondaryButton(T("位置を直す…", "Fix markers…"), systemImage: "face.dashed") { beginQualitySideAlignment() }
+                secondaryButton(T("別の画像…", "Other image…"), systemImage: "photo") { isQualitySideImporterPresented = true }
+            }
+        } else if isArilsRigging, buildStartedAt == nil {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(T("横向きの画像を確認しています…", "Checking the side view…"))
+            }
+        } else if qualitySideImage != nil, buildStartedAt == nil {
+            note(T("横向きの画像を読み込みました。顔の位置を確認すると作成が始まります。",
+                   "Side view loaded. Building starts after you confirm its face markers."))
+            primaryButton(T("横向きの顔の位置を確認する…", "Review side face markers…"), systemImage: "face.dashed") { beginQualitySideAlignment() }
+            secondaryButton(T("別の画像を選ぶ…", "Choose another image…"), systemImage: "photo") { isQualitySideImporterPresented = true }
+        } else if buildStartedAt == nil {
+            note(T("同じキャラクターが左右どちらかに約60°向いた絵があると、首を回したときに横顔へ自然につながります。ポーズ・表情・大きさは正面の絵とできるだけ揃えてください。",
+                   "A drawing of the same character turned about 60° left or right lets the head turn naturally into a side view. Keep the pose, expression and size close to the front image."))
+            primaryButton(T("横向きの画像を選ぶ…", "Choose side image…"), systemImage: "person.crop.rectangle.badge.plus") { isQualitySideImporterPresented = true }
+            Button(T("使わずに戻る", "Skip")) { creationStep = .build }
+                .buttonStyle(.link)
+        } else {
+            note(T("作成しています。左に残り時間の目安が出ます。", "Creating. The remaining time is shown on the left."))
+        }
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            Button(L("保存キャラクターを読み込む")) { importSavedPet() }
+            if image != nil {
+                Button(T("最初からやり直す", "Start over"), role: .destructive) { resetCreation() }
+            }
+            if isManualRiggingEnabled {
+                Divider()
+                Button(L("Load JSON")) { isRigImporterPresented = true }
+                Button(L("Save JSON")) { saveRig() }
+                    .disabled(document == nil)
+                Button(L(isRigApplied ? "Edit Ranges" : "Apply Rig")) {
+                    isRigApplied.toggle()
+                    statusText = isRigApplied ? "Rig applied." : "Editing ranges."
+                }
+                .disabled(document == nil)
+                Button(L(isArilsPreviewOn ? "Back to the classic rig preview" : "Arils")) { toggleArilsPreview() }
+                    .disabled(image == nil || isArilsRigging)
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.title3)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(T("そのほかの操作", "More"))
+    }
+
+    private var aiProviderBinding: Binding<ArilsAIProvider> {
+        Binding(
+            get: { ArilsAISettingsStore.current.provider },
+            set: { provider in
+                var settings = ArilsAISettingsStore.current
+                settings.provider = provider
+                ArilsAISettingsStore.current = settings
+            }
+        )
+    }
+
+    private func openFrontFaceReview() {
+        pendingArilsCandidate = arilsSelectedCandidate
+        isFaceAlignmentPresented = true
+    }
+
+    // MARK: Panel building blocks
+
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(.callout)
+            .foregroundStyle(palette.secondaryText)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func doneRow(_ text: String) -> some View {
+        Label(text, systemImage: "checkmark.circle.fill")
+            .font(.callout.weight(.medium))
+    }
+
+    private func warningRow(_ text: String) -> some View {
+        Label(text, systemImage: "exclamationmark.triangle")
+            .font(.callout)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func primaryButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(palette.accent)
+        .controlSize(.large)
+    }
+
+    private func secondaryButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+    }
+
+    private func choiceRow(title: String, detail: String, selected: Bool, beta: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                    .foregroundStyle(selected ? palette.accent : palette.secondaryText)
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(title).fontWeight(.semibold)
+                        if beta {
+                            Text(T("ベータ", "Beta"))
+                                .font(.caption2.weight(.bold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .overlay(Capsule().strokeBorder(palette.secondaryText.opacity(0.6)))
+                        }
+                    }
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(palette.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(10)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(selected ? palette.accent : palette.readoutBorder, lineWidth: selected ? 1.5 : 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func repairOption(_ value: HiddenRegionRepair, title: String, detail: String, enabled: Bool, beta: Bool = false) -> some View {
+        let effective: HiddenRegionRepair = isSeeThroughSelected ? .seeThrough : .standard
+        return choiceRow(title: title, detail: detail, selected: effective == value, beta: beta) {
+            hiddenRepair = value
+            HiddenRegionRepairSettingsStore.current = value
+        }
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.55)
+    }
+
+    private func turnOption(_ mode: ArilsPreviewMode, title: String, detail: String) -> some View {
+        choiceRow(title: title, detail: detail, selected: arilsPreviewMode == mode) {
+            arilsPreviewMode = mode
         }
     }
 }
@@ -1513,6 +1897,9 @@ private struct ArilsFaceAlignmentSheet: View {
 
     let image: NSImage
     let proposal: FaceLayoutProposal
+    /// false: the confirm button only accepts the layout (the build happens
+    /// in a later creation step), so it must not promise to build.
+    let buildsImmediately: Bool
     let build: (FaceLayout) -> Void
     let cancel: () -> Void
 
@@ -1531,11 +1918,13 @@ private struct ArilsFaceAlignmentSheet: View {
         image: NSImage,
         proposal: FaceLayoutProposal,
         initialLayout: FaceLayout?,
+        buildsImmediately: Bool = true,
         build: @escaping (FaceLayout) -> Void,
         cancel: @escaping () -> Void
     ) {
         self.image = image
         self.proposal = proposal
+        self.buildsImmediately = buildsImmediately
         self.build = build
         self.cancel = cancel
         if let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
@@ -1698,7 +2087,9 @@ private struct ArilsFaceAlignmentSheet: View {
                     stopAIWork()
                     cancel()
                 }
-                Button(L(aiProposal == nil ? "Build with this alignment" : "Approve AI alignment and build")) {
+                Button(L(buildsImmediately
+                    ? (aiProposal == nil ? "Build with this alignment" : "Approve AI alignment and build")
+                    : (aiProposal == nil ? "Use this alignment" : "Approve AI alignment"))) {
                     stopAIWork()
                     build(layout)
                 }

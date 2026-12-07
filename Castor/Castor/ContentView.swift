@@ -10,10 +10,8 @@ struct ContentView: View {
     let core: HesitateCore
     let trilobite: TrilobiteEngine
 
-    @State private var incomingAIImage: NSImage?
     @AppStorage("Castor.SettingsDisplayLanguage") private var displayLanguage: SettingsDisplayLanguage = .systemDefault
     @Environment(\.openSettings) private var openSettings
-    @State private var experienceMode: ExperienceMode = .rigging
     @State private var isDebugPanelVisible = false
     @State private var ambientLightTracking = CastorAmbientLightTracking()
     @AppStorage("Pomegranate.AppearanceMode")
@@ -24,35 +22,21 @@ struct ContentView: View {
         let palette = palette
 
         VStack(spacing: 20) {
-            Picker("Mode", selection: $experienceMode) {
-                ForEach(ExperienceMode.allCases) { mode in
-                    Text(displayLanguage == .japanese ? (mode == .aiSetup ? "AIで設定" : "リギング") : mode.label).tag(mode)
+            stage(palette)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            Picker("Motion State", selection: stateBinding) {
+                ForEach(MotionState.allCases) { state in
+                    Text(state.label).tag(state)
                 }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(maxWidth: 500)
+            .frame(maxWidth: 360)
             .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+            .padding(.vertical, 10)
             .castorGlassSurface(palette: palette, cornerRadius: 18)
-
-            stage(palette)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            if experienceMode != .aiSetup {
-                Picker("Motion State", selection: stateBinding) {
-                    ForEach(MotionState.allCases) { state in
-                        Text(state.label).tag(state)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(maxWidth: 360)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .castorGlassSurface(palette: palette, cornerRadius: 18)
-                .padding(.bottom, 6)
-            }
+            .padding(.bottom, 6)
 
             if isDebugPanelVisible {
                 VStack(spacing: 12) {
@@ -105,34 +89,18 @@ struct ContentView: View {
         }
     }
 
-    @ViewBuilder
+    /// 作成は ImageRiggingView の番号つきステップに一本化した（旧「AIで設定」タブの
+    /// 質問は各ステップへ移した）。
     private func stage(_ palette: CastorPalette) -> some View {
-        switch experienceMode {
-        case .aiSetup:
-            ArilsAISetupView(palette: palette) { image in
-                incomingAIImage = image
-                experienceMode = .rigging
-            }
-        case .rigging:
-            ImageRiggingView(
-                core: core,
-                trilobite: trilobite,
-                palette: palette,
-                animationsPaused: false,
-                initialImage: incomingAIImage
-            )
-        }
+        ImageRiggingView(
+            core: core,
+            trilobite: trilobite,
+            palette: palette,
+            animationsPaused: false
+        )
     }
 
-    /// Rigging 以外は最小限の固定サイズに収める。Rigging は編集作業向けに広くリサイズ可能のまま。
-    private var fixedWindowSize: CGSize? {
-        switch experienceMode {
-        case .aiSetup:
-            CGSize(width: 780, height: 650)
-        case .rigging:
-            nil
-        }
-    }
+    private var fixedWindowSize: CGSize? { nil }
 
     private var fixedWindowHeight: CGFloat? {
         fixedWindowSize.map { $0.height + (isDebugPanelVisible ? 210 : 0) }
@@ -364,21 +332,6 @@ private struct TrilobiteDebugView: View {
     }
 }
 
-private enum ExperienceMode: String, CaseIterable, Identifiable {
-    case aiSetup
-    case rigging
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .aiSetup:
-            "Setting with AI"
-        case .rigging:
-            "Rigging"
-        }
-    }
-}
 
 #Preview {
     ContentView(core: HesitateCore(), trilobite: TrilobiteEngine())

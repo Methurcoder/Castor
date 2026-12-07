@@ -69,12 +69,14 @@ final class LaMaInpaintingClient: OcclusionInpaintingProviding, @unchecked Senda
 
     private let endpoint: URL
     private let session: URLSession
+    private let timeout: TimeInterval
     private let reportLock = NSLock()
     private var mutableReport = LaMaInpaintingReport()
 
-    init(endpoint: URL = defaultEndpoint, session: URLSession = .shared) {
+    init(endpoint: URL = defaultEndpoint, session: URLSession = .shared, timeout: TimeInterval = 180) {
         self.endpoint = endpoint
         self.session = session
+        self.timeout = timeout
     }
 
     var report: LaMaInpaintingReport {
@@ -104,7 +106,7 @@ final class LaMaInpaintingClient: OcclusionInpaintingProviding, @unchecked Senda
             )
             var urlRequest = URLRequest(url: endpoint)
             urlRequest.httpMethod = "POST"
-            urlRequest.timeoutInterval = 180
+            urlRequest.timeoutInterval = timeout
             urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
             urlRequest.httpBody = try JSONEncoder().encode(payload)
 

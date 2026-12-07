@@ -19,9 +19,6 @@ struct CastorSettingsView: View {
     @State private var ollamaPrompt = ""
     @State private var isCodexDisclosurePresented = false
     @State private var isClaudeCodeDisclosurePresented = false
-    @State private var isCheckingLaMa = false
-    @State private var laMaStatusText: String?
-    @State private var showLaMaSetupGuidance = false
     @AppStorage("Castor.SettingsDisplayLanguage")
     private var language: SettingsDisplayLanguage = .systemDefault
     @AppStorage("Pomegranate.AppearanceMode")
@@ -34,8 +31,6 @@ struct CastorSettingsView: View {
     private var isPetEvasionEnabled = PetEvasionSettingsStore.defaultEnabled
     @AppStorage(AnimeFaceLandmarksSettingsStore.enabledKey)
     private var isAnimeFaceLandmarksEnabled = AnimeFaceLandmarksSettingsStore.defaultEnabled
-    @AppStorage(LaMaInpaintingSettingsStore.enabledKey)
-    private var isLaMaInpaintingEnabled = LaMaInpaintingSettingsStore.defaultEnabled
     @AppStorage(ManualRiggingSettingsStore.enabledKey)
     private var isManualRiggingEnabled = ManualRiggingSettingsStore.defaultEnabled
     @AppStorage(PetPassThroughSettingsStore.dodgeEnabledKey)
@@ -91,10 +86,6 @@ struct CastorSettingsView: View {
         .onChange(of: isPetEvasionEnabled) {
             CastorPetController.shared.setEvasionEnabled(isPetEvasionEnabled)
         }
-        .onChange(of: isLaMaInpaintingEnabled) {
-            laMaStatusText = nil
-            showLaMaSetupGuidance = false
-        }
     }
 
     // MARK: - General
@@ -129,59 +120,6 @@ struct CastorSettingsView: View {
                 }
             } footer: {
                 Text(S("settings.evasion.help"))
-            }
-
-            Section {
-                Toggle(isOn: $isLaMaInpaintingEnabled) {
-                    HStack(spacing: 7) {
-                        Text(S("settings.lama.label"))
-                        Text("BETA")
-                            .font(.caption2.monospaced().weight(.bold))
-                            .foregroundStyle(.orange)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(.orange.opacity(0.12), in: Capsule())
-                    }
-                }
-
-                if isLaMaInpaintingEnabled {
-                    HStack {
-                        Button(S("settings.lama.check")) {
-                            checkLaMaAvailability()
-                        }
-                        .disabled(isCheckingLaMa)
-
-                        if isCheckingLaMa {
-                            ProgressView()
-                                .controlSize(.small)
-                        }
-                        if let laMaStatusText {
-                            Text(L(laMaStatusText))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    if showLaMaSetupGuidance {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(S("settings.lama.missing"))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Text(S("settings.lama.install_help"))
-                                .font(.caption)
-                            Text(LaMaInpaintingSetupGuidance.bootstrapCommand)
-                                .font(.caption.monospaced())
-                                .textSelection(.enabled)
-                            Text(S("settings.lama.start_help"))
-                                .font(.caption)
-                            Text(LaMaInpaintingSetupGuidance.startCommand)
-                                .font(.caption.monospaced())
-                                .textSelection(.enabled)
-                        }
-                    }
-                }
-            } footer: {
-                Text(S("settings.lama.help"))
             }
 
             Section {
@@ -283,29 +221,6 @@ struct CastorSettingsView: View {
         }
         .formStyle(.grouped)
         .frame(height: 470)
-    }
-
-    private func checkLaMaAvailability() {
-        isCheckingLaMa = true
-        laMaStatusText = nil
-        showLaMaSetupGuidance = false
-        Task { @MainActor in
-            defer { isCheckingLaMa = false }
-            do {
-                let status = try await LaMaInpaintingClient().availability()
-                switch status {
-                case "ready":
-                    laMaStatusText = "Ready"
-                case "loading":
-                    laMaStatusText = "Loading model…"
-                default:
-                    laMaStatusText = "Service online; model loads on first use"
-                }
-            } catch {
-                laMaStatusText = "Unavailable: \(error.localizedDescription)"
-                showLaMaSetupGuidance = true
-            }
-        }
     }
 
     // MARK: - Input
