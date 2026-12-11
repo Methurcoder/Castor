@@ -6,6 +6,6 @@ public extension LayerFactory {
         guard let sourceImage = source.cgImage(),
               let mask = occlusionRepairMask(source: source, subjectMask: subjectMask,
                   plan: plan, sharpenMaskEdges: sharpenMaskEdges)?.cgImage() else { return nil }
-        return OcclusionInpaintingRequest(sourceImage: sourceImage, maskImage: mask)
+        return OcclusionInpaintingRequest(sourceImage: sourceImage, maskImage: mask, subjectMask: subjectMask)
     }
 }

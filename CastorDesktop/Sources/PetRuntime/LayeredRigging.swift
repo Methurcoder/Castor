@@ -139,16 +139,34 @@ public enum LayeredRigging {
         return layout
     }
 
-    private static func layers(_ prepared: PreparedPortableRig, markers: PortableFaceLayout) throws -> RigLayerBuild {
-        try markers.validate(width: prepared.source.width, height: prepared.source.height)
-        return RigLayerBuilder.build(source: prepared.bitmap, analysisMask: prepared.masks.analysis,
-            extractionMask: prepared.masks.extraction, layout: faceLayout(markers, estimated: prepared.face.layout),
-            maskIsAuthoritative: prepared.maskIsAuthoritative)
+    /// How the area a turning head reveals is filled.
+    public enum HiddenRepair: String, Sendable {
+        /// Arils' own repair from the nearby colours.
+        case standard
+        /// The optional 3D component's parts (See-through). Falls back to
+        /// `standard` when the component is missing or fails.
+        case seeThrough
     }
 
-    public static func build(_ prepared: PreparedPortableRig, markers: PortableFaceLayout) throws -> AvatarArchive {
+    private static func layers(_ prepared: PreparedPortableRig, markers: PortableFaceLayout,
+                               repair: HiddenRepair = .standard) throws -> RigLayerBuild {
+        try markers.validate(width: prepared.source.width, height: prepared.source.height)
+        let plan = PartPlanner.plan(layout: faceLayout(markers, estimated: prepared.face.layout),
+                                    subjectMask: prepared.masks.analysis,
+                                    imageWidth: prepared.bitmap.width, imageHeight: prepared.bitmap.height)
+        var inpaintedSource: Bitmap?
+        if repair == .seeThrough {
+            inpaintedSource = try? PortablePartRepair.repairedSource(prepared, plan: plan)
+            try Task.checkCancellation()
+        }
+        return RigLayerBuilder.build(source: prepared.bitmap, extractionMask: prepared.masks.extraction, plan: plan,
+            maskIsAuthoritative: prepared.maskIsAuthoritative, inpaintedSource: inpaintedSource)
+    }
+
+    public static func build(_ prepared: PreparedPortableRig, markers: PortableFaceLayout,
+                             repair: HiddenRepair = .standard) throws -> AvatarArchive {
         try Task.checkCancellation()
-        let archive = try layers(prepared, markers: markers).archive(encoding: png)
+        let archive = try layers(prepared, markers: markers, repair: repair).archive(encoding: png)
         try Task.checkCancellation()
         return archive
     }

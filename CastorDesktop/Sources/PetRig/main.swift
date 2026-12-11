@@ -3,7 +3,10 @@ import ArilsPlayer
 import Foundation
 import PetRuntime
 
-let args = CommandLine.arguments
+var args = CommandLine.arguments
+// --see-through: fill the hidden areas from the optional 3D component's parts.
+let repair: LayeredRigging.HiddenRepair = args.contains("--see-through") ? .seeThrough : .standard
+args.removeAll { $0 == "--see-through" }
 func markers(_ file: String?, prepared: PreparedPortableRig) throws -> PortableFaceLayout {
     if let file { return try JSONDecoder().decode(PortableFaceLayout.self, from: Data(contentsOf: URL(fileURLWithPath: file))) }
     return LayeredRigging.markers(prepared.face.layout)
@@ -21,11 +24,13 @@ do {
     } else if args.count >= 3 && args[1] != "--quality" {
         source = try PortableRigImage(png: Data(contentsOf: URL(fileURLWithPath: args[1])))
         let prepared = try await LayeredRigging.prepare(source)
-        asset = .standard(try LayeredRigging.build(prepared, markers: markers(args.count > 3 ? args[3] : nil, prepared: prepared)))
+        if repair == .seeThrough, !PortablePartRepair.isAvailable { print("The 3D component is not installed; using the standard repair.") }
+        asset = .standard(try LayeredRigging.build(prepared, markers: markers(args.count > 3 ? args[3] : nil, prepared: prepared),
+                                                   repair: repair))
         output = URL(fileURLWithPath: args[2])
         for warning in prepared.warnings { print(warning) }
     } else {
-        print("usage: pet-rig INPUT.png OUTPUT.arils|OUTPUT.json [MARKERS.json]\n       pet-rig --quality FRONT.png SIDE.png OUTPUT FRONT_MARKERS.json SIDE_MARKERS.json [--left]")
+        print("usage: pet-rig INPUT.png OUTPUT.arils|OUTPUT.json [MARKERS.json] [--see-through]\n       pet-rig --quality FRONT.png SIDE.png OUTPUT FRONT_MARKERS.json SIDE_MARKERS.json [--left]")
         exit(1)
     }
     let data: Data

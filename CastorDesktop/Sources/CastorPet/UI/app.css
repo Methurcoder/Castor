@@ -120,6 +120,8 @@ body {
 .legend { list-style: none; display: grid; gap: 7px; }
 .legend li { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--sub); }
 .legend li i { width: 12px; height: 12px; border-radius: 4px; background: var(--c); }
+.repair { display: grid; gap: 6px; }
+.repair label { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .warnings { list-style: none; display: grid; gap: 8px; margin-top: auto; }
 .warnings li { font-size: 12px; line-height: 1.5; color: var(--sub); padding: 8px 10px; border-radius: 10px; background: var(--track); }
 

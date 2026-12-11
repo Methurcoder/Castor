@@ -71,6 +71,9 @@ public enum PortableML {
         return true
     }()
 
+    /// ONNX Runtime was found and loaded.
+    static var isRuntimeAvailable: Bool { runtimeLoaded }
+
     static func open(_ name: String) -> OnnxInferenceModel? {
         guard runtimeLoaded else { return nil }
         guard let url = modelURL(name) else {

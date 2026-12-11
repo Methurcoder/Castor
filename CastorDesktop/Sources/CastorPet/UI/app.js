@@ -18,6 +18,10 @@
     "estimator.model": "アニメ顔モデルで推定",
     "estimator.heuristic": "イラスト推定（モデル未導入）",
     "estimator.template": "テンプレート（要補正）",
+    "repair.title": "隠れた部分の補修",
+    "repair.standard": "標準",
+    "repair.seeThrough": "See-through で描き足す（ベータ）",
+    "repair.hint": "首を動かすと見える後ろ髪や首を、絵を部位に分けて描き足します。このPCの中だけで処理します。",
     "saved": "キャラクターを保存して、デスクトップに表示しました。",
     "Head": "頭", "Left Eye": "左目", "Right Eye": "右目", "Mouth": "口",
     "Image Rigging": "画像からキャラクターを作成",
@@ -53,6 +57,10 @@
     "estimator.model": "Anime face model",
     "estimator.heuristic": "Illustration heuristic (model not installed)",
     "estimator.template": "Template (needs review)",
+    "repair.title": "Hidden areas",
+    "repair.standard": "Standard",
+    "repair.seeThrough": "Fill in with See-through (beta)",
+    "repair.hint": "Splits the drawing into parts to fill in the hair and neck a turning head reveals. Runs on this PC only.",
     "saved": "The character was saved and shown on the desktop.",
     "My Characters": "My Characters",
     "tab.create": "Create",
@@ -293,6 +301,8 @@
       item.innerHTML = `<i style="--c:${part.color}"></i>${t(part.label)}`;
       $("legend").appendChild(item);
     }
+    // The See-through choice appears only when the optional 3D component is installed.
+    $("repairChoice").classList.toggle("hidden", !prepared.parts);
     $("warnings").innerHTML = "";
     for (const warning of prepared.warnings || []) {
       const item = document.createElement("li");
@@ -385,7 +395,7 @@
       case "prepared":
         hideBusy();
         prepared = { width: message.width, height: message.height, markers: message.markers,
-                     estimator: message.estimator, warnings: message.warnings };
+                     estimator: message.estimator, warnings: message.warnings, parts: !!message.parts };
         $("preview").onload = () => renderReview();
         $("preview").src = message.image;
         break;
@@ -442,7 +452,9 @@
   $("adjustButton").addEventListener("click", () => { if (view === "create" && prepared && !busy) layoutMarkers(); });
   $("saveButton").addEventListener("click", () => {
     if (view !== "create" || !prepared || busy) return;
-    host.send({ type: "save", markers: prepared.markers });
+    const repair = prepared.parts && document.querySelector('input[name="repair"]:checked')?.value === "seeThrough"
+      ? "seeThrough" : "standard";
+    host.send({ type: "save", markers: prepared.markers, repair });
   });
   $("cancelButton").addEventListener("click", () => host.send({ type: "cancel" }));
   window.addEventListener("resize", layoutMarkers);
@@ -492,7 +504,7 @@
         if (message.type === "ready") reply({ type: "init", language, strings: {} });
         if (message.type === "openImage" || message.type === "openImageData") {
           reply({ type: "busy", text: language === "ja" ? "キャラクターを切り抜いて、顔の位置を推定しています…" : "Cutting out the character and finding the face…" });
-          reply({ type: "prepared", image: sample(), width: 600, height: 900, estimator: "model",
+          reply({ type: "prepared", image: sample(), width: 600, height: 900, estimator: "model", parts: true,
                   warnings: [language === "ja" ? "顔の推定結果は自動承認しません。頭・目・口の範囲を確認してください。" : "Face estimates are never approved automatically. Check the head, eyes and mouth."],
                   markers: { head: [150, 60, 300, 330], eyeLeft: [222, 205, 70, 60], eyeRight: [306, 205, 70, 60], mouth: [270, 300, 60, 22] } }, 1200);
         }

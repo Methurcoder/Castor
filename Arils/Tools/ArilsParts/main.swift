@@ -1,13 +1,17 @@
 // Developer check for the part decomposer: one picture in, the 24 part PNGs out.
 //
-//     swift run -c release arils-parts MODELS_DIR PICTURE.png OUT_DIR [--repeat N]
+//     swift run -c release arils-parts MODELS_DIR PICTURE.png OUT_DIR [--repeat N] [--repair]
 //
 // MODELS_DIR is an export of Arils/Tools/PartDecomposerModels/export_coreml.py.
 // The picture should be a cut-out (transparent background), as in the lab.
 // Writes OUT_DIR/<part>.png on the canvas, src_img.png and parts.json (timings,
-// canvas mapping, head box). Nothing leaves this machine.
+// canvas mapping, head box). With --repair it also writes repair.png: the
+// picture with the head's box repaired from the parts behind the head (what
+// a turning head would reveal), as Castor's hidden-region repair does it.
+// Nothing leaves this machine.
 #if canImport(CoreML) && canImport(ImageIO)
 import ArilsPartInference
+import ArilsRigPortable
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -56,6 +60,8 @@ func writePNG(_ straight: [UInt8], width: Int, height: Int, to url: URL) {
 
 var arguments = Array(CommandLine.arguments.dropFirst())
 var repeats = 1
+let wantsRepair = arguments.contains("--repair")
+arguments.removeAll { $0 == "--repair" }
 if let index = arguments.firstIndex(of: "--repeat"), index + 1 < arguments.count {
     repeats = max(1, Int(arguments[index + 1]) ?? 1)
     arguments.removeSubrange(index...(index + 1))
@@ -87,6 +93,28 @@ try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: t
 writePNG(parts.canvas, width: parts.width, height: parts.height, to: out.appendingPathComponent("src_img.png"))
 for (tag, layer) in zip(parts.tags, parts.layers) {
     writePNG(layer, width: parts.width, height: parts.height, to: out.appendingPathComponent("\(tag).png"))
+}
+if wantsRepair, let box = parts.headBox {
+    // The head box on the picture, white = repair.
+    var source = Bitmap(width: width, height: height)
+    for i in 0..<(width * height) {
+        let a = Int(pixels[i * 4 + 3])
+        for c in 0..<3 { source.pixels[i * 4 + c] = UInt8((Int(pixels[i * 4 + c]) * a + 127) / 255) }
+        source.pixels[i * 4 + 3] = UInt8(a)
+    }
+    var mask = Bitmap(width: width, height: height)
+    for y in 0..<height {
+        for x in 0..<width {
+            let (cx, cy) = parts.mapping.canvasPoint(sourceX: x, sourceY: y)
+            if cx >= Double(box[0]), cx < Double(box[2]), cy >= Double(box[1]), cy < Double(box[3]) {
+                for c in 0..<4 { mask.pixels[(y * width + x) * 4 + c] = 255 }
+            }
+        }
+    }
+    let repaired = PartDecomposer.repaired(source: source, repairMask: mask, parts: parts, backing: decomposer.backingTags)
+    var straightRepaired = repaired.pixels
+    for i in 0..<(width * height) where mask.pixels[i * 4] < 128 { straightRepaired[i * 4 + 3] = pixels[i * 4 + 3] }
+    writePNG(straightRepaired, width: width, height: height, to: out.appendingPathComponent("repair.png"))
 }
 struct Report: Encodable {
     var canvas: [Int]; var headBox: [Int]?; var timings: [String: Double]; var loadSeconds: Double

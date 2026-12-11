@@ -140,7 +140,7 @@ final class CreationWindow {
                   let data = Data(base64Encoded: String(text[text.index(after: comma)...])) else { return }
             sourceName = (message["name"] as? String).map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent }
             analyse(data)
-        case "save": save(message["markers"])
+        case "save": save(message["markers"], repair: message["repair"] as? String)
         case "newPet":
             guard task == nil else { return }
             prepared = nil
@@ -245,6 +245,7 @@ final class CreationWindow {
         post(["type": "prepared", "image": "data:image/png;base64," + png,
               "width": prepared.source.width, "height": prepared.source.height,
               "markers": json(LayeredRigging.markers(prepared.face.layout)), "estimator": estimator,
+              "parts": PortablePartRepair.isAvailable,
               "warnings": prepared.warnings.map { CastorAppStrings.label($0, language: language) }])
     }
 
@@ -267,7 +268,7 @@ final class CreationWindow {
         return PortableFaceLayout(head: head, eyeLeft: eyeLeft, eyeRight: eyeRight, mouth: mouth)
     }
 
-    private func save(_ value: Any?) {
+    private func save(_ value: Any?, repair requested: String? = nil) {
         guard task == nil, let prepared else { return }
         guard let markers = layout(from: value) else {
             fail(PortableRigImage.ImageError.invalidMarkers)
@@ -276,8 +277,13 @@ final class CreationWindow {
         do { try markers.validate(width: prepared.source.width, height: prepared.source.height) }
         catch { fail(error); return }
         let name = sourceName
-        run(say("頭・体・目・口のレイヤーと可動範囲を作成しています…", "Building the head, body, eye and mouth layers…"), {
-            let asset = PetAsset.standard(try LayeredRigging.build(prepared, markers: markers))
+        let repair: LayeredRigging.HiddenRepair = requested == "seeThrough" && PortablePartRepair.isAvailable
+            ? .seeThrough : .standard
+        let text = repair == .seeThrough
+            ? say("絵を部位に分けて、隠れた部分を描き足しています…", "Splitting the drawing into parts to fill in the hidden areas…")
+            : say("頭・体・目・口のレイヤーと可動範囲を作成しています…", "Building the head, body, eye and mouth layers…")
+        run(text, {
+            let asset = PetAsset.standard(try LayeredRigging.build(prepared, markers: markers, repair: repair))
             let data = try LayeredRigging.savedPetData(source: prepared.source, asset: asset)
             _ = try PortablePetLibrary(root: WindowsRiggingFlow.directory).saveNew(data, name: name)
             return asset

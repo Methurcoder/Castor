@@ -38,6 +38,12 @@
         <p class="side-title" data-t="Check the face markers before rigging.">リギングの前に顔マーカーを確認してください。</p>
         <p class="marker-note" data-t="markers.manual">自動推定の警告は参考情報です。枠を画像内に置き、元絵に合わせて確認すれば作成できます。</p>
         <ul class="legend" id="legend"></ul>
+        <div class="repair hidden" id="repairChoice" role="radiogroup">
+          <p class="side-title" data-t="repair.title">隠れた部分の補修</p>
+          <label><input type="radio" name="repair" value="standard" checked> <span data-t="repair.standard">標準</span></label>
+          <label><input type="radio" name="repair" value="seeThrough"> <span data-t="repair.seeThrough">See-through で描き足す（ベータ）</span></label>
+          <p class="marker-note" data-t="repair.hint">首を動かすと見える後ろ髪や首を、絵を部位に分けて描き足します。このPCの中だけで処理します。</p>
+        </div>
         <ul class="warnings" id="warnings"></ul>
       </aside>
     </div>

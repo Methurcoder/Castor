@@ -171,7 +171,8 @@ enum CreationTimeEstimate {
         if stored > 0 { return stored }
         switch kind {
         case .standard: return 20
-        case .seeThrough: return 210
+        // The 3D component splits the picture into parts in a few seconds.
+        case .seeThrough: return 30
         case .quality: return 40
         }
     }

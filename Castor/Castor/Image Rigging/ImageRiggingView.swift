@@ -84,6 +84,8 @@ struct ImageRiggingView: View {
     @State private var creationStep: CreationStep = .image
     @State private var hiddenRepair: HiddenRegionRepair = HiddenRegionRepairSettingsStore.current
     @State private var seeThroughStatus: SeeThroughHelperStatus = .unknown
+    /// The 3D component (parts in process) is installed: See-through needs no helper.
+    @State private var usesInstalledParts = false
     @State private var repairNote: String?
     @State private var buildStartedAt: Date?
     @State private var buildFinishedAt: Date?
@@ -1298,9 +1300,13 @@ struct ImageRiggingView: View {
 
     /// See-through is archive-build-only and opt-in. Candidate discovery and
     /// face review stay deterministic and never wait for the optional helper.
-    private func makeArchiveRiggingPipeline() -> (AutoRigPipeline, LaMaInpaintingClient?) {
+    private func makeArchiveRiggingPipeline() -> (AutoRigPipeline, (any HiddenRepairReporting)?) {
         guard isSeeThroughSelected else {
             return (ArilsRiggingPipelines.make(), nil)
+        }
+        if usesInstalledParts {
+            let parts = PartRepairInpainter()
+            return (ArilsRiggingPipelines.make(occlusionInpainter: parts), parts)
         }
         let client = SeeThroughInpainting.makeClient()
         return (ArilsRiggingPipelines.make(occlusionInpainter: client), client)
@@ -1308,7 +1314,7 @@ struct ImageRiggingView: View {
 
     private func completedRiggingStatus(
         base: String,
-        laMaClient: LaMaInpaintingClient?
+        laMaClient: (any HiddenRepairReporting)?
     ) -> String {
         guard let report = laMaClient?.report, report.attempts > 0 else {
             repairNote = nil
@@ -1459,13 +1465,23 @@ extension ImageRiggingView {
         }
     }
 
-    /// See-through is used only when it was chosen, this Mac can run it and
-    /// the helper answered. Otherwise the standard repair is used.
+    /// See-through is used only when it was chosen and is ready: the 3D
+    /// component is installed (any Mac), or this Mac can run the helper and it
+    /// answered. Otherwise the standard repair is used.
     fileprivate var isSeeThroughSelected: Bool {
-        hiddenRepair == .seeThrough && SeeThroughRequirements.meetsRequirements && seeThroughStatus == .ready
+        hiddenRepair == .seeThrough && isSeeThroughReady
+    }
+
+    fileprivate var isSeeThroughReady: Bool {
+        seeThroughStatus == .ready && (usesInstalledParts || SeeThroughRequirements.meetsRequirements)
     }
 
     fileprivate func refreshSeeThroughStatus() {
+        usesInstalledParts = PartRepairModel.isInstalled
+        if usesInstalledParts {
+            seeThroughStatus = .ready
+            return
+        }
         guard SeeThroughRequirements.meetsRequirements else {
             seeThroughStatus = .unavailable
             return
@@ -1672,9 +1688,9 @@ extension ImageRiggingView {
             repairOption(.seeThrough,
                          title: T("See-through で描き足す", "Fill in with See-through"),
                          detail: seeThroughDetail,
-                         enabled: SeeThroughRequirements.meetsRequirements && seeThroughStatus == .ready,
+                         enabled: isSeeThroughReady,
                          beta: true)
-            if SeeThroughRequirements.meetsRequirements, seeThroughStatus == .unavailable {
+            if seeThroughStatus == .unavailable {
                 Button(T("See-through をもう一度確認", "Check See-through again")) { refreshSeeThroughStatus() }
                     .buttonStyle(.link)
                     .font(.caption)
@@ -1685,6 +1701,14 @@ extension ImageRiggingView {
     }
 
     private var seeThroughDetail: String {
+        if usesInstalledParts, seeThroughStatus == .ready {
+            return T("絵を部位に分けて、後ろ髪や首を描き足します。このMacの中で数秒で終わります。",
+                     "Splits the drawing into parts to fill in the hidden hair and neck. Takes a few seconds on this Mac.")
+        }
+        if seeThroughStatus == .unavailable {
+            return T("3D化（任意）が入っていません。Castor Setup の「3D化を取得・更新」で入れると選べます。",
+                     "3D (optional) is not installed. Install it with Download / Update 3D in Castor Setup.")
+        }
         if !SeeThroughRequirements.meetsRequirements {
             return T("Apple Silicon・メモリ\(SeeThroughRequirements.minimumMemoryGB)GB以上のMacで使えます（このMacは\(SeeThroughRequirements.memoryGB)GB）。",
                      "Needs Apple Silicon with \(SeeThroughRequirements.minimumMemoryGB) GB of memory or more (this Mac: \(SeeThroughRequirements.memoryGB) GB).")

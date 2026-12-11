@@ -78,10 +78,10 @@ let package = Package(
             dependencies: ["ArilsInference", "ArilsRigPortable"],
             swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]
         ),
-        // Developer check: one picture -> the 24 part PNGs (`swift run arils-parts`).
+        // Developer check: one picture -> the 24 part PNGs and a repair preview (`swift run arils-parts`).
         .executableTarget(
             name: "ArilsParts",
-            dependencies: ["ArilsPartInference"],
+            dependencies: ["ArilsPartInference", "ArilsRigPortable"],
             path: "Tools/ArilsParts",
             swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]
         ),

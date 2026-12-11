@@ -1,3 +1,4 @@
+import ArilsRigPortable
 import CoreGraphics
 
 /// The smallest replaceable boundary for ML-assisted backing repair.
@@ -9,10 +10,15 @@ import CoreGraphics
 public struct OcclusionInpaintingRequest: @unchecked Sendable {
     public let sourceImage: CGImage
     public let maskImage: CGImage
+    /// The character's cut-out at the source size (1 = character), when the
+    /// pipeline has one. Providers that look at the whole character (the part
+    /// decomposer) use it to leave a background out; image inpainters ignore it.
+    public let subjectMask: FloatPlane?
 
-    public init(sourceImage: CGImage, maskImage: CGImage) {
+    public init(sourceImage: CGImage, maskImage: CGImage, subjectMask: FloatPlane? = nil) {
         self.sourceImage = sourceImage
         self.maskImage = maskImage
+        self.subjectMask = subjectMask
     }
 }
 

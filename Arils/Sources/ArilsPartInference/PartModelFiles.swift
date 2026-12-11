@@ -101,16 +101,29 @@ public struct PartModelFiles: Sendable {
         return directories
     }
 
-    /// The first folder with a readable description and this platform's
-    /// models, or nil.
-    public static func locate(environment: [String: String] = ProcessInfo.processInfo.environment) -> PartModelFiles? {
+    public enum Runtime: Sendable {
+        case coreML, onnx
+
+        /// Core ML on the Mac, ONNX Runtime elsewhere.
+        public static var platformDefault: Runtime {
+            #if canImport(CoreML)
+            .coreML
+            #else
+            .onnx
+            #endif
+        }
+    }
+
+    /// The first folder with a readable description and the models for
+    /// `runtime`, or nil.
+    public static func locate(runtime: Runtime = .platformDefault,
+                              environment: [String: String] = ProcessInfo.processInfo.environment) -> PartModelFiles? {
         for directory in searchDirectories(environment: environment) {
             guard let files = try? PartModelFiles(directory: directory) else { continue }
-            #if os(Windows)
-            if files.onnxModels != nil { return files }
-            #else
-            if files.hasCoreMLModels { return files }
-            #endif
+            switch runtime {
+            case .coreML: if files.hasCoreMLModels { return files }
+            case .onnx: if files.onnxModels != nil { return files }
+            }
         }
         return nil
     }
