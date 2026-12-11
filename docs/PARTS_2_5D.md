@@ -1,0 +1,169 @@
+# 部位で動く 2.5D キャラ（iGPU 版）の設計メモ
+
+2026-12-11。状態: 方針の案（ユーザーの同意待ち）。実装はまだ無い。
+
+## 決まっていること（ユーザーの決定、12/11）
+
+- GA の 3D は「部位で動く 2.5D キャラ」: 絵を部位に分け、部位ごとの奥行きで Castor のキャラを動かす。
+- 分解に使うのは 3D ラボの iGPU 版だけ。本家 See-through の重み（約 9.5GB）と MLX は入れない。
+- リグの仕組みに手を入れるので、GA に収まらない可能性があることは承知のうえ。
+
+## iGPU 版の中身（3D ラボ、別リポジトリ）
+
+| 段 | 中身 | 大きさ | 入出力 |
+|---|---|---|---|
+| キャンバス | 人物の枠 +2%、長辺 1024、64 の倍数（See-through の ST_RECT=1 と同じ） | — | 絵 → キャンバス |
+| 1段目・体 | 蒸留した生徒（ONNX） | 73MB | (1,4,384,192) → 13 部位 RGBA |
+| 1段目・頭 | 蒸留した生徒（ONNX）。体の `head` の枠から切り出し | 44MB | (1,4,192,192) → 11 部位 RGBA |
+| 2段目 | Refiner（256 タイル、factor 4、空のタイルは飛ばす） | 1.6MB | (1,12,256,256) → RGBA |
+| 仕上げ | 見えている色は元の絵から取る（描く順の透けぐあいで混ぜる） | — | — |
+
+24 部位（`BODY_TAGS` 13 + `HEAD_TAGS` 11）、重なり順はラボの `DRAW_ORDER`。See-through との部位の一致は
+重み付き IoU 約 0.82。深度はまだ無い（部位ごとの決め打ち）。深度モデルは別の会話で蒸留する予定
+（「絵 + 24 部位の alpha → 24 部位の深度」、384×192、CPU 100ms 前後の見込み）。
+
+## 1. どう動かすか: Helper（Python）か、本体の Core ML か
+
+### 測ったこと（開発検査、Apple M5・32GB、Python から呼んだ時間）
+
+| | 今のラボ（onnxruntime CPU） | Core ML（GPU、fp32） |
+|---|---|---|
+| 体の生徒 | 91ms | 31ms |
+| 頭の生徒 | 31ms | 10ms |
+| Refiner 1 タイル | 70.8ms | 16.7ms |
+| 1 枚（Refiner 56 タイル） | 3.3〜3.8 秒（Refiner が約 8 割） | 約 1 秒の見込み（前後の処理は未計測） |
+
+- 生徒は PyTorch のチェックポイントから Core ML に変換できた（coremltools の `int` 変換に小さな手当てが要る）。
+  fp32 は ONNX と数値が一致（最大差 0.0000）。
+- fp16 は大きさが半分（体 34MB・頭 20MB・Refiner 0.8MB）。ただし Refiner の fp16 を Neural Engine で動かすと
+  最大差 0.59 で崩れる（GPU なら 0.007）。fp16 を使うなら GPU に固定する。実際の絵での一致はまだ見ていない。
+- 入力は乱数での一致の確認。実際の絵での一致（部位の IoU・色）は実装のときに確かめる。Intel Mac は手元に無く未確認。
+
+### 比べる
+
+| 観点 | (a) Python + onnxruntime の Helper .app | (b) Core ML で本体の Swift が動かす |
+|---|---|---|
+| 大きさ | Python・onnxruntime・numpy・Pillow で約 100〜150MB ＋ モデル 119MB | モデルだけ。fp32 約 110MB、fp16 約 55MB |
+| 速さ | CPU 3〜4 秒。起動のたびに onefile の展開とモデルの読み込み | 約 1 秒の見込み（GPU）。アプリ内で読み込み済みなら待ちなし |
+| Intel Mac | arm64 と x86_64 を別々に作る必要。onnxruntime 1.31 の x86_64 版の有無は要確認 | 同じ .mlmodelc が Intel でも動く（CPU/GPU）。Intel の Float16 は既存と同じ注意 |
+| 配布 | 2 つ目のアプリ。起動・停止・ポート 8124 の管理と「起動していません」の状態が残る | データだけの任意部品（感情モデルと同じ形）。起動するものが無い |
+| 署名・公証 | Python の中の dylib を全部署名・公証。Gatekeeper の案内が増える | 署名するコードは増えない（モデルはデータ） |
+| Windows | 同じ Python を Windows 用に梱包 | 同じ ONNX を既存の COnnxRuntime で動かせる（Arils の `InferenceModel` が Mac=Core ML / Windows=ONNX Runtime の前例） |
+| 作る手間 | 小さい（`igpu.py` をほぼそのまま使える） | 前後の処理（キャンバス・頭の切り出し・タイル・色の取り込み、約 300 行）を Swift に移す |
+| ラボの改良への追従 | ONNX を差し替えるだけ | 書き出しの台本を流し直す（機械的） |
+
+### 推薦: (b) Core ML で本体が動かす
+
+- Castor には同じ形の前例が既にある: アニメの人物切り抜き（ISNet）と顔の推定は、`Arils/Tools/*/export_coreml.py` で
+  書き出した Core ML を本体で動かし、Windows は同じ処理を ONNX Runtime で動かしている。部位の分解もこれに並べる。
+- 起動の管理・ポート・Python の署名が要らない。「補助ツールが起動していません」という状態そのものが無くなる。
+- 速さ（約 1 秒）なら作成の待ち時間にほぼ影響しない。
+- (a) が勝るのは作る手間だけ。今の Helper 台本（`seethrough_server.py`、MLX の本家用）は GA では使わない。
+
+### 置き場所: 任意部品（データだけ）
+
+- 生徒は See-through の出力から蒸留したもので、See-through のモデルの利用制限（Open RAIL 系）を引き継ぐ可能性が高い
+  （下の「ライセンス」）。本体に同梱せず、Setup の「3D化（任意）」で取得する部品にして、取得前に利用制限を見せる。
+  本体のライセンス表記はきれいなまま保てる。
+- 形は感情モデルと同じ: `~/Library/Application Support/Castor/Versions/CastorHelpers/<部品名>` の選ばれた版、
+  または `~/Library/Application Support/Castor/Models/<部品名>`、開発用に環境変数で指すフォルダ。
+- 中身: `parts.json`（部位の名前・描く順・入力の大きさ・版）、`PartsBody.mlmodelc`、`PartsHead.mlmodelc`、
+  `PartsRefiner.mlmodelc`、ライセンス。Windows は同じ名前の `.onnx`。
+- Setup に今ある `DesktopHelperComponent.seeThrough`（CastorSeeThrough.app、別のチェックアウトで未コミット）は、
+  データだけの部品に変える（`isApp` を false、要件を「Apple Silicon・8GB」から外す）。名前・保存キーは変えない。
+
+## 2. Castor のキャラとしての保存と描画
+
+### 今の仕組みにそのまま入る
+
+- 保存形式 `AvatarArchive`（`AvatarRig` ＋ 部位ごとの PNG）は、部位の数が自由で、部位ごとに
+  - 親（目と口は頭に、頭は体に乗る）、描く順（`zOrder`）、
+  - メッシュの頂点ごとの奥行き（`DeformableMesh.depths`、旧データは 0 として読む）、
+  - 3D の回転（`rotate3D`、v2 の奥行きリグで使用中）
+  を持てる。Metal の描画と Windows の CPU 描画（`PetPlayback`）はこの文書を読んで描くだけなので、
+  **新しい保存形式も新しい描画も要らない**。部位で作ったキャラは「部位の多い Standard のリグ」になる。
+- 旧データは何も変わらない（移し替えなし）。新しいキャラを古い版の Castor で開いても、知っている部位の種類
+  （`PartKind`）だけを使うので読める見込み（実装のときに確かめる）。
+
+### GA での部位の組み方（最小）
+
+24 部位をそのまま 24 枚にせず、動き方が同じものをまとめる。まばたき・口パクは今の Arils の目と口の部位を使い続ける
+（See-through の目の部位にはまぶたを閉じる仕組みが無いため）。
+
+| リグの部位 | 中身（See-through の部位） | 親 | 奥行き（決め打ち） |
+|---|---|---|---|
+| 後ろ髪 `hairBack` | back hair | 頭 | 奥（−） |
+| 翼・しっぽ（あれば）`accessory` | wings, tail | 体 | 奥（−） |
+| 体 `body` | legwear, footwear, bottomwear, topwear, handwear, neckwear, objects を描く順に重ねたもの | — | 0 付近 |
+| 首 | neck | 体 | 少し手前 |
+| 頭 `head` | head（体の段）, face, ears, earwear, nose ＋ 今の目・口の穴埋め | 体 | 手前 |
+| 目・口 | 今の Arils の部位のまま | 頭 | 頭より少し手前 |
+| 前髪・髪飾り `hairFront` | front hair, headwear, eyewear | 頭 | いちばん手前 |
+
+- 隠れていた所（首の後ろ、後ろ髪の頭に隠れた所）は、補修（今の標準の塗り）ではなく部位の絵そのものが出る。
+- 奥行きの決め打ちはラボの `DEPTH`（例: 後ろ髪 −0.08、首 0.03、顔 0.11、前髪 0.15、キャンバスの幅に対する割合）を
+  画素の奥行きに直して、部位の頂点に一定の値で入れる。顔だけはゆるい丸み（今の v2 と同じ）を足す。
+- 深度モデルが来たら、部位ごとの深度の絵から頂点ごとの奥行きを入れるだけ（保存形式は同じ）。
+- 動かせる範囲（`validatedPoseLimits`）は今の姿勢の検査（`PoseSweepValidation`）で決める。隠れた所が絵になるので、
+  今より広く回せる見込み。
+- Quality（正面＋横顔）: Quality の正面も同じ `AvatarArchive` なので、正面だけ部位のリグにできる。GA では Standard を先にする。
+
+### 作成画面（4 ステップ）での位置
+
+- ③「作成」の「See-through で描き足す（ベータ）」を、iGPU 版が入っていれば押せるようにする（Helper の確認は不要になる）。
+  最初の段階では今の契約（絵＋マスク → 同じ大きさの絵）のまま、マスクの所を頭以外の部位で塗る（今の Helper 台本の
+  `repair` と同じ考え方）。次の段階で、部位をそのままリグの部位にする（上の表）。
+- 表示の名前（「See-through で描き足す」）は、出典の表記が決まってから見直す。
+
+## 3. GA に入れる最小の範囲と、後回し
+
+### GA の最小
+
+1. 部位の分解（Core ML、本体内）と、その部品の取得（Setup・データだけ）。
+2. ③ で選んだときに、上の表の 7 種類の部位でリグを組み、決め打ちの奥行きで動かす。
+3. 失敗したとき・部品が無いときは、今の標準のリグに戻る（今の fallback を保つ）。
+4. Mac の Standard。Intel Mac で動くことの確認。
+
+### 後回し
+
+- 深度モデル（12/12 以降、別の会話）。来たら頂点の奥行きに入れる。
+- 24 部位を全部ばらばらに動かすこと、腕・手の関節（分割と関節が要る）。
+- Quality の横顔との組み合わせ、Windows の作成（ONNX Runtime で同じ処理）。
+- 背景の切り抜きはラボの ONNX ではなく、Castor に既にある Core ML の切り抜きを使う（新しく入れない）。
+- 本家 See-through（MLX、約 9.5GB）と今の Helper 台本は GA に入れない。
+
+## 4. 配布の前に確かめること（ライセンス）
+
+- **生徒（体・頭）**: See-through の出力から蒸留したもの。CreativeML Open RAIL 系のライセンスは「出力を使って同じ働きを
+  させるために作ったモデル（蒸留を含む）」を派生物として扱い、利用制限の引き継ぎ（同じ制限を利用条件に入れる、
+  ライセンスの写しを付ける、変更したことを示す）を求める。See-through の重み（seethroughv0.0.2_layerdiff3d）の
+  ライセンス本文で、派生物の定義と求められることを確かめる。
+- **Refiner**: 3D ラボの試作（3 キャラで学習）。学習に使った絵の出典と、作った人の了承・ライセンスを確かめる。
+  色だけ学習し直した版に替わる場合は、その版について確かめる。
+- **生徒の学習に使った絵**: `alfredplpl/anime-with-caption-cc0`（CC0 と表記）から選んだ 1600 枚＋残り。データセットの
+  カードで CC0 の根拠と、生成画像なら生成したモデルの条件を確かめる。選別に使った YOLO11n-pose（AGPL-3.0）は
+  配布物に入らないことを確かめる。
+- **教師の出力**: 生徒の正解は See-through が作った部位。上の RAIL の確認に含まれる。
+- **深度モデル（来たら）**: 教師の Marigold（seethroughv0.0.1_marigold、Open RAIL++-M 系）から蒸留するので、同じ確認。
+- **背景の切り抜き**: Castor 既存の ISNet（Apache-2.0）を使うので追加なし。
+- 確かめた結果は `THIRD_PARTY_NOTICES.md`、部品の中のライセンス、Setup の取得前の案内に反映する。
+
+## 5. 同意をもらったあとの最初の実装（完了の目安）
+
+1. 書き出しの台本 `Arils/Tools/PartDecomposerModels/export_coreml.py`: ラボのチェックポイント（パスは引数）から
+   体・頭・Refiner の Core ML と `parts.json` を作る。実際の絵 1 枚で ONNX との一致を測る。重みは Git に入れない。
+2. Swift の分解 `PartDecomposer`（Arils の新しい target）: キャンバス・生徒・頭の切り出し・Refiner のタイル・
+   色の取り込みを `igpu.py` から移す。モデルは `InferenceModel`（Mac は Core ML）で呼ぶ。
+3. 開発用の確かめ: 1 枚の絵 → 24 部位の PNG。ラボの Python の結果と部位ごとの IoU を比べる。
+4. Castor: 部品のフォルダを探す（環境変数 → Setup の導入先 → Application Support）。見つかれば ③ の選択肢を押せるようにし、
+   補修を本体内の分解で行う。
+
+完了の目安: ローカルで 1 枚の絵から 24 部位が出て、作成画面が部品を認識して ③ の選択肢が押せる。push・配布はしない。
+部位をリグの部位にする（2 の表）のは、その次。
+
+## 他の作業との関係
+
+- 作成画面の See-through まわり（`CreationSteps.swift`・`ImageRiggingView.swift` の読み込み中の表示、Setup の
+  `DesktopHelperComponent.seeThrough`、`seethrough_server.py`）は、別のチェックアウト（`claude/creation-steps-v1.1`）に
+  未コミットで残っている。この作業はそれに触れず、新しいファイルに分けて、既存の画面には小さなつなぎだけを入れる。
+  2 つを合わせるときに、Helper の状態確認を「部品があるか」に置き換える。
