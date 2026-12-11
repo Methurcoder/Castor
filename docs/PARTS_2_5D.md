@@ -1,6 +1,7 @@
 # 部位で動く 2.5D キャラ（iGPU 版）の設計メモ
 
-2026-12-11。状態: 方針の案（ユーザーの同意待ち）。実装はまだ無い。
+2026-12-11。状態: (b) Core ML に決定（ユーザー、12/11）。Windows は同じ処理を ONNX Runtime で動かす（同）。
+最初の段階（分解と、③ の補修への利用、Setup の部品）を実装済み。下の「6. 実装したこと」を参照。
 
 ## 決まっていること（ユーザーの決定、12/11）
 
@@ -128,7 +129,7 @@
 
 - 深度モデル（12/12 以降、別の会話）。来たら頂点の奥行きに入れる。
 - 24 部位を全部ばらばらに動かすこと、腕・手の関節（分割と関節が要る）。
-- Quality の横顔との組み合わせ、Windows の作成（ONNX Runtime で同じ処理）。
+- Quality の横顔との組み合わせ。
 - 背景の切り抜きはラボの ONNX ではなく、Castor に既にある Core ML の切り抜きを使う（新しく入れない）。
 - 本家 See-through（MLX、約 9.5GB）と今の Helper 台本は GA に入れない。
 
@@ -161,9 +162,42 @@
 完了の目安: ローカルで 1 枚の絵から 24 部位が出て、作成画面が部品を認識して ③ の選択肢が押せる。push・配布はしない。
 部位をリグの部位にする（2 の表）のは、その次。
 
+## 6. 実装したこと（12/11、ローカルのコミットのみ・push なし）
+
+| 場所 | 内容 |
+|---|---|
+| `Arils/Tools/PartDecomposerModels/export_coreml.py` | ラボのチェックポイント → `PartsBody/PartsHead/PartsRefiner` の `.mlmodelc` と `.onnx`、`parts.json`。fp32。重みは Git に入れない |
+| `Arils/Sources/ArilsPartInference/` | `PartDecomposer`（`igpu.py` の移植、Pillow と同じ拡大縮小）、`PartModelFiles`（部品を探す）、`PartBacking`（頭の後ろの補修）、Core ML の読み込み |
+| `Arils/Tools/ArilsParts`（`arils-parts`） | 開発用: 1 枚の絵 → 24 部位の PNG と `parts.json`、`--repair` で補修の見本 |
+| Mac `Castor/Castor/Image Rigging/PartRepair.swift` ほか | 部品があれば ③ の「See-through で描き足す」が押せる（Helper もメモリ条件も不要）。補修は本体内の分解。失敗したら標準の補修 |
+| Windows `CastorDesktop/Sources/PetRuntime/PartRepair.swift` ほか | 同じ分解を ONNX Runtime で。作成画面に「隠れた部分の補修」の選択肢（部品があるときだけ表示） |
+| Setup（Mac・Windows）、`prepare-castor-release.py --see-through` | 「3D化（任意・ベータ）」の取得・修復・削除。取得前に大きさと利用制限を表示。ライセンス本文（`scripts/seethrough_licenses/REQUIRED`）が無いと梱包しない |
+
+部品の置き場所（どちらも Setup が書く受領書 `.CastorInstaller/CurrentInstall.json` で版を選ぶ）:
+Mac `~/Library/Application Support/Castor/Versions/CastorHelpers/SeeThrough`（サンドボックスの読み取り例外を追加）、
+Windows `%LOCALAPPDATA%\Programs\Castor\CastorHelpers\SeeThrough`。開発中は環境変数 `CASTOR_SEETHROUGH_PARTS`。
+
+### 測ったこと（開発検査、Apple M5・32GB、別の作業が GPU を使っている中での値）
+
+- ラボの `igpu.py` との一致（ラボの 2 枚）: 1 枚は 24 部位すべて同じ（差 0）。もう 1 枚は部位の重なりの一致 0.992、
+  色の差 1 未満（Refiner のタイル数が 54 対 56 で、境目の画素の丸めの違い）。
+- 時間: Swift・Core ML で 1 枚 2.1〜2.9 秒（Refiner のタイルをまとめて渡す。1 枚ずつなら 3.4 秒）。同じ条件で
+  `igpu.py` は 5.2〜5.9 秒。ピークのメモリは約 1.3〜1.7GB（タイルをまとめるぶん増える。`refinerBatch = 1` で減らせる）。
+- Windows の経路（ONNX Runtime 1.31、Mac の CPU で代わりに確認）: `pet-rig --see-through` で体の層の頭の後ろが
+  部位の色で塗られることを確認。1 枚 約 6 秒。
+
+### まだ確かめていないこと
+
+- 実機の GUI: Castor の作成画面で ③ を選んでキャラを作るところ、Setup で実際に取得するところ（配布物がまだ無い）。
+- Intel Mac、Windows の実機、メモリ 8GB の Mac。
+- 補修の見た目: 今の段階は「頭の後ろを部位の色で塗る」だけで、標準の補修との差は控えめ。部位をそのままリグの部位に
+  する次の段階（2 の表）で効いてくる。
+
 ## 他の作業との関係
 
 - 作成画面の See-through まわり（`CreationSteps.swift`・`ImageRiggingView.swift` の読み込み中の表示、Setup の
   `DesktopHelperComponent.seeThrough`、`seethrough_server.py`）は、別のチェックアウト（`claude/creation-steps-v1.1`）に
-  未コミットで残っている。この作業はそれに触れず、新しいファイルに分けて、既存の画面には小さなつなぎだけを入れる。
-  2 つを合わせるときに、Helper の状態確認を「部品があるか」に置き換える。
+  未コミットで残っている。この作業はそれに触れず、新しいファイルに分けて、既存の画面には小さなつなぎだけを入れた。
+  合わせるときにぶつかる所: Setup の `DesktopHelperComponent.seeThrough`（あちらは補助アプリ、こちらはデータだけ。
+  同じ名前 `SeeThrough` なので、こちらの意味にそろえる）と、Setup の 3D化の文面（あちらは 8GB のモデルの案内）。
+  作成画面は、部品があれば Helper の確認を飛ばすので、Helper の経路は残しても動く。
