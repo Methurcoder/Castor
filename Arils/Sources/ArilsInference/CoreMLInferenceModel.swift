@@ -13,17 +13,37 @@ public final class CoreMLInferenceModel: InferenceModel, @unchecked Sendable {
     }
 
     public func run(_ inputs: [String: InferenceTensor], outputs: [String]) throws -> [String: InferenceTensor] {
+        let prediction = try model.prediction(from: try Self.features(inputs))
+        return try Self.results(prediction, outputs: outputs)
+    }
+
+    /// Core ML's batch prediction: one call for all, so the device stays busy.
+    public func runBatch(_ inputs: [[String: InferenceTensor]], outputs: [String]) throws -> [[String: InferenceTensor]] {
+        guard inputs.count > 1 else { return try inputs.map { try run($0, outputs: outputs) } }
+        let batch = MLArrayBatchProvider(array: try inputs.map { try Self.features($0) })
+        let predictions = try model.predictions(from: batch, options: MLPredictionOptions())
+        return try (0..<predictions.count).map { try Self.results(predictions.features(at: $0), outputs: outputs) }
+    }
+
+    private static func features(_ inputs: [String: InferenceTensor]) throws -> MLDictionaryFeatureProvider {
         var features: [String: Any] = [:]
         for (name, tensor) in inputs {
             let array = try MLMultiArray(shape: tensor.shape.map { NSNumber(value: $0) }, dataType: .float32)
             let strides = array.strides.map(\.intValue)
             let pointer = array.dataPointer.bindMemory(to: Float.self, capacity: array.count)
             tensor.values.withUnsafeBufferPointer { values in
-                Self.walk(tensor.shape, strides) { flat, offset in pointer[offset] = values[flat] }
+                if strides == Self.contiguousStrides(tensor.shape) {
+                    pointer.update(from: values.baseAddress!, count: values.count)
+                } else {
+                    Self.walk(tensor.shape, strides) { flat, offset in pointer[offset] = values[flat] }
+                }
             }
             features[name] = array
         }
-        let prediction = try model.prediction(from: MLDictionaryFeatureProvider(dictionary: features))
+        return try MLDictionaryFeatureProvider(dictionary: features)
+    }
+
+    private static func results(_ prediction: MLFeatureProvider, outputs: [String]) throws -> [String: InferenceTensor] {
         var results: [String: InferenceTensor] = [:]
         for name in outputs {
             guard let array = prediction.featureValue(for: name)?.multiArrayValue else { throw InferenceError.missingOutput(name) }
@@ -38,6 +58,11 @@ public final class CoreMLInferenceModel: InferenceModel, @unchecked Sendable {
         let shape = array.shape.map(\.intValue)
         let strides = array.strides.map(\.intValue)
         var out = [Float](repeating: 0, count: shape.reduce(1, *))
+        if array.dataType == .float32, strides == contiguousStrides(shape) {
+            let pointer = array.dataPointer.bindMemory(to: Float.self, capacity: out.count)
+            out.withUnsafeMutableBufferPointer { $0.baseAddress!.update(from: pointer, count: $0.count) }
+            return InferenceTensor(shape: shape, values: out)
+        }
         out.withUnsafeMutableBufferPointer { out in
             func copy<T>(_ type: T.Type, _ convert: (T) -> Float) {
                 let pointer = array.dataPointer.bindMemory(to: T.self, capacity: array.count)
@@ -66,6 +91,17 @@ public final class CoreMLInferenceModel: InferenceModel, @unchecked Sendable {
             }
         }
         return InferenceTensor(shape: shape, values: out)
+    }
+
+    /// Row-major strides of a dense tensor of `shape`.
+    static func contiguousStrides(_ shape: [Int]) -> [Int] {
+        var strides = [Int](repeating: 1, count: shape.count)
+        var step = 1
+        for axis in stride(from: shape.count - 1, through: 0, by: -1) {
+            strides[axis] = step
+            step *= shape[axis]
+        }
+        return strides
     }
 
     /// Visits a tensor of rank 1...4 in row-major order, passing the flat

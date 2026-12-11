@@ -13,7 +13,8 @@ let package = Package(
         .executable(name: "arils-corpus", targets: ["ArilsCorpus"]),
         // The platform-independent part (no Apple frameworks): what a
         // Windows/Linux host needs to play an avatar rigged on a Mac.
-        .library(name: "ArilsPortable", targets: ["ArilsCore", "ArilsMotion", "ArilsPlayer", "ArilsRigPortable", "ArilsInference"]),
+        .library(name: "ArilsPortable", targets: ["ArilsCore", "ArilsMotion", "ArilsPlayer", "ArilsRigPortable", "ArilsInference", "ArilsPartInference"]),
+        .executable(name: "arils-parts", targets: ["ArilsParts"]),
         .executable(name: "arils-motion-eval", targets: ["ArilsMotionEval"]),
     ],
     targets: [
@@ -23,7 +24,7 @@ let package = Package(
 
         // Rig document model, deformation evaluation, and the automatic rigging pipeline
         // (subject mask, face layout estimation, layer extraction, binding synthesis).
-        .target(name: "ArilsRig", dependencies: ["ArilsCore", "ArilsPlayer", "ArilsRigPortable", "ArilsFaceInference", "ArilsSubjectInference"]),
+        .target(name: "ArilsRig", dependencies: ["ArilsCore", "ArilsPlayer", "ArilsRigPortable", "ArilsFaceInference", "ArilsSubjectInference", "ArilsPartInference"]),
 
         // The platform-independent half of a rig: the document model, the
         // archive format and the deformation evaluators. Hosts that only play
@@ -67,6 +68,24 @@ let package = Package(
             swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]
         ),
 
+        // Splits a picture into 24 parts (the 3D lab's iGPU engine: two
+        // distilled students and a tiled refiner) and repairs what a turning
+        // head reveals from the parts behind it. The networks come with the
+        // optional 3D component (Core ML on the Mac, ONNX Runtime on Windows);
+        // Arils runs without them. Optimized even in Debug for the per-pixel loops.
+        .target(
+            name: "ArilsPartInference",
+            dependencies: ["ArilsInference", "ArilsRigPortable"],
+            swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]
+        ),
+        // Developer check: one picture -> the 24 part PNGs (`swift run arils-parts`).
+        .executableTarget(
+            name: "ArilsParts",
+            dependencies: ["ArilsPartInference"],
+            path: "Tools/ArilsParts",
+            swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]
+        ),
+
         // Motion generation: idle motion, blink, gaze, lip sync, petting reaction,
         // and the sway physics simulator. Depends only on ArilsCore so the motion
         // system can be reused against any rig implementation.
@@ -103,6 +122,7 @@ let package = Package(
         .testTarget(name: "ArilsRigTests", dependencies: ["ArilsRig", "ArilsPlayer", "ArilsRigPortable"]),
         .testTarget(name: "ArilsFaceInferenceTests", dependencies: ["ArilsFaceInference", "ArilsInference"]),
         .testTarget(name: "ArilsSubjectInferenceTests", dependencies: ["ArilsSubjectInference"]),
+        .testTarget(name: "ArilsPartInferenceTests", dependencies: ["ArilsPartInference", "ArilsInference", "ArilsRigPortable"]),
         .testTarget(name: "ArilsMotionTests", dependencies: ["ArilsMotion"]),
         .testTarget(name: "ArilsTests", dependencies: ["Arils"]),
     ]

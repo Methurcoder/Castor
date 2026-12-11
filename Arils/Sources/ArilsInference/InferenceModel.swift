@@ -38,6 +38,7 @@ public struct InferenceTensor: Sendable {
 /// `InferenceTensor`, so the steps between networks are written once.
 public protocol InferenceModel: AnyObject, Sendable {
     func run(_ inputs: [String: InferenceTensor], outputs: [String]) throws -> [String: InferenceTensor]
+    func runBatch(_ inputs: [[String: InferenceTensor]], outputs: [String]) throws -> [[String: InferenceTensor]]
 }
 
 public enum InferenceError: Error, Sendable {
@@ -46,6 +47,12 @@ public enum InferenceError: Error, Sendable {
 }
 
 extension InferenceModel {
+    /// Several independent runs of the same network. Runtimes that can keep
+    /// the device busy across them (Core ML's batch prediction) override this.
+    public func runBatch(_ inputs: [[String: InferenceTensor]], outputs: [String]) throws -> [[String: InferenceTensor]] {
+        try inputs.map { try run($0, outputs: outputs) }
+    }
+
     func output(_ name: String, of results: [String: InferenceTensor]) throws -> InferenceTensor {
         guard let tensor = results[name] else { throw InferenceError.missingOutput(name) }
         return tensor
