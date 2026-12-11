@@ -52,6 +52,17 @@
       "done.feelings.lead": "Castor を起動し直すと、話す1文ごとの気持ちが声に反映されます。",
       "confirm.remove.feelings": "感情モデルを削除しますか？",
       "confirm.remove.feelings.text": "感情モデルだけを削除します。Castor 本体、キャラクター・設定は残ります。",
+      "manage.seeThrough": "3D化（任意・ベータ）",
+      "seeThrough.install": "取得・更新", "seeThrough.install.text": "首を回したときに見える後ろ髪や首を、絵を部位に分けて描き足します（約110MB・この PC の中で処理）",
+      "seeThrough.repair": "修復", "seeThrough.repair.text": "3D化の部品モデルを入れ直します",
+      "seeThrough.remove": "削除", "seeThrough.remove.text": "3D化を削除します（標準の補修に戻ります）",
+      "done.seeThrough": "3D化 {v} を導入しました",
+      "done.seeThrough.lead": "Castor の作成画面で、隠れた部分の補修に「See-through で描き足す」を選べます。",
+      "confirm.install.seeThrough": "3D化を取得しますか？",
+      "confirm.install.seeThrough.text": "部品モデル（約110MB）を取得します。モデルには CreativeML Open RAIL-M 系の利用制限があり、法律に反する用途、他人を傷つける用途、本人の同意なく実在の人物を描く用途などには使えません。条件の全文は同梱の licenses フォルダーにあります。処理はこの PC の中だけで行い、画像を外へ送りません。",
+      "confirm.install.yes": "取得する",
+      "confirm.remove.seeThrough": "3D化を削除しますか？",
+      "confirm.remove.seeThrough.text": "3D化の部品モデルだけを削除します。Castor 本体、キャラクター・設定は残ります。",
       "confirm.remove": "Castor を削除しますか？", "confirm.remove.helper": "Neural TTS helper を削除しますか？",
       "confirm.remove.text": "アプリ本体だけを削除します。作ったキャラクター・設定・モデルキャッシュは残ります。",
       "error.title": "完了できませんでした",
@@ -106,6 +117,17 @@
       "done.feelings.lead": "Restart Castor to voice each line with its own feeling.",
       "confirm.remove.feelings": "Remove the feeling model?",
       "confirm.remove.feelings.text": "Only the feeling model is removed. The Castor app, characters and settings stay.",
+      "manage.seeThrough": "3D (optional, beta)",
+      "seeThrough.install": "Download / Update", "seeThrough.install.text": "Splits the drawing into parts to fill in the hair and neck a turning head reveals (about 110 MB, runs on this PC)",
+      "seeThrough.repair": "Repair", "seeThrough.repair.text": "Reinstall the 3D part models",
+      "seeThrough.remove": "Remove", "seeThrough.remove.text": "Remove 3D (Castor goes back to the standard repair)",
+      "done.seeThrough": "3D {v} is installed",
+      "done.seeThrough.lead": "In character creation, choose Fill in with See-through for the hidden areas.",
+      "confirm.install.seeThrough": "Download 3D?",
+      "confirm.install.seeThrough.text": "This downloads the part models (about 110 MB). They carry the use restrictions of the CreativeML Open RAIL-M licenses: no unlawful use, no use to harm others, and no depicting real people without their consent, among others. The full terms are in the included licenses folder. Everything runs on this PC; no image leaves it.",
+      "confirm.install.yes": "Download",
+      "confirm.remove.seeThrough": "Remove 3D?",
+      "confirm.remove.seeThrough.text": "Only the 3D part models are removed. The Castor app, characters and settings stay.",
       "confirm.remove": "Remove Castor?", "confirm.remove.helper": "Remove the Neural TTS helper?",
       "confirm.remove.text": "Only the app is removed. Your characters, settings and model cache stay.",
       "error.title": "Could not finish",
@@ -122,7 +144,9 @@
     listen: (handler) => window.chrome.webview.addEventListener("message", (event) => handler(event.data)),
   } : mockHost();
 
-  let state = { installed: null, helper: null, feelings: null, license: "", notices: "", root: "" };
+  let state = { installed: null, helper: null, feelings: null, seeThrough: null, license: "", notices: "", root: "" };
+  // Data components: nothing to launch, so the done page goes back to Manage.
+  const DATA_COMPONENTS = ["feelings", "seeThrough"];
   let page = "welcome";
   let historyReturn = "welcome";
   let busy = false;
@@ -172,7 +196,7 @@
         footer.append(spacer, button(t("cancel"), "", () => host.send({ type: "cancel" })));
         break;
       case "done":
-        if (lastAction && lastAction.component === "feelings") {
+        if (lastAction && DATA_COMPONENTS.includes(lastAction.component)) {
           footer.append(spacer, button(t("close"), "", close), button(t("manage"), "primary", () => show("manage")));
           break;
         }
@@ -211,6 +235,7 @@
     for (const element of document.querySelectorAll("[data-needs-app]")) element.classList.toggle("hidden", !state.installed);
     for (const element of document.querySelectorAll("[data-needs-helper]")) element.classList.toggle("hidden", !state.helper);
     for (const element of document.querySelectorAll("[data-needs-feelings]")) element.classList.toggle("hidden", !state.feelings);
+    for (const element of document.querySelectorAll("[data-needs-see-through]")) element.classList.toggle("hidden", !state.seeThrough);
   }
 
   function run(action) {
@@ -218,7 +243,7 @@
     lastAction = action;
     if (action.type === "install") {
       busy = true;
-      $("progressText").textContent = action.component === "feelings" ? t("manage.feelings") + "…"
+      $("progressText").textContent = DATA_COMPONENTS.includes(action.component) ? t("manage." + action.component) + "…"
         : action.component ? "Neural TTS helper…" : t("install.progress");
       $("progressBar").classList.add("hidden");
       $("progressDetail").textContent = "";
@@ -292,10 +317,22 @@
     });
   }
 
+  /// 3D shows its size and the model's use restrictions before downloading.
+  function confirmSeeThroughInstall(action) {
+    $("confirmTitle").textContent = t("confirm.install.seeThrough");
+    $("confirmText").textContent = t("confirm.install.seeThrough.text");
+    const yes = $("confirmYes");
+    yes.textContent = t("confirm.install.yes");
+    const restore = () => { yes.textContent = t(yes.dataset.t); };
+    $("confirm").classList.remove("hidden");
+    yes.onclick = () => { $("confirm").classList.add("hidden"); restore(); run(action); };
+    $("confirmNo").addEventListener("click", restore, { once: true });
+  }
+
   function confirmRemove(component) {
-    $("confirmTitle").textContent = component === "feelings" ? t("confirm.remove.feelings")
+    $("confirmTitle").textContent = DATA_COMPONENTS.includes(component) ? t("confirm.remove." + component)
       : component ? t("confirm.remove.helper") : t("confirm.remove");
-    $("confirmText").textContent = component === "feelings" ? t("confirm.remove.feelings.text") : t("confirm.remove.text");
+    $("confirmText").textContent = DATA_COMPONENTS.includes(component) ? t("confirm.remove." + component + ".text") : t("confirm.remove.text");
     $("confirm").classList.remove("hidden");
     $("confirmYes").onclick = () => { $("confirm").classList.add("hidden"); run({ type: "remove", component }); };
   }
@@ -313,13 +350,15 @@
     switch (message.type) {
       case "init":
         language = message.language === "en" ? "en" : "ja";
-        state = { installed: message.installed, helper: message.helper, feelings: message.feelings, license: message.license || "",
+        state = { installed: message.installed, helper: message.helper, feelings: message.feelings, seeThrough: message.seeThrough,
+                  license: message.license || "",
                   notices: message.notices || "", root: message.root || "" };
         applyLanguage();
         show(state.installed ? "manage" : "welcome");
         break;
       case "status":
         state.installed = message.installed; state.helper = message.helper; state.feelings = message.feelings;
+        state.seeThrough = message.seeThrough;
         renderStatus();
         break;
       case "progress": {
@@ -335,7 +374,7 @@
         break;
       case "installed":
         busy = false;
-        const kind = message.component === "feelings" ? "done.feelings" : message.component ? "done.helper" : null;
+        const kind = DATA_COMPONENTS.includes(message.component) ? "done." + message.component : message.component ? "done.helper" : null;
         $("doneTitle").textContent = kind ? t(kind, message.version) : t("done.title", message.version);
         $("doneLead").textContent = kind ? t(kind + ".lead") : t("done.lead");
         $("doneNote").textContent = message.note || "";
@@ -370,7 +409,11 @@
       const component = card.dataset.component || null;
       const action = card.dataset.action;
       if (action === "remove") { confirmRemove(component); return; }
-      if (action === "install" || action === "repair") { run({ type: "install", component, repair: action === "repair" }); return; }
+      if (action === "install" || action === "repair") {
+        const install = { type: "install", component, repair: action === "repair" };
+        if (component === "seeThrough") confirmSeeThroughInstall(install); else run(install);
+        return;
+      }
       run({ type: action, component });
     });
   }
@@ -407,7 +450,8 @@
         if (message.type === "install") {
           reply({ type: "progress", text: language === "ja" ? "ダウンロードしています… 42%" : "Downloading… 42%", fraction: 0.42, detail: "164 / 390 MB" }, 700);
           reply({ type: "installed", version: "v1.0.0", component: message.component }, 1800);
-          reply({ type: "status", installed: "v1.0.0", helper: null, feelings: message.component === "feelings" ? "v1.0.1" : null }, 1800);
+          reply({ type: "status", installed: "v1.0.0", helper: null, feelings: message.component === "feelings" ? "v1.0.1" : null,
+                  seeThrough: message.component === "seeThrough" ? "v1.1.1" : null }, 1800);
         }
         if (message.type === "cancel") reply({ type: "cancelled" });
         if (message.type === "remove") reply({ type: "status", installed: null, helper: null });

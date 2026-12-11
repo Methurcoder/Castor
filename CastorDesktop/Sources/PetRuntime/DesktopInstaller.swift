@@ -8,12 +8,17 @@ public enum DesktopHelperComponent:String,Codable,Sendable,CaseIterable {
     case neuralTTS = "NeuralTTS"
     /// The optional feeling model (data only: nothing to run or launch).
     case feelings = "Feelings"
+    /// The optional 3D component (data only): the networks that split a
+    /// picture into parts, which Castor runs itself (Core ML on the Mac,
+    /// ONNX Runtime on Windows) to fill the hidden areas.
+    case seeThrough = "SeeThrough"
     public var stem:String {"Castor"+rawValue}
     /// A helper app people launch (as opposed to data Castor reads).
     public var isApp:Bool {self == .neuralTTS}
     /// The file that must be present in an installed copy: the helper's
-    /// executable, or the feeling model's description.
+    /// executable, or the data's description.
     public func executable(platform:String)->String {
+        if self == .seeThrough {return "parts.json"}
         guard isApp else {return "feelings.json"}
         return platform.hasPrefix("macos") ? "\(stem).app/Contents/MacOS/\(stem)":"\(stem).exe"
     }

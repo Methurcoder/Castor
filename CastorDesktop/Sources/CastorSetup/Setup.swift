@@ -59,7 +59,22 @@ struct SetupLocalization: Sendable {
         case nil: "Castor"
         case .neuralTTS: "Neural TTS helper"
         case .feelings: text("感情モデル", "the feeling model")
+        case .seeThrough: text("3D化", "3D")
         }
+    }
+    /// The optional 3D component: the part models Castor runs itself.
+    var seeThroughDescription: String {
+        text("3D化（任意・ベータ）: 首を回したときに見える後ろ髪や首を、絵を部位に分けて描き足します。部品モデルは約110MBで、処理はこのPCの中だけで行います。",
+             "3D (optional, beta): splits the drawing into parts to fill in the hair and neck a turning head reveals. The part models are about 110 MB and everything runs on this computer.")
+    }
+    var seeThroughConfirmTitle: String { text("3D化を取得しますか？", "Download 3D?") }
+    var seeThroughConfirmDetail: String {
+        text("部品モデル（約110MB）を取得します。モデルには CreativeML Open RAIL-M 系の利用制限があり、法律に反する用途、他人を傷つける用途、本人の同意なく実在の人物を描く用途などには使えません。条件の全文は同梱の licenses フォルダーにあります。処理はこのPCの中だけで行い、画像を外へ送りません。",
+             "This downloads the part models (about 110 MB). They carry the use restrictions of the CreativeML Open RAIL-M licenses: no unlawful use, no use to harm others, and no depicting real people without their consent, among others. The full terms are in the included licenses folder. Everything runs on this computer; no image leaves it.")
+    }
+    func seeThroughInstalled(_ version: String) -> String {
+        text("3D化 \(version)を導入しました。Castorの作成画面の ③ で「See-through で描き足す」を選べます。",
+             "3D \(version) was installed. Choose Fill in with See-through in step ③ of character creation.")
     }
     var feelingsDescription: String {
         text("任意の感情モデル（Macは約140MB、Windowsは約270MB）。入れると、キャラクターが話す1文ごとの気持ちを読み取り、声の演技に反映します。読み取りはこのPCの中だけで行います。",
@@ -70,20 +85,31 @@ struct SetupLocalization: Sendable {
              "The feeling model \(version) was installed. Restart Castor to voice each line with its own feeling.")
     }
     func removalTitle(_ component: DesktopHelperComponent?) -> String {
-        component == .feelings ? text("感情モデルを削除しますか？", "Remove the feeling model?") : removalTitle(helper: component != nil)
+        if component == .seeThrough { return text("3D化を削除しますか？", "Remove 3D?") }
+        return component == .feelings ? text("感情モデルを削除しますか？", "Remove the feeling model?") : removalTitle(helper: component != nil)
     }
     func removalDetail(_ component: DesktopHelperComponent?) -> String {
-        component == .feelings
+        if component == .seeThrough {
+            return text("削除するのは3D化の部品モデルです。Castor本体、キャラクター・設定は保持します。削除後は標準の補修を使います。",
+                        "Remove the 3D part models. The Castor app, characters, and settings are kept. Castor then uses the standard repair.")
+        }
+        return component == .feelings
             ? text("削除するのは導入済みの感情モデルです。Castor本体、キャラクター・会話設定は保持します。削除後は会話AIが返す感情を使います。",
                    "Remove the installed feeling model. The Castor app, characters, and conversation settings are kept. Castor then uses the feeling the language model returns.")
             : removalDetail(helper: component != nil)
     }
     func removed(_ component: DesktopHelperComponent?) -> String {
-        component == .feelings ? text("感情モデルを削除しました。Castor本体、キャラクター・設定は保持しています。", "The feeling model was removed. The Castor app, characters, and settings were kept.")
+        if component == .seeThrough {
+            return text("3D化を削除しました。Castor本体、キャラクター・設定は保持しています。", "3D was removed. The Castor app, characters, and settings were kept.")
+        }
+        return component == .feelings ? text("感情モデルを削除しました。Castor本体、キャラクター・設定は保持しています。", "The feeling model was removed. The Castor app, characters, and settings were kept.")
             : removed(helper: component != nil)
     }
     func notInstalled(_ component: DesktopHelperComponent?) -> String {
-        component == .feelings ? text("感情モデルはまだ導入されていません。「感情モデルを取得・更新」で導入してください。", "The feeling model is not installed. Choose Download / Update Feeling Model to install it.")
+        if component == .seeThrough {
+            return text("3D化はまだ導入されていません。「3D化を取得・更新」で導入してください。", "3D is not installed. Choose Download / Update 3D to install it.")
+        }
+        return component == .feelings ? text("感情モデルはまだ導入されていません。「感情モデルを取得・更新」で導入してください。", "The feeling model is not installed. Choose Download / Update Feeling Model to install it.")
             : notInstalled(helper: component != nil)
     }
     func removalTitle(helper: Bool) -> String {
@@ -308,9 +334,9 @@ import SwiftUI
                 let app=try await DesktopInstaller.install(root:NativeInstall.installationRoot(component:component),release:release,manifest:manifest,
                     platform:NativeInstall.platform,repair:repair,component:component,extract:{try await NativeInstall.extract($0,$1)},stamp:{try NativeInstall.stamp($0,component:component)},
                     progress:{ value in Task { @MainActor in self.show(value) } })
-                if component == .feelings {
+                if component == .feelings || component == .seeThrough {
                     try? NativeInstall.pruneOldVersions(component:component)
-                    status=strings.feelingsInstalled(app.version)
+                    status=component == .feelings ? strings.feelingsInstalled(app.version) : strings.seeThroughInstalled(app.version)
                 }
                 else if let component {
                     do {
@@ -324,6 +350,16 @@ import SwiftUI
             } catch {status=strings.errorMessage(error)}
             busy=false;job=nil;fraction=nil;detail=nil
         }
+    }
+    /// 3D shows its size and the model's use restrictions before downloading.
+    func confirmSeeThroughInstall(repair: Bool = false) {
+        guard !busy else { return }
+        let alert = NSAlert()
+        alert.messageText = strings.seeThroughConfirmTitle
+        alert.informativeText = strings.seeThroughConfirmDetail
+        alert.addButton(withTitle: strings.text("取得する", "Download"))
+        alert.addButton(withTitle: strings.cancel)
+        if alert.runModal() == .alertFirstButtonReturn { install(repair: repair, component: .seeThrough) }
     }
     func cancel(){job?.cancel()}
     func launch(component:DesktopHelperComponent?=nil){
@@ -411,6 +447,9 @@ struct ReleaseHistoryView: View {
                 Divider()
                 Text(model.strings.feelingsDescription).font(.caption).foregroundStyle(.secondary)
                 HStack{Button(model.strings.text("感情モデルを取得・更新", "Download / Update Feeling Model")){model.install(component:.feelings)};Button(model.strings.text("修復", "Repair")){model.install(repair:true,component:.feelings)};Button(model.strings.text("削除", "Remove")){model.remove(component:.feelings)}}
+                Divider()
+                Text(model.strings.seeThroughDescription).font(.caption).foregroundStyle(.secondary)
+                HStack{Button(model.strings.text("3D化を取得・更新", "Download / Update 3D")){model.confirmSeeThroughInstall()};Button(model.strings.text("修復", "Repair")){model.confirmSeeThroughInstall(repair:true)};Button(model.strings.text("削除", "Remove")){model.remove(component:.seeThrough)}}
             }
         }.padding(24).frame(width:570).environment(\.locale,Locale(identifier:model.strings.language.rawValue))
             .sheet(isPresented:$model.showHistory){ReleaseHistoryView(model:model)}

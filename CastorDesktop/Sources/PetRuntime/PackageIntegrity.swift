@@ -129,6 +129,14 @@ public enum PackageZIP {
                 let model = platform.hasPrefix("macos") ? name.hasPrefix("CastorFeelings.mlmodelc/") : name == "CastorFeelings.onnx"
                 allowed = model || ["feelings.json", "tokenizer.json", "LICENSE", "THIRD_PARTY_NOTICES.md"].contains(name)
                     || (name.hasPrefix("licenses/") && (name.hasSuffix(".txt") || name == "licenses/"))
+            } else if component == .seeThrough {
+                // Model data only: the description, the three platform models and notices.
+                let models = ["PartsBody", "PartsHead", "PartsRefiner"]
+                let model = platform.hasPrefix("macos")
+                    ? models.contains { name.hasPrefix("\($0).mlmodelc/") }
+                    : models.contains { name == "\($0).onnx" }
+                allowed = model || ["parts.json", "LICENSE", "THIRD_PARTY_NOTICES.md"].contains(name)
+                    || (name.hasPrefix("licenses/") && (name.hasSuffix(".txt") || name == "licenses/"))
             } else if let component {
                 if platform.hasPrefix("macos") {allowed=name.hasPrefix("\(component.stem).app/")||["LICENSE","THIRD_PARTY_NOTICES.md"].contains(name)}
                 else {allowed=name=="\(component.stem).exe"||name.hasPrefix("_internal/")||name.hasPrefix("licenses/")||["LICENSE","THIRD_PARTY_NOTICES.md"].contains(name)}

@@ -2,6 +2,7 @@ import Foundation
 import Testing
 @testable import PetRuntime
 import CastorCore
+import ArilsPartInference
 
 private func installerZIP(_ names: [String]) -> Data {
     var out=Data(),central=Data()
@@ -776,3 +777,34 @@ private func macRelease(_ version:String,_ files:[String:Data],patch:[String]?=n
 }
 
 #endif
+@Test func threeDZIPCarriesOnlyThePartModelsForItsPlatform() throws {
+    let common=["parts.json","LICENSE","THIRD_PARTY_NOTICES.md","licenses/","licenses/seethrough-Apache-2.0-LICENSE.txt"]
+    let mac=["PartsBody","PartsHead","PartsRefiner"].flatMap {["\($0).mlmodelc/","\($0).mlmodelc/model.mil","\($0).mlmodelc/weights/weight.bin"]}
+    try PackageZIP.validate(installerZIP(common+mac),platform:"macos_arm64",component:.seeThrough)
+    try PackageZIP.validate(installerZIP(common+["PartsBody.onnx","PartsHead.onnx","PartsRefiner.onnx"]),platform:"windows_x86_64",component:.seeThrough)
+    for (name,platform) in [("PartsBody.onnx","macos_arm64"),("PartsBody.mlmodelc/model.mil","windows_x86_64"),("CastorPet.exe","windows_x86_64"),
+                            ("CastorSeeThrough.app/Contents/MacOS/CastorSeeThrough","macos_arm64"),("licenses/run.exe","windows_x86_64"),
+                            ("PartsOther.onnx","windows_x86_64"),("export.log","macos_arm64")] {
+        #expect(throws:(any Error).self){try PackageZIP.validate(installerZIP(common+[name]),platform:platform,component:.seeThrough)}
+    }
+}
+@Test func threeDInstallsAsDataTheDecomposerFinds() async throws {
+    let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("CastorHelpers/SeeThrough")
+    defer {try? FileManager.default.removeItem(at:root.deletingLastPathComponent().deletingLastPathComponent())}
+    let zip=installerZIP(["parts.json","PartsBody.onnx"])
+    let asset="CastorSeeThrough-v1.1.1-windows_x86_64.zip"
+    let release=DesktopRelease(tag_name:"v1.1.1",draft:false,prerelease:false,assets:[.init(name:asset,browser_download_url:"https://github.com/Methurcoder/Castor/releases/download/v1.1.1/\(asset)",size:Int64(zip.count))])
+    let manifest=DesktopDownloadManifest(schema:1,version:"v1.1.1",platforms:[:],components:["SeeThrough":["windows_x86_64":.init(asset:asset,sha256:PackageIntegrity.sha256(zip),bytes:Int64(zip.count))]])
+    let installed=try await DesktopInstaller.install(root:root,release:release,manifest:manifest,platform:"windows_x86_64",component:.seeThrough,
+        extract:{_,to in
+            try Data("{}".utf8).write(to:to.appendingPathComponent("parts.json"))
+            try Data("onnx".utf8).write(to:to.appendingPathComponent("PartsBody.onnx"))
+        },stamp:{_ in},download:{_,to in try zip.write(to:to)})
+    #expect(installed.component == .seeThrough && installed.folder == "CastorSeeThrough-v1.1.1-windows_x86_64")
+    #expect(!DesktopHelperComponent.seeThrough.isApp)
+    // Castor finds the selected version from the same receipt Setup wrote.
+    let found=try #require(PartModelFiles.installedComponent(root:root))
+    #expect(found.standardizedFileURL.path == root.appendingPathComponent(installed.folder).standardizedFileURL.path)
+    try DesktopInstaller.uninstall(root:root)
+    #expect(PartModelFiles.installedComponent(root:root) == nil)
+}

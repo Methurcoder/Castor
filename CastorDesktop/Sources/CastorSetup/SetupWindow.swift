@@ -131,6 +131,7 @@ final class SetupWindow {
     private func handle(_ message: [String: Any]) {
         let component: DesktopHelperComponent? = switch message["component"] as? String {
         case "feelings"?: .feelings
+        case "seeThrough"?: .seeThrough
         case .some: .neuralTTS
         case nil: nil
         }
@@ -187,11 +188,13 @@ final class SetupWindow {
         let root = (try? NativeInstall.root).map { SetupWindow.nativePath($0).replacingOccurrences(of: "/", with: "\\") } ?? ""
         post(["type": "init", "language": strings.isJapanese ? "ja" : "en",
               "installed": installed(nil), "helper": installed(.neuralTTS), "feelings": installed(.feelings),
+              "seeThrough": installed(.seeThrough),
               "license": text("LICENSE"), "notices": text("THIRD_PARTY_NOTICES.md"), "root": root])
     }
 
     private func sendStatus() {
-        post(["type": "status", "installed": installed(nil), "helper": installed(.neuralTTS), "feelings": installed(.feelings)])
+        post(["type": "status", "installed": installed(nil), "helper": installed(.neuralTTS), "feelings": installed(.feelings),
+              "seeThrough": installed(.seeThrough)])
     }
 
     private func post(_ message: [String: Any]) {
@@ -267,9 +270,9 @@ final class SetupWindow {
             if error is CancellationError { post(["type": "cancelled"]) } else { fail(error) }
             return
         }
-        if component == .feelings {
+        if component == .feelings || component == .seeThrough {
             try? NativeInstall.pruneOldVersions(component: component)
-            post(["type": "installed", "version": app.version, "component": "feelings", "note": ""])
+            post(["type": "installed", "version": app.version, "component": component == .feelings ? "feelings" : "seeThrough", "note": ""])
             sendStatus()
             return
         }

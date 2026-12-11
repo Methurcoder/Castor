@@ -176,6 +176,64 @@ class DistributionTests(unittest.TestCase):
         self.assertNotIn('patch', entry)
         self.assertEqual(json.loads((later/entry['inventory']['asset']).read_text())['patch'], [])
 
+    def see_through_model(self):
+        model = self.base/'seethrough'
+        spec = {}
+        for part, name in (('body', 'PartsBody'), ('head', 'PartsHead'), ('refiner', 'PartsRefiner')):
+            (model/f'{name}.mlmodelc/weights').mkdir(parents=True)
+            (model/f'{name}.mlmodelc/model.mil').write_text('mil fixture')
+            (model/f'{name}.mlmodelc/weights/weight.bin').write_bytes(b'weights fixture')
+            (model/f'{name}.onnx').write_bytes(b'onnx fixture')
+            spec[part] = {'model': f'{name}.mlmodelc', 'onnx': f'{name}.onnx'}
+        (model/'parts.json').write_text(json.dumps({'format': 1, 'name': 'CastorSeeThrough', **spec}))
+        (model/'export.log').write_text('development file')
+        return model
+
+    def see_through_licenses(self, *names):
+        folder = self.base/'seethrough_licenses'
+        folder.mkdir()
+        (folder/'REQUIRED').write_text('a-LICENSE.txt\nb-LICENSE.txt\n')
+        for name in names:
+            (folder/name).write_text('license fixture')
+        return folder
+
+    def test_optional_3d_component_is_a_data_component_per_platform(self):
+        licenses = self.see_through_licenses('a-LICENSE.txt', 'b-LICENSE.txt')
+        original = release.SEETHROUGH_LICENSES
+        release.SEETHROUGH_LICENSES = licenses
+        try:
+            release.prepare(self.output, 'v2', {'macos_arm64': self.mac, 'windows_x86_64': self.windows},
+                            see_through=self.see_through_model())
+        finally:
+            release.SEETHROUGH_LICENSES = original
+        components = json.loads((self.output/'castor-downloads.json').read_text())['components']['SeeThrough']
+        self.assertEqual(set(components), {'macos_arm64', 'windows_x86_64'})
+        for platform, entry in components.items():
+            self.assertEqual(entry['asset'], f'CastorSeeThrough-v2-{platform}.zip')
+            self.assertIn('inventory', entry)
+            with zipfile.ZipFile(self.output/entry['asset']) as z:
+                names = set(z.namelist())
+            self.assertTrue({'parts.json', 'LICENSE', 'THIRD_PARTY_NOTICES.md',
+                             'licenses/a-LICENSE.txt', 'licenses/b-LICENSE.txt'} <= names)
+            self.assertNotIn('export.log', names)
+            if platform.startswith('macos'):
+                self.assertIn('PartsRefiner.mlmodelc/weights/weight.bin', names)
+                self.assertFalse(any(n.endswith('.onnx') for n in names))
+            else:
+                self.assertEqual({n for n in names if n.startswith('Parts')},
+                                 {'PartsBody.onnx', 'PartsHead.onnx', 'PartsRefiner.onnx'})
+
+    def test_3d_component_needs_the_reviewed_license_texts(self):
+        licenses = self.see_through_licenses('a-LICENSE.txt')
+        original = release.SEETHROUGH_LICENSES
+        release.SEETHROUGH_LICENSES = licenses
+        try:
+            with self.assertRaisesRegex(ValueError, 'b-LICENSE.txt'):
+                release.prepare(self.output, 'v2', {'windows_x86_64': self.windows}, see_through=self.see_through_model())
+        finally:
+            release.SEETHROUGH_LICENSES = original
+        self.assertFalse(self.output.exists())
+
     def test_feeling_model_rejects_unknown_feelings(self):
         model = self.feeling_model()
         (model/'feelings.json').write_text(json.dumps({'feelings': ['happy', 'grumpy']}))
