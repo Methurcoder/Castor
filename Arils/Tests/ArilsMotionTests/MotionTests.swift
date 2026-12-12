@@ -599,25 +599,34 @@ private func sineWave(frequency: Double, amplitude: Float, count: Int, sampleRat
 }
 
 @Test func heldClothingFollowsTheHandSidewaysAndDownAndSpringsBackWhenLetGo() {
-    let descriptors = StandardParameters.all + ClothPullParameters.descriptors((.hemPullX, .hemPullY))
+    let piece = "hemParts"
+    let grab = ClothPullParameters.grab(piece), x = ClothPullParameters.pullX(piece), y = ClothPullParameters.pullY(piece)
+    let descriptors = StandardParameters.all + ClothPullParameters.descriptors(piece)
     let controller = MotionController(descriptors: descriptors, configuration: MotionController.Configuration(seed: 3))
     func frame(_ t: Double, _ offset: SIMD2<Float>?) -> [ParameterID: Float] {
-        controller.update(at: t, inputs: MotionInputs(tug: offset.map { TugInput(parameterX: .hemPullX, parameterY: .hemPullY, offset: $0) }))
+        controller.update(at: t, inputs: MotionInputs(tug: offset.map {
+            TugInput(grab: grab, pullX: x, pullY: y, grabValue: 0.25, offset: $0)
+        }))
     }
     var t = 0.0
     var values: [ParameterID: Float] = [:]
-    // Held and pulled right and up: it goes right, but never up.
+    // Held at a quarter of the way along and pulled right and up: it goes
+    // right, but never up.
     while t < 1 { values = frame(t, SIMD2(0.8, -0.6)); t += 1 / 60 }
-    #expect(abs(values[.hemPullX]! - 0.8) < 0.05)
-    #expect(values[.hemPullY]! == 0)
+    #expect(values[grab] == 0.25)
+    #expect(abs(values[x]! - 0.8) < 0.05)
+    #expect(values[y]! == 0)
     #expect(values[.bodyAngleZ]! > 0.5)
     // Pulled far down: it stops at the full pull.
     while t < 2 { values = frame(t, SIMD2(0, 3)); t += 1 / 60 }
-    #expect(abs(values[.hemPullY]! - 1) < 0.05)
-    // Let go: it bounces past rest once or so, then settles.
+    #expect(abs(values[y]! - 1) < 0.05)
+    // Let go: the spot it was held at stays while it bounces past rest once
+    // or so, then settles.
     while t < 2.5 { values = frame(t, SIMD2(0.9, 0)); t += 1 / 60 }
     var lowest: Float = 1
-    while t < 5 { values = frame(t, nil); lowest = min(lowest, values[.hemPullX]!); t += 1 / 60 }
+    values = frame(t, nil); t += 1 / 60
+    #expect(values[grab] == 0.25)
+    while t < 5 { values = frame(t, nil); lowest = min(lowest, values[x]!); t += 1 / 60 }
     #expect(lowest < -0.05)
-    #expect(abs(values[.hemPullX]!) < 0.01 && abs(values[.hemPullY]!) < 0.01)
+    #expect(abs(values[x]!) < 0.01 && abs(values[y]!) < 0.01)
 }

@@ -42,7 +42,8 @@ if args.count >= 4 && args[1] == "--tug" {
             guard let texture = archive.texturePNGs[piece.id].flatMap(PetTexture.init(png:)) else { continue }
             // A point low on the piece that shows.
             var press: SIMD2<Float>?
-            for fy in stride(from: 0.85, through: 0.3, by: -0.05) where press == nil {
+            // The hem low down; an arm about halfway, on the sleeve.
+            for fy in stride(from: piece.id == "hemParts" ? 0.85 : 0.55, through: 0.3, by: -0.05) where press == nil {
                 let y = Int(Double(texture.height) * fy)
                 let xs = (0..<texture.width).filter { texture.pixels[(y * texture.width + $0) * 4 + 3] > 0.9 }
                 if let mid = xs.isEmpty ? nil : xs[xs.count / 2] {

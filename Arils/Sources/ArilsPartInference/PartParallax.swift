@@ -216,12 +216,20 @@ public enum PartParallax {
         min(0.25, swing * Float(head.width) / Float(max(1, layer.width)))
     }
 
-    /// Reach of a pull: the hem's lowest edge moves up to this share of the
-    /// hem's width sideways and of its height down; an arm swings up to
-    /// `armSwing` degrees about the shoulder and stretches `armStretch` of its length.
-    static let hemReach = SIMD2<Float>(0.15, 0.12)
-    static let armSwing: Float = 12
-    static let armStretch: Float = 0.06
+    /// A pull stretches the cloth around the held spot, not the whole piece.
+    /// The hem: the held spot moves up to `hemReach` of the hem's width
+    /// sideways and of its height down, the cloth around it less the further
+    /// it is (`hemSpread` of the width), the waist not at all. An arm: the
+    /// sleeve around the held spot moves up to `armReach` of the arm's
+    /// length (`armSpread` of it along the arm), the shoulder and the hand
+    /// stay, and the whole arm follows only `armSwing` degrees.
+    static let hemReach = SIMD2<Float>(0.1, 0.08)
+    static let hemSpread: Float = 0.14
+    static let armReach: Float = 0.12
+    static let armSpread: Float = 0.16
+    static let armSwing: Float = 2.5
+    /// Held spots a piece has keys for, end to end.
+    static let grabKeys = 9
 
     /// The hem and arm layers, their pull keyforms, and the body without them.
     /// Nothing changes when the parts show no clothing worth a layer.
@@ -233,62 +241,98 @@ public enum PartParallax {
         let centre = Float(head.midX)
         var added: [String] = []
         var cut: Set<String> = []
-        func add(_ part: AvatarPart, _ texture: Bitmap, pair: (x: ParameterID, y: ParameterID)) {
+        func add(_ part: AvatarPart, _ texture: Bitmap) {
             rig.parts.append(part)
             layers[part.id] = texture
-            for descriptor in ClothPullParameters.descriptors(pair) where !rig.parameters.contains(where: { $0.id == descriptor.id }) {
+            for descriptor in ClothPullParameters.descriptors(part.id) where !rig.parameters.contains(where: { $0.id == descriptor.id }) {
                 rig.parameters.append(descriptor)
             }
             added.append(part.id)
         }
 
         if let (rect, texture) = canvas.pulledLayer("bottomwear", source: source) {
-            let mesh = gridMesh(rect)
-            let offsets = mesh.vertices.map { vertex -> SIMD2<Float> in
-                let v = Float((CGFloat(vertex.y) - rect.minY) / max(1, rect.height))
-                let w = Interpolation.smoothstep(0.15, 1, v)
-                return SIMD2(Float(rect.width) * hemReach.x, Float(rect.height) * hemReach.y) * w
+            let mesh = gridMesh(rect, columns: 24)
+            let width = Float(rect.width), height = Float(max(1, rect.height))
+            let spread = hemSpread * width
+            // How much each vertex hangs free: of the waist, and of the legs behind it.
+            let hang = mesh.vertices.map { vertex in
+                Interpolation.smoothstep(0.2, 1, (vertex.y - Float(rect.minY)) / height)
+                    * (1 - Interpolation.smoothstep(0.3, 0.8, canvas.legCover(at: vertex)))
             }
             add(AvatarPart(id: hemID, kind: .accessory, parentID: bodyID, rect: rect, pivot: SIMD2(0.5, 0),
                            zOrder: 2, mesh: mesh,
-                           deformations: [pullKeyform(.hemPullX, .hemPullY, mesh: mesh) { x, y in
-                               offsets.map { SIMD2($0.x * x, $0.y * y) }
-                           }]),
-                texture, pair: (.hemPullX, .hemPullY))
+                           deformations: pullKeyforms(hemID, mesh: mesh) { grab in
+                               let x = Float(rect.minX) + grab * width
+                               let w = mesh.vertices.indices.map { i -> Float in
+                                   let d = (mesh.vertices[i].x - x) / spread
+                                   return exp(-d * d) * hang[i]
+                               }
+                               return PullField(right: w.map { SIMD2(width * hemReach.x * $0, 0) },
+                                                left: w.map { SIMD2(-width * hemReach.x * $0, 0) },
+                                                down: w.map { SIMD2(0, height * hemReach.y * $0) })
+                           }),
+                texture)
             cut.insert("bottomwear")
         }
 
-        for (id, side, sway, pair) in [(armLeftID, Float(-1), ParameterID.armLeftSway, (x: ParameterID.armLeftPullX, y: ParameterID.armLeftPullY)),
-                                       (armRightID, Float(1), ParameterID.armRightSway, (x: ParameterID.armRightPullX, y: ParameterID.armRightPullY))] {
+        for (id, side, sway) in [(armLeftID, Float(-1), ParameterID.armLeftSway),
+                                 (armRightID, Float(1), ParameterID.armRightSway)] {
             let range: ClosedRange<Float> = side < 0 ? -Float.infinity...centre : centre...Float.infinity
             guard let (rect, texture) = canvas.pulledLayer("handwear", source: source, xRange: range) else { continue }
-            let mesh = gridMesh(rect)
-            // The shoulder: the middle of the arm's top rows.
-            let shoulder = SIMD2(Float(texture.topCentroidX(rows: max(2, texture.height / 12)) ?? texture.width / 2) + Float(rect.minX),
+            let mesh = gridMesh(rect, columns: 16)
+            // Shoulder to hand: the middle of the arm's top rows and of its lowest rows.
+            let rows = max(2, texture.height / 12)
+            let shoulder = SIMD2(Float(texture.centroidX(rows: rows, fromTop: true) ?? texture.width / 2) + Float(rect.minX),
                                  Float(rect.minY))
-            let length = mesh.vertices.map { simd_distance($0, shoulder) }.max() ?? 1
-            let swing = armSwing * .pi / 180
+            let hand = SIMD2(Float(texture.centroidX(rows: rows, fromTop: false) ?? texture.width / 2) + Float(rect.minX),
+                             Float(rect.maxY))
+            let axis = hand - shoulder
+            let length = max(1, simd_length(axis)), direction = axis / length
+            // Along the arm, 0 at the shoulder and 1 at the hand; only the sleeve
+            // between them stretches.
+            let along = mesh.vertices.map { simd_dot($0 - shoulder, direction) / length }
+            let free = along.map { Interpolation.smoothstep(0, 0.3, $0) * (1 - Interpolation.smoothstep(0.72, 0.95, $0)) }
+            // Across the arm, -1 at its left edge and 1 at its right: a sleeve
+            // pulled one way bulges on that side and stays round the arm on the other.
             let bodyHeight = Float(body.rect.height), armHeight = Float(max(1, rect.height))
+            let extents = texture.rowExtents(threshold: 0.3)
+            let across = mesh.vertices.map { vertex -> Float in
+                let row = min(max(Int((vertex.y - Float(rect.minY)) * Float(texture.height) / armHeight), 0), texture.height - 1)
+                guard let (x0, x1) = extents[row] else { return 0 }
+                let left = Float(rect.minX) + Float(x0) * Float(rect.width) / Float(texture.width)
+                let right = Float(rect.minX) + Float(x1 + 1) * Float(rect.width) / Float(texture.width)
+                return Interpolation.clamp((vertex.x - (left + right) / 2) / max(1, (right - left) / 2), -1.5...1.5)
+            }
+            let towardRight = across.map { Interpolation.smoothstep(-0.8, 1, $0) }
+            let towardLeft = across.map { Interpolation.smoothstep(-0.8, 1, -$0) }
+            let reach = armReach * length, spread = armSpread
+            // The whole arm follows a little, about the shoulder.
+            func swung(_ angle: Float) -> [SIMD2<Float>] {
+                let c = cos(angle), s = sin(angle)
+                return mesh.vertices.map { vertex in
+                    let d = vertex - shoulder
+                    return SIMD2(c * d.x - s * d.y, s * d.x + c * d.y) - d
+                }
+            }
+            let swing = armSwing * .pi / 180
+            let swingRight = swung(-swing), swingLeft = swung(swing)
             add(AvatarPart(id: id, kind: .accessory, parentID: bodyID, rect: rect, pivot: SIMD2(0.5, 0),
                            zOrder: 3, mesh: mesh,
-                           deformations: [
-                            pullKeyform(pair.x, pair.y, mesh: mesh) { x, y in
-                                // Sideways the arm swings about the shoulder; down it stretches a little.
-                                let angle = -x * swing
-                                let c = cos(angle), s = sin(angle)
-                                return mesh.vertices.map { vertex in
-                                    let d = vertex - shoulder
-                                    let w = Interpolation.smoothstep(0, 1, simd_length(d) / max(1, length))
-                                    let turned = SIMD2(c * d.x - s * d.y, s * d.x + c * d.y) - d
-                                    return turned + SIMD2(0, y * armStretch * length * w)
-                                }
-                            },
+                           deformations: pullKeyforms(id, mesh: mesh) { grab in
+                               let w = mesh.vertices.indices.map { i -> Float in
+                                   let d = (along[i] - grab) / spread
+                                   return reach * exp(-d * d) * free[i]
+                               }
+                               return PullField(right: w.indices.map { SIMD2(w[$0] * towardRight[$0], 0) + swingRight[$0] },
+                                                left: w.indices.map { SIMD2(-w[$0] * towardLeft[$0], 0) + swingLeft[$0] },
+                                                down: w.map { SIMD2(0, $0) })
+                           } + [
                             // The idle drift the body's arm strips gave, and the shrug.
                             .regionSway(parameter: sway, region: CGRect(x: 0, y: 0, width: 1, height: 1),
                                         axis: .horizontal, profile: .rampDown, gain: 0.008 * Float(body.rect.width) * 0.28 / Float(max(1, rect.width))),
                             .translate(parameter: .shoulderY, gainX: 0, gainY: -0.012 * bodyHeight / armHeight),
                            ]),
-                texture, pair: pair)
+                texture)
             cut.insert("handwear")
         }
         guard !cut.isEmpty else { return [] }
@@ -304,24 +348,37 @@ public enum PartParallax {
         return added
     }
 
-    /// A keyform on a pull pair: offsets at the corners of x -1...1, y 0...1,
-    /// linear in between.
-    static func pullKeyform(_ x: ParameterID, _ y: ParameterID, mesh: DeformableMesh,
-                            offsets: (Float, Float) -> [SIMD2<Float>]) -> DeformationOp {
-        let keys = [Float(-1), 0, 1].flatMap { px in
-            [Float(0), 1].map { py in
-                WarpKeyformKey(parameterXValue: px, parameterYValue: py, vertexOffsets: offsets(px, py))
-            }
+    /// A piece's full pull at one held spot, per vertex: sideways each way
+    /// and down.
+    struct PullField {
+        var right: [SIMD2<Float>]
+        var left: [SIMD2<Float>]
+        var down: [SIMD2<Float>]
+    }
+
+    /// A piece's pull keyforms: `field(grab)` at `grabKeys` held spots along
+    /// the piece, linear in the pull in between.
+    static func pullKeyforms(_ piece: String, mesh: DeformableMesh, field: (Float) -> PullField) -> [DeformationOp] {
+        let zero = [SIMD2<Float>](repeating: .zero, count: mesh.vertexCount)
+        var across: [WarpKeyformKey] = [], down: [WarpKeyformKey] = []
+        for k in 0..<grabKeys {
+            let grab = Float(k) / Float(grabKeys - 1)
+            let f = field(grab)
+            across += [WarpKeyformKey(parameterXValue: grab, parameterYValue: -1, vertexOffsets: f.left),
+                       WarpKeyformKey(parameterXValue: grab, parameterYValue: 0, vertexOffsets: zero),
+                       WarpKeyformKey(parameterXValue: grab, parameterYValue: 1, vertexOffsets: f.right)]
+            down += [WarpKeyformKey(parameterXValue: grab, parameterYValue: 0, vertexOffsets: zero),
+                     WarpKeyformKey(parameterXValue: grab, parameterYValue: 1, vertexOffsets: f.down)]
         }
-        return .warpKeyform(parameterX: x, parameterY: y, keys: keys)
+        return [.warpKeyform(parameterX: ClothPullParameters.grab(piece), parameterY: ClothPullParameters.pullX(piece), keys: across),
+                .warpKeyform(parameterX: ClothPullParameters.grab(piece), parameterY: ClothPullParameters.pullY(piece), keys: down)]
     }
 
     private static func origin(_ rect: CGRect) -> (x: Int, y: Int) {
         (max(0, Int(rect.minX)), max(0, Int(rect.minY)))
     }
 
-    private static func gridMesh(_ rect: CGRect) -> DeformableMesh {
-        let columns = 16
+    private static func gridMesh(_ rect: CGRect, columns: Int = 16) -> DeformableMesh {
         let rows = min(max(Int((16 * rect.height / max(1, rect.width)).rounded()), 4), 40)
         return .grid(rect: rect, columns: columns, rows: rows)
     }
@@ -376,6 +433,10 @@ struct CanvasPlanes {
     /// hair, which has layers of its own).
     var pulledVisible: [String: [Float]] = [:]
     var pulledBehind: [String: [Float]] = [:]
+    /// How much the legs lie behind each pixel, softened. The parts often
+    /// count legs that show between or through a skirt as the skirt; the
+    /// cloth there must not move, or the legs move with it.
+    var legCover: [Float]?
     /// Depth statistics on a coarser grid: per group, (Σ w·z, Σ w·weight, Σ w).
     let gridStep = 4
     let gridWidth: Int, gridHeight: Int
@@ -454,6 +515,11 @@ struct CanvasPlanes {
             }
             pulledVisible[tag] = visible
             pulledBehind[tag] = behind
+        }
+
+        if let k = order.firstIndex(of: "legwear") {
+            legCover = Self.boxBlur((0..<n).map { Float(layers[k][$0 * 4 + 3]) / 255 },
+                                    width: width, height: height, channels: 1, radius: max(2, width / 80))
         }
 
         let reach = max(2, height / 50)
@@ -722,6 +788,12 @@ struct CanvasPlanes {
         return out
     }
 
+    /// How much the legs lie behind the picture point (0...1).
+    func legCover(at point: SIMD2<Float>) -> Float {
+        guard let legCover else { return 0 }
+        return min(max(sample(legCover, channels: 1, canvasPoint(point)).x, 0), 1)
+    }
+
     /// A pulled part as a layer: where it shows, the picture's own colour, as
     /// much of it as the part gives. Only what shows: the parts in front of it
     /// stay on the body layer, so its hidden share would cover them.
@@ -812,11 +884,24 @@ struct CanvasPlanes {
 }
 
 extension Bitmap {
-    /// Mean column of what shows in the top `rows` rows, or nil when they are empty.
-    func topCentroidX(rows: Int) -> Int? {
+    /// Per row, the first and last column whose alpha passes `threshold`, or nil.
+    func rowExtents(threshold: Float) -> [(Int, Int)?] {
+        (0..<height).map { y in
+            var first: Int?, last: Int?
+            for x in 0..<width where alpha(x: x, y: y) > threshold {
+                if first == nil { first = x }
+                last = x
+            }
+            return first.flatMap { f in last.map { (f, $0) } }
+        }
+    }
+
+    /// Mean column of what shows in the top (or lowest) `rows` rows that
+    /// show anything, or nil when there are none.
+    func centroidX(rows: Int, fromTop: Bool) -> Int? {
         var sum: Float = 0, weight: Float = 0
-        var y = 0, found = 0
-        while y < height, found < rows {
+        var found = 0
+        for y in fromTop ? Array(0..<height) : Array((0..<height).reversed()) where found < rows {
             var any = false
             for x in 0..<width {
                 let a = alpha(x: x, y: y)
@@ -824,7 +909,6 @@ extension Bitmap {
                 sum += Float(x) * a; weight += a; any = true
             }
             if any { found += 1 }
-            y += 1
         }
         return weight > 0 ? Int(sum / weight) : nil
     }

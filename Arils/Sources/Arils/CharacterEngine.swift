@@ -433,11 +433,7 @@ public final class CharacterEngine {
     private static func pullAlpha(_ avatar: RiggedAvatar) -> [String: (width: Int, height: Int, alpha: [UInt8])] {
         var result: [String: (width: Int, height: Int, alpha: [UInt8])] = [:]
         for part in avatar.rig.parts {
-            let pullable = part.deformations.contains { operation in
-                guard case let .warpKeyform(x, y, _) = operation else { return false }
-                return ClothPullParameters.pairs.contains { $0.x == x && $0.y == y }
-            }
-            guard pullable, let image = avatar.textures[part.id], image.width > 0, image.height > 0 else { continue }
+            guard ClothGrip.isPullable(part), let image = avatar.textures[part.id], image.width > 0, image.height > 0 else { continue }
             var alpha = [UInt8](repeating: 0, count: image.width * image.height)
             let drawn = alpha.withUnsafeMutableBytes { buffer -> Bool in
                 guard let context = CGContext(data: buffer.baseAddress, width: image.width, height: image.height,
@@ -454,8 +450,8 @@ public final class CharacterEngine {
 
     private func currentTug() -> TugInput? {
         guard let clothGrip, let clothPoint else { return nil }
-        return TugInput(parameterX: clothGrip.parameterX, parameterY: clothGrip.parameterY,
-                        offset: clothGrip.offset(at: clothPoint))
+        return TugInput(grab: clothGrip.grab, pullX: clothGrip.pullX, pullY: clothGrip.pullY,
+                        grabValue: clothGrip.grabValue, offset: clothGrip.offset(at: clothPoint))
     }
 
     private func currentPetting(at time: Double) -> PettingInput? {

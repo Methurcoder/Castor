@@ -2,11 +2,12 @@ import ArilsRigPortable
 @testable import ArilsPartInference
 import CoreGraphics
 import Foundation
+import simd
 import Testing
 
 /// A small character drawn from parts: back hair behind the head, a face whose
 /// skin goes on under the fringe, a fringe, a neck and a shirt. The canvas is
-/// the picture itself. `dressed` adds legs, shorts and two arms.
+/// the picture itself. `dressed` adds legs, a skirt wider than them and two arms.
 private struct Drawn {
     static let width = 96, height = 128
     let order: [String]
@@ -37,8 +38,8 @@ private struct Drawn {
                      colours: colours) { tag, x, y in
             switch tag {
             case "topwear": (32..<64).contains(x) && (60..<92).contains(y)
-            case "bottomwear": (32..<64).contains(x) && (88..<108).contains(y)
-            case "legwear": (34..<62).contains(x) && (92..<128).contains(y)
+            case "bottomwear": (28..<68).contains(x) && (88..<112).contains(y)
+            case "legwear": (42..<54).contains(x) && (96..<128).contains(y)
             case "handwear": ((22..<32).contains(x) || (64..<74).contains(x)) && (62..<104).contains(y)
             default: plainCovers(tag, x, y)
             }
@@ -204,11 +205,11 @@ private func key(_ keys: [WarpKeyformKey], _ x: Float, _ y: Float) -> WarpKeyfor
 @Test func theHemAndArmsBecomeLayersThePointerCanPull() throws {
     let drawn = Drawn.dressed()
     let (build, summary) = try drawn.applied()
-    #expect(summary.addedParts.contains(PartParallax.hemID))
-    #expect(summary.addedParts.contains(PartParallax.armLeftID))
-    #expect(summary.addedParts.contains(PartParallax.armRightID))
-    for pair in ClothPullParameters.pairs {
-        #expect(build.rig.parameters.contains { $0.id == pair.x } && build.rig.parameters.contains { $0.id == pair.y })
+    for id in [PartParallax.hemID, PartParallax.armLeftID, PartParallax.armRightID] {
+        #expect(summary.addedParts.contains(id))
+        for descriptor in ClothPullParameters.descriptors(id) {
+            #expect(build.rig.parameters.contains { $0.id == descriptor.id }, "\(descriptor.id)")
+        }
     }
     // The arms sway on their own layers, not as strips of the body.
     let body = try #require(build.rig.part(withID: "body"))
@@ -216,50 +217,85 @@ private func key(_ keys: [WarpKeyformKey], _ x: Float, _ y: Float) -> WarpKeyfor
         if case .regionSway(.armLeftSway, _, _, _, _) = $0 { true } else { false }
     })
 
-    // The hem's waist stays and its lower edge moves at a full pull.
+    // A pull stretches the cloth around the held spot: held low on the
+    // skirt's left side, that spot moves at a full pull; the waist, the other
+    // side and the cloth over the legs move little or not at all.
     let hem = try #require(build.rig.part(withID: PartParallax.hemID))
-    guard case let .warpKeyform(px, py, keys) = try #require(hem.deformations.first) else {
-        Issue.record("no pull keyform"); return
-    }
-    #expect(px == .hemPullX && py == .hemPullY)
-    let right = try #require(keys.first { $0.parameterXValue == 1 && $0.parameterYValue == 0 })
-    let top = hem.mesh.vertices.indices.min { hem.mesh.vertices[$0].y < hem.mesh.vertices[$1].y }!
-    let bottom = hem.mesh.vertices.indices.max { hem.mesh.vertices[$0].y < hem.mesh.vertices[$1].y }!
-    #expect(abs(right.vertexOffsets[top].x) < 0.01 && right.vertexOffsets[bottom].x > 1)
+    let (sideways, down) = try #require(pullKeys(hem, PartParallax.hemID))
+    let v = hem.mesh.vertices
+    func nearest(_ x: Float, _ y: Float) -> Int { v.indices.min { simd_distance(v[$0], SIMD2(x, y)) < simd_distance(v[$1], SIMD2(x, y)) }! }
+    let grab = (Float(32) - Float(hem.rect.minX)) / Float(hem.rect.width)
+    let held = nearest(32, 110), waist = nearest(32, 88), far = nearest(64, 110), overLegs = nearest(48, 110)
+    let right = try #require(pullKey(sideways, grab: grab, pull: 1)), left = try #require(pullKey(sideways, grab: grab, pull: -1))
+    let pulledDown = try #require(pullKey(down, grab: grab, pull: 1))
+    #expect(right[held].x > 2 && left[held].x < -2 && pulledDown[held].y > 1, "\(right[held]) \(pulledDown[held])")
+    #expect(abs(right[waist].x) < 0.1 * right[held].x)
+    #expect(abs(right[far].x) < 0.25 * right[held].x)
+    #expect(abs(right[overLegs].x) < 0.1 * right[held].x && abs(pulledDown[overLegs].y) < 0.1 * pulledDown[held].y)
 
-    // Where the shorts showed, the body now shows the legs behind them; the
-    // hem layer has the shorts' own colour there.
+    // A sleeve pulled one way bulges on that side and stays round the arm on
+    // the other; the whole arm follows only a little.
+    let arm = try #require(build.rig.part(withID: PartParallax.armRightID))
+    let (armSideways, _) = try #require(pullKeys(arm, PartParallax.armRightID))
+    let a = arm.mesh.vertices
+    func armVertex(_ x: Float, _ y: Float) -> Int { a.indices.min { simd_distance(a[$0], SIMD2(x, y)) < simd_distance(a[$1], SIMD2(x, y)) }! }
+    let middle = (Float(83) - Float(arm.rect.minY)) / Float(arm.rect.height)
+    let outward = try #require(pullKey(armSideways, grab: middle, pull: 1))
+    let outer = armVertex(Float(arm.rect.maxX) - 1, 83), inner = armVertex(Float(arm.rect.minX) + 1, 83)
+    #expect(outward[outer].x > 2 * outward[inner].x && outward[outer].x > 1, "\(outward[outer]) \(outward[inner])")
+
+    // Where the skirt showed over the legs, the body now shows the legs; the
+    // hem layer has the skirt's own colour there.
     let bodyLayer = try #require(build.layers["body"])
     let o = (x: Int(body.rect.minX), y: Int(body.rect.minY))
     let leg = bodyLayer.rgba(x: 48 - o.x, y: 100 - o.y)
     #expect(leg.w > 0.9 && leg.x / leg.w > 0.85, "\(leg)")
     let hemLayer = try #require(build.layers[PartParallax.hemID])
-    let shorts = hemLayer.rgba(x: 48 - Int(hem.rect.minX), y: 100 - Int(hem.rect.minY))
-    #expect(shorts.w > 0.9 && shorts.x / shorts.w < 0.2, "\(shorts)")
-    // Outside the shirt, where an arm was, nothing stays behind.
-    let bare = bodyLayer.rgba(x: 26 - o.x, y: 96 - o.y)
+    let skirt = hemLayer.rgba(x: 48 - Int(hem.rect.minX), y: 100 - Int(hem.rect.minY))
+    #expect(skirt.w > 0.9 && skirt.x / skirt.w < 0.2, "\(skirt)")
+    // Outside the shirt and skirt, where an arm was, nothing stays behind.
+    let bare = bodyLayer.rgba(x: 24 - o.x, y: 96 - o.y)
     #expect(bare.w < 0.05, "\(bare)")
+}
+
+/// A piece's two pull keyforms: sideways and down.
+private func pullKeys(_ part: AvatarPart, _ piece: String) -> (sideways: [WarpKeyformKey], down: [WarpKeyformKey])? {
+    var sideways: [WarpKeyformKey]?, down: [WarpKeyformKey]?
+    for operation in part.deformations {
+        guard case let .warpKeyform(x, y, keys) = operation, x == ClothPullParameters.grab(piece) else { continue }
+        if y == ClothPullParameters.pullX(piece) { sideways = keys }
+        if y == ClothPullParameters.pullY(piece) { down = keys }
+    }
+    return sideways.flatMap { s in down.map { (s, $0) } }
+}
+
+/// The offsets of the key nearest the held spot `grab` at full `pull`.
+private func pullKey(_ keys: [WarpKeyformKey], grab: Float, pull: Float) -> [SIMD2<Float>]? {
+    keys.filter { $0.parameterYValue == pull }.min { abs($0.parameterXValue - grab) < abs($1.parameterXValue - grab) }?.vertexOffsets
 }
 
 @Test func withoutClothesThereIsNothingToPull() throws {
     let (build, summary) = try Drawn().applied()
     #expect(!summary.addedParts.contains(PartParallax.hemID))
-    #expect(!build.rig.parameters.contains { $0.id == .hemPullX })
+    #expect(!build.rig.parameters.contains { $0.id == ClothPullParameters.grab(PartParallax.hemID) })
 }
 
-@Test func aPressOnTheShortsTakesHoldOfTheHemAndADragPullsIt() throws {
+@Test func aPressOnTheSkirtTakesHoldOfTheClothThereAndADragPullsIt() throws {
     let (build, _) = try Drawn.dressed().applied()
     func covers(_ part: AvatarPart, _ point: SIMD2<Float>) -> Bool {
         guard let layer = build.layers[part.id] else { return false }
         let x = Int(point.x - Float(part.rect.minX)), y = Int(point.y - Float(part.rect.minY))
         return x >= 0 && y >= 0 && x < layer.width && y < layer.height && layer.alpha(x: x, y: y) > 0.5
     }
-    let grip = try #require(ClothGrip.grab(rig: build.rig, at: SIMD2(48, 104), covers: covers))
-    #expect(grip.partID == PartParallax.hemID && grip.parameterX == .hemPullX)
+    let grip = try #require(ClothGrip.grab(rig: build.rig, at: SIMD2(34, 108), covers: covers))
+    #expect(grip.partID == PartParallax.hemID && grip.pullX == ClothPullParameters.pullX(PartParallax.hemID))
+    #expect(grip.grabValue < 0.35, "\(grip.grabValue)")
     // The held point stays under the hand: a drag of one reach is a full pull.
-    let pulled = grip.offset(at: SIMD2(48 + grip.reach.x, 104 + grip.reach.y))
+    let pulled = grip.offset(at: SIMD2(34 + grip.reach.x, 108 + grip.reach.y))
     #expect(abs(pulled.x - 1) < 0.01 && abs(pulled.y - 1) < 0.01)
-    // An arm is nearer the viewer than the shorts; bare legs are not clothing.
+    // An arm is nearer the viewer than the skirt; the skirt over the legs
+    // holds still and so cannot be held; bare legs are not clothing.
     #expect(ClothGrip.grab(rig: build.rig, at: SIMD2(68, 100), covers: covers)?.partID == PartParallax.armRightID)
+    #expect(ClothGrip.grab(rig: build.rig, at: SIMD2(48, 108), covers: covers) == nil)
     #expect(ClothGrip.grab(rig: build.rig, at: SIMD2(48, 120), covers: covers) == nil)
 }

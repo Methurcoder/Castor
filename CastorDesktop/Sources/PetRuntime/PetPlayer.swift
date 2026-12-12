@@ -81,12 +81,7 @@ public final class PetPlayer {
         evaluator = DeformationEvaluator3D(rig: rig)
         projection = RenderProjectionContract(imageWidth: rig.imageWidth, imageHeight: rig.imageHeight)
         drawOrder = rig.partsInDrawOrder
-        let pullable = rig.parts.filter { part in
-            part.deformations.contains { operation in
-                guard case let .warpKeyform(x, y, _) = operation else { return false }
-                return ClothPullParameters.pairs.contains { $0.x == x && $0.y == y }
-            }
-        }
+        let pullable = rig.parts.filter(ClothGrip.isPullable)
         var pullTextures: [String: PetTexture] = [:]
         for part in pullable { pullTextures[part.id] = archive.texturePNGs[part.id].flatMap(PetTexture.init(png:)) }
         self.pullTextures = pullTextures
@@ -201,7 +196,8 @@ public final class PetPlayer {
             inputs.petting = PettingInput(position: pettingPosition, velocity: pettingVelocity * exp(-staleness * 8))
         }
         if let grip, let gripPoint {
-            inputs.tug = TugInput(parameterX: grip.parameterX, parameterY: grip.parameterY, offset: grip.offset(at: gripPoint))
+            inputs.tug = TugInput(grab: grip.grab, pullX: grip.pullX, pullY: grip.pullY,
+                                  grabValue: grip.grabValue, offset: grip.offset(at: gripPoint))
         }
         return inputs
     }

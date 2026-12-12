@@ -57,15 +57,25 @@ public enum StandardParameters {
     }
 }
 
-/// Pulling clothes: the parameter pairs, and their descriptors. A rig lists
-/// these only when it has layers that answer them.
+/// Pulling clothes. Each pullable piece (a hem, an arm) has three parameters
+/// of its own: where along the piece the hand holds it (0...1), and how far
+/// it pulls sideways (-1...1, viewer's right positive) and down (0...1;
+/// nothing lifts). A rig lists them only for the pieces it has.
 public enum ClothPullParameters {
-    public static let pairs: [(x: ParameterID, y: ParameterID)] = [
-        (.hemPullX, .hemPullY), (.armLeftPullX, .armLeftPullY), (.armRightPullX, .armRightPullY),
-    ]
+    static let grabPrefix = "clothGrab."
 
-    public static func descriptors(_ pair: (x: ParameterID, y: ParameterID)) -> [ParameterDescriptor] {
-        [ParameterDescriptor(id: pair.x, minimum: -1, maximum: 1, defaultValue: 0),
-         ParameterDescriptor(id: pair.y, minimum: 0, maximum: 1, defaultValue: 0)]
+    public static func grab(_ piece: String) -> ParameterID { ParameterID(rawValue: grabPrefix + piece) }
+    public static func pullX(_ piece: String) -> ParameterID { ParameterID(rawValue: "clothPullX." + piece) }
+    public static func pullY(_ piece: String) -> ParameterID { ParameterID(rawValue: "clothPullY." + piece) }
+
+    /// The piece a grab parameter belongs to, or nil for any other parameter.
+    public static func piece(ofGrab id: ParameterID) -> String? {
+        id.rawValue.hasPrefix(grabPrefix) ? String(id.rawValue.dropFirst(grabPrefix.count)) : nil
+    }
+
+    public static func descriptors(_ piece: String) -> [ParameterDescriptor] {
+        [ParameterDescriptor(id: grab(piece), minimum: 0, maximum: 1, defaultValue: 0),
+         ParameterDescriptor(id: pullX(piece), minimum: -1, maximum: 1, defaultValue: 0),
+         ParameterDescriptor(id: pullY(piece), minimum: 0, maximum: 1, defaultValue: 0)]
     }
 }
