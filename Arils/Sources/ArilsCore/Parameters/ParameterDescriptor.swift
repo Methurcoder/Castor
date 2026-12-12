@@ -57,14 +57,20 @@ public enum StandardParameters {
     }
 }
 
-/// Pulling clothes. Each pullable piece (a hem, an arm) has three parameters
-/// of its own: where along the piece the hand holds it (0...1), and how far
-/// it pulls sideways (-1...1, viewer's right positive) and down (0...1;
-/// nothing lifts). A rig lists them only for the pieces it has.
+/// Pulling clothes. Each pullable piece (a hem, an arm) has parameters of its
+/// own: where the hand holds it (0...1 across and down), how far the cloth
+/// comes toward the viewer (0...1), and which way the held spot leans
+/// (-1...1 sideways, viewer's right positive; 0...1 down, nothing lifts).
+/// A rig lists them only for the pieces it has.
 public enum ClothPullParameters {
     static let grabPrefix = "clothGrab."
 
+    /// Where the hand holds the piece, 0...1 across its layer and down it.
     public static func grab(_ piece: String) -> ParameterID { ParameterID(rawValue: grabPrefix + piece) }
+    public static func grabY(_ piece: String) -> ParameterID { ParameterID(rawValue: "clothGrabY." + piece) }
+    /// How far the cloth comes toward the viewer, 0...1.
+    public static func pull(_ piece: String) -> ParameterID { ParameterID(rawValue: "clothPull." + piece) }
+    /// Which way the held spot leans: -1...1 sideways, 0...1 down (nothing lifts).
     public static func pullX(_ piece: String) -> ParameterID { ParameterID(rawValue: "clothPullX." + piece) }
     public static func pullY(_ piece: String) -> ParameterID { ParameterID(rawValue: "clothPullY." + piece) }
 
@@ -75,6 +81,8 @@ public enum ClothPullParameters {
 
     public static func descriptors(_ piece: String) -> [ParameterDescriptor] {
         [ParameterDescriptor(id: grab(piece), minimum: 0, maximum: 1, defaultValue: 0),
+         ParameterDescriptor(id: grabY(piece), minimum: 0, maximum: 1, defaultValue: 0),
+         ParameterDescriptor(id: pull(piece), minimum: 0, maximum: 1, defaultValue: 0),
          ParameterDescriptor(id: pullX(piece), minimum: -1, maximum: 1, defaultValue: 0),
          ParameterDescriptor(id: pullY(piece), minimum: 0, maximum: 1, defaultValue: 0)]
     }

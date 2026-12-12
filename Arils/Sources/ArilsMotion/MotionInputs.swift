@@ -166,17 +166,23 @@ public struct MotionInputs: Sendable, Equatable {
 public struct TugInput: Sendable, Equatable {
     /// The piece's parameters (`ClothPullParameters`).
     public var grab: ParameterID
+    public var grabY: ParameterID
+    public var pull: ParameterID
     public var pullX: ParameterID
     public var pullY: ParameterID
-    /// Where along the piece the hand holds it, 0...1.
-    public var grabValue: Float
+    /// Where the hand holds the piece, 0...1 across and down.
+    public var grabValue: SIMD2<Float>
     /// How far the hand moved since it took hold, in units of the piece's
-    /// reach there: x viewer's right positive, y down positive. The motion
-    /// system keeps it within -1...1 sideways and 0...1 down.
+    /// reach there: x viewer's right positive, y down positive. The further,
+    /// the more the cloth comes toward the viewer; the held spot leans that
+    /// way, within -1...1 sideways and 0...1 down.
     public var offset: SIMD2<Float>
 
-    public init(grab: ParameterID, pullX: ParameterID, pullY: ParameterID, grabValue: Float, offset: SIMD2<Float>) {
+    public init(grab: ParameterID, grabY: ParameterID, pull: ParameterID, pullX: ParameterID, pullY: ParameterID,
+                grabValue: SIMD2<Float>, offset: SIMD2<Float>) {
         self.grab = grab
+        self.grabY = grabY
+        self.pull = pull
         self.pullX = pullX
         self.pullY = pullY
         self.grabValue = grabValue

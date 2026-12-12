@@ -450,7 +450,8 @@ public final class CharacterEngine {
 
     private func currentTug() -> TugInput? {
         guard let clothGrip, let clothPoint else { return nil }
-        return TugInput(grab: clothGrip.grab, pullX: clothGrip.pullX, pullY: clothGrip.pullY,
+        return TugInput(grab: clothGrip.grab, grabY: clothGrip.grabY, pull: clothGrip.pull,
+                        pullX: clothGrip.pullX, pullY: clothGrip.pullY,
                         grabValue: clothGrip.grabValue, offset: clothGrip.offset(at: clothPoint))
     }
 

@@ -196,7 +196,8 @@ public final class PetPlayer {
             inputs.petting = PettingInput(position: pettingPosition, velocity: pettingVelocity * exp(-staleness * 8))
         }
         if let grip, let gripPoint {
-            inputs.tug = TugInput(grab: grip.grab, pullX: grip.pullX, pullY: grip.pullY,
+            inputs.tug = TugInput(grab: grip.grab, grabY: grip.grabY, pull: grip.pull,
+                                  pullX: grip.pullX, pullY: grip.pullY,
                                   grabValue: grip.grabValue, offset: grip.offset(at: gripPoint))
         }
         return inputs

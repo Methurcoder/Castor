@@ -111,12 +111,16 @@ public struct DeformationEvaluator: Sendable {
             // The key grid depends on this frame's parameters, not the vertex.
             // Resolve its corners once, then only blend offsets in the hot loop.
             let keyforms = keyformBlends(of: part, parameters: parameters)
+            let pinches = clothPinches(of: part, parameters: parameters)
             var vertices = [SIMD2<Float>]()
             vertices.reserveCapacity(part.mesh.vertexCount)
             for (vertexIndex, rest) in part.mesh.vertices.enumerated() {
                 var keyformDisplacement = SIMD2<Float>.zero
                 for blend in keyforms where blend.vertices.contains(vertexIndex) {
                     keyformDisplacement += blend.offset(at: vertexIndex)
+                }
+                for (pinch, held, pull, lean) in pinches {
+                    keyformDisplacement += pinch.displacement(at: rest, index: vertexIndex, held: held, pull: pull, lean: lean)
                 }
                 let warped = rest
                     + warpDisplacement(of: part, at: rest, parameters: parameters)
@@ -184,7 +188,7 @@ public struct DeformationEvaluator: Sendable {
                 let pivotImage = pivotInImage(pivot, part: part)
                 matrix = aboutPivot(pivotImage, scale(SIMD2(1 + gainX * dev, 1 + gainY * dev))) * matrix
 
-            case .rotate3D, .perspectiveShift, .regionSway, .warpKeyform:
+            case .rotate3D, .perspectiveShift, .regionSway, .warpKeyform, .clothPinch:
                 continue
             }
         }
@@ -271,7 +275,7 @@ public struct DeformationEvaluator: Sendable {
                     displacement.y += gain * dev * height * weight
                 }
 
-            case .warpKeyform:
+            case .warpKeyform, .clothPinch:
                 continue
 
             case .rotate, .rotate3D, .scale:
@@ -279,6 +283,27 @@ public struct DeformationEvaluator: Sendable {
             }
         }
         return displacement
+    }
+
+    /// The part's pinches that pull this frame, with the held spot (picture
+    /// pixels), the pull and the lean.
+    private func clothPinches(
+        of part: AvatarPart,
+        parameters: [ParameterID: Float]
+    ) -> [(ClothPinch, SIMD2<Float>, Float, SIMD2<Float>)] {
+        var pinches: [(ClothPinch, SIMD2<Float>, Float, SIMD2<Float>)] = []
+        for operation in part.deformations {
+            guard case let .clothPinch(pinch) = operation else { continue }
+            let pull = Interpolation.clamp(parameterValue(pinch.pull, parameters), 0...1)
+            let lean = SIMD2(Interpolation.clamp(parameterValue(pinch.leanX, parameters), -1...1),
+                             Interpolation.clamp(parameterValue(pinch.leanY, parameters), -1...1))
+            guard pull.isFinite, lean.x.isFinite, lean.y.isFinite, pull != 0 || lean != .zero else { continue }
+            let held = SIMD2(Float(part.rect.minX) + parameterValue(pinch.heldX, parameters) * Float(part.rect.width),
+                             Float(part.rect.minY) + parameterValue(pinch.heldY, parameters) * Float(part.rect.height))
+            guard held.x.isFinite, held.y.isFinite else { continue }
+            pinches.append((pinch, held, pull, lean))
+        }
+        return pinches
     }
 
     /// One interpolation shared by a contiguous range of mesh vertices.

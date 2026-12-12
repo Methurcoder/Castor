@@ -598,35 +598,38 @@ private func sineWave(frequency: Double, amplitude: Float, count: Int, sampleRat
     #expect(settle(tilt: 0, impulse: 1).peak > 0.4)
 }
 
-@Test func heldClothingFollowsTheHandSidewaysAndDownAndSpringsBackWhenLetGo() {
+@Test func heldClothingComesTowardTheViewerLeansAfterTheHandAndSpringsBackWhenLetGo() {
     let piece = "hemParts"
-    let grab = ClothPullParameters.grab(piece), x = ClothPullParameters.pullX(piece), y = ClothPullParameters.pullY(piece)
+    let grab = ClothPullParameters.grab(piece), grabY = ClothPullParameters.grabY(piece)
+    let pull = ClothPullParameters.pull(piece)
+    let x = ClothPullParameters.pullX(piece), y = ClothPullParameters.pullY(piece)
     let descriptors = StandardParameters.all + ClothPullParameters.descriptors(piece)
     let controller = MotionController(descriptors: descriptors, configuration: MotionController.Configuration(seed: 3))
     func frame(_ t: Double, _ offset: SIMD2<Float>?) -> [ParameterID: Float] {
         controller.update(at: t, inputs: MotionInputs(tug: offset.map {
-            TugInput(grab: grab, pullX: x, pullY: y, grabValue: 0.25, offset: $0)
+            TugInput(grab: grab, grabY: grabY, pull: pull, pullX: x, pullY: y, grabValue: SIMD2(0.25, 0.7), offset: $0)
         }))
     }
     var t = 0.0
     var values: [ParameterID: Float] = [:]
-    // Held at a quarter of the way along and pulled right and up: it goes
-    // right, but never up.
+    // Held a quarter of the way across and pulled right and up: the cloth
+    // comes toward the viewer and leans right, but never up.
     while t < 1 { values = frame(t, SIMD2(0.8, -0.6)); t += 1 / 60 }
-    #expect(values[grab] == 0.25)
+    #expect(values[grab] == 0.25 && values[grabY] == 0.7)
+    #expect(abs(values[pull]! - 1 / TugLayer.fullPull) < 0.05, "\(values[pull]!)")
     #expect(abs(values[x]! - 0.8) < 0.05)
     #expect(values[y]! == 0)
     #expect(values[.bodyAngleZ]! > 0.5)
-    // Pulled far down: it stops at the full pull.
+    // Pulled far down: it stops at the full pull and lean.
     while t < 2 { values = frame(t, SIMD2(0, 3)); t += 1 / 60 }
-    #expect(abs(values[y]! - 1) < 0.05)
+    #expect(abs(values[y]! - 1) < 0.05 && abs(values[pull]! - 1) < 0.05)
     // Let go: the spot it was held at stays while it bounces past rest once
     // or so, then settles.
     while t < 2.5 { values = frame(t, SIMD2(0.9, 0)); t += 1 / 60 }
     var lowest: Float = 1
     values = frame(t, nil); t += 1 / 60
-    #expect(values[grab] == 0.25)
+    #expect(values[grab] == 0.25 && values[grabY] == 0.7)
     while t < 5 { values = frame(t, nil); lowest = min(lowest, values[x]!); t += 1 / 60 }
     #expect(lowest < -0.05)
-    #expect(abs(values[x]!) < 0.01 && abs(values[y]!) < 0.01)
+    #expect(abs(values[x]!) < 0.01 && abs(values[y]!) < 0.01 && abs(values[pull]!) < 0.01)
 }
