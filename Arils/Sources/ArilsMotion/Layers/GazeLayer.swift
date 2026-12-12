@@ -46,7 +46,10 @@ public final class GazeLayer: MotionLayer {
     private var headSpring: SpringDamper2
     /// Beyond the standard head range the torso joins in, later and slower
     /// than the head, the way a person turns to look far to the side.
-    private var bodySpring = SpringDamper2(value: .zero, frequency: 0.35, dampingRatio: 1.0)
+    private var bodySpring = SpringDamper2(value: .zero, frequency: 0.45, dampingRatio: 1.0)
+    /// Body lean (bodyAngleZ units, 0.35° each on the standard rig) per unit
+    /// of head turn: about 1.5° when the head is turned as far as gaze takes it.
+    static let bodyLean: Float = 8
     private var pursuit = SpringDamper2(value: .zero, frequency: 4.0, dampingRatio: 1.0)
     private var saccade: Saccade?
     private var lastSaccadeEnd: Double = -.greatestFiniteMagnitude
@@ -161,9 +164,12 @@ public final class GazeLayer: MotionLayer {
         }
         // A touch of roll makes horizontal head turns look curious, not robotic.
         values.add(.angleZ, head.x * 2.2 * headTurnGain)
+        // The body follows the head a little, a moment later: it leans toward
+        // where the head turns (about the feet, so they stay planted).
+        let body = bodySpring.step(toward: head, deltaTime: dt)
+        values.add(.bodyAngleZ, body.x * Self.bodyLean)
         let extraTurn = headTurnGain - 1
         if extraTurn > 0 {
-            let body = bodySpring.step(toward: head, deltaTime: dt)
             values.add(.bodyAngleX, body.x * 10 * extraTurn)
             values.add(.bodyAngleZ, body.x * 4 * extraTurn)
         }

@@ -52,6 +52,18 @@ public final class SwaySimulator {
     private var channels: [ChannelState]
     private static let maxStep: Float = 1.0 / 60.0
 
+    /// Rest position per degree of head roll: a positive roll turns the head
+    /// clockwise, which swings hanging tips the other way; gravity pulls them
+    /// back, so the hair rests further along the roll. Long back hair hangs
+    /// more than the fringe.
+    static func gravity(_ output: ParameterID) -> Float {
+        switch output {
+        case .hairBackSway: 0.06
+        case .hairFrontSway: 0.03
+        default: 0
+        }
+    }
+
     public init(channels: [SwayChannelSettings], seed: UInt64) {
         self.channels = channels.map { settings in
             ChannelState(
@@ -67,12 +79,17 @@ public final class SwaySimulator {
     ///   - impulse: sustained excitation from an active petting stroke
     ///     (normalized; folded into the drive, *not* a per-frame velocity kick —
     ///     a kick every frame would integrate into unbounded velocity).
+    ///   - headTilt: the head's roll in degrees. Hanging hair settles toward
+    ///     straight down instead of turning with the head, so a tilt moves
+    ///     where the hair rests (gravity), and the hair swings over to it.
     public func update(
         context: MotionContext,
         headAngularVelocity: Float,
         impulse: Float,
+        headTilt: Float = 0,
         values: inout ParameterValues
     ) {
+        let tilt = headTilt.isFinite ? Interpolation.clamp(headTilt, -20...20) : 0
         let t = Float(context.time)
         for index in channels.indices {
             var channel = channels[index]
@@ -82,7 +99,8 @@ public final class SwaySimulator {
             // a petting stroke brushes it along the stroke direction.
             let drive = -headAngularVelocity * 0.045 * channel.settings.headDrive
                 + breeze
-                + impulse * 0.45
+                + impulse * 0.7
+                + tilt * Self.gravity(channel.settings.output)
 
             var remaining = min(context.deltaTime, 0.5)
             while remaining > 0 {

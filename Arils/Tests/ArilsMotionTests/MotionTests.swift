@@ -566,9 +566,34 @@ private func sineWave(frequency: Double, amplitude: Float, count: Int, sampleRat
     // Same gaze, same seed: the head simply turns and tilts twice as far.
     #expect(abs(wide[.angleX]! - 2 * standard[.angleX]!) < 0.01)
     #expect(abs(wide[.angleY]! - 2 * standard[.angleY]!) < 0.01)
-    // The torso stays out of gaze at the standard range and follows the
-    // same side when the range is widened.
+    // At the standard range the body leans a little toward the turn, about
+    // the feet, without sliding sideways; widened, it also turns further.
     #expect(standard[.bodyAngleX] ?? 0 == 0)
+    #expect(standard[.bodyAngleZ]! > 1)
     #expect(wide[.bodyAngleX]! > 1)
-    #expect(wide[.bodyAngleZ]! > 0)
+    #expect(wide[.bodyAngleZ]! > standard[.bodyAngleZ]!)
+}
+
+@Test func tiltedHeadLetsTheHairHangAndAPatSwingsIt() {
+    func settle(tilt: Float, impulse: Float) -> (rest: Float, peak: Float) {
+        let sway = SwaySimulator(channels: SwayChannelSettings.standard.map {
+            var settings = $0; settings.breeze = 0; return settings
+        }, seed: 5)
+        var values = ParameterValues(descriptors: StandardParameters.all)
+        var peak: Float = 0
+        for frame in 0..<(60 * 6) {
+            values.clear()
+            let stroking = frame < 60
+            sway.update(context: MotionContext(time: Double(frame) / 60, deltaTime: 1 / 60, inputs: MotionInputs()),
+                        headAngularVelocity: 0, impulse: stroking ? impulse : 0, headTilt: tilt, values: &values)
+            peak = max(peak, abs(values.resolved()[.hairBackSway]!))
+        }
+        return (values.resolved()[.hairBackSway]!, peak)
+    }
+    // A head rolled clockwise leaves the hanging hair resting further clockwise.
+    #expect(settle(tilt: 8, impulse: 0).rest > 0.3)
+    #expect(settle(tilt: -8, impulse: 0).rest < -0.3)
+    #expect(abs(settle(tilt: 0, impulse: 0).rest) < 0.01)
+    // A stroke swings it well past a small wobble.
+    #expect(settle(tilt: 0, impulse: 1).peak > 0.4)
 }

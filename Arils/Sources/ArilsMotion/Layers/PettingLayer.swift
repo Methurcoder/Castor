@@ -57,7 +57,10 @@ public final class PettingLayer: MotionLayer {
         }
 
         values.add(.touchSquash, squashSpring.step(toward: squashTarget, deltaTime: dt))
-        values.add(.angleZ, tiltSpring.step(toward: tiltTarget, deltaTime: dt))
+        let tilt = tiltSpring.step(toward: tiltTarget, deltaTime: dt)
+        values.add(.angleZ, tilt)
+        // The body gives a little with the hand too, not only the head.
+        values.add(.bodyAngleZ, tilt * 0.3)
         values.add(.bodyY, sinkSpring.step(toward: sinkTarget, deltaTime: dt))
 
         // Content squint + tiny smile while warmth lingers.

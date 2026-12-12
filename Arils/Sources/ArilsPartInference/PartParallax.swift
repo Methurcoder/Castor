@@ -99,7 +99,8 @@ public enum PartParallax {
                 id: hairFrontID, kind: .hairFront, parentID: head.id, rect: rect, pivot: SIMD2(0.5, 0.5),
                 zOrder: 40, mesh: mesh,
                 deformations: [.regionSway(parameter: .hairFrontSway, region: CGRect(x: 0, y: 0, width: 1, height: 1),
-                                           axis: .horizontal, profile: .rampDown, gain: 0.012)]))
+                                           axis: .horizontal, profile: .rampDown,
+                                           gain: swayGain(swing: frontSwing, head: head.rect, layer: rect))]))
             layers[hairFrontID] = texture
             added.append(hairFrontID)
         }
@@ -117,12 +118,16 @@ public enum PartParallax {
             let neckV = Interpolation.clamp(Float((plan.neckY - rect.minY) / max(1, rect.height)), 0...0.9)
             deformations.append(.regionSway(parameter: .hairBackSway,
                                             region: CGRect(x: 0, y: CGFloat(neckV), width: 1, height: CGFloat(1 - neckV)),
-                                            axis: .horizontal, profile: .rampDown, gain: 0.012))
+                                            axis: .horizontal, profile: .rampDown,
+                                            gain: swayGain(swing: backSwing, head: head.rect, layer: rect)))
             rig.parts.append(AvatarPart(id: hairBackID, kind: .hairBack, parentID: bodyID, rect: rect,
                                         pivot: SIMD2(0.5, 0.5), zOrder: -10, mesh: mesh, deformations: deformations))
             layers[hairBackID] = texture
             added.append(hairBackID)
         }
+        // Hair on layers of its own can swing like hair: slower and heavier
+        // than the strips of the standard character.
+        if !added.isEmpty { rig.physics.channels = heavyHair }
         // The back hair now sways on its own layer, not as strips of the body.
         if let index = rig.parts.firstIndex(where: { $0.id == bodyID }) {
             rig.parts[index].deformations.removeAll {
@@ -180,6 +185,22 @@ public enum PartParallax {
                                                              alphaCoverageByPartID: alpha).validatedPoseLimits
         return (RigLayerBuild(rig: rig, plan: build.plan, layers: layers, alphaCoverage: alpha),
                 Summary(addedParts: added, pivotDepth: pivot, largestShift: largest))
+    }
+
+    /// Largest sideways swing of the hair tips, as a fraction of the head's width.
+    static let frontSwing: Float = 0.045
+    static let backSwing: Float = 0.11
+    /// The hair physics for the part layers: the back hair a slow, loose
+    /// pendulum, the fringe a little quicker; both driven harder by the head.
+    static let heavyHair: [SwayChannel] = [
+        SwayChannel(output: .hairFrontSway, frequency: 1.35, dampingRatio: 0.22, headDrive: 1.2, breeze: 0.25),
+        SwayChannel(output: .hairBackSway, frequency: 0.8, dampingRatio: 0.18, headDrive: 1.7, breeze: 0.35),
+    ]
+
+    /// `regionSway` gain (a fraction of the layer's width) for a swing that is
+    /// a fraction of the head's width, whatever the layer's size.
+    static func swayGain(swing: Float, head: CGRect, layer: CGRect) -> Float {
+        min(0.25, swing * Float(head.width) / Float(max(1, layer.width)))
     }
 
     private static func origin(_ rect: CGRect) -> (x: Int, y: Int) {

@@ -11,6 +11,44 @@ func markers(_ file: String?, prepared: PreparedPortableRig) throws -> PortableF
     if let file { return try JSONDecoder().decode(PortableFaceLayout.self, from: Data(contentsOf: URL(fileURLWithPath: file))) }
     return LayeredRigging.markers(prepared.face.layout)
 }
+// --pet ARCHIVE.arils OUTDIR: the pointer rests beside the head, strokes across it, then leaves;
+// 4.5 s at 20 frames a second (0000.png …), for checking how hair and body answer a pat.
+if args.count >= 4 && args[1] == "--pet" {
+    do {
+        let archive = try AvatarArchive(data: Data(contentsOf: URL(fileURLWithPath: args[2])))
+        let directory = URL(fileURLWithPath: args[3])
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let player = PetPlayer(archive: archive)
+        let width = archive.rig.imageWidth, height = archive.rig.imageHeight
+        guard let head = archive.rig.firstPart(ofKind: .head)?.rect else { print("error: no head"); exit(1) }
+        let rest = SIMD2(Float(head.maxX + head.width * 0.6), Float(head.midY))
+        let fps = 20.0
+        for frame in 0..<90 {
+            let t = Double(frame) / fps
+            let point: SIMD2<Float>
+            if t < 0.8 { point = rest }
+            else if t < 2.6 {
+                // Three strokes across the top of the head.
+                let phase = Float((t - 0.8) / 0.6) * .pi
+                point = SIMD2(Float(head.midX) + Float(head.width) * 0.35 * cos(phase), Float(head.minY + head.height * 0.25))
+            } else { point = rest }
+            player.pointerMoved(to: point, canvasWidth: width, canvasHeight: height, time: t)
+            var canvas = PetCanvas(width: width, height: height)
+            player.render(into: &canvas, time: t)
+            var rgba = [UInt8](repeating: 0, count: width * height * 4)
+            for i in 0..<(width * height) {
+                let a = Int(canvas.bgra[i * 4 + 3])
+                for (to, from) in [(0, 2), (1, 1), (2, 0)] {
+                    rgba[i * 4 + to] = a == 0 ? 0 : UInt8(min(255, (Int(canvas.bgra[i * 4 + from]) * 255 + a / 2) / a))
+                }
+                rgba[i * 4 + 3] = UInt8(a)
+            }
+            try PortableRigImage(width: width, height: height, rgba: rgba).pngData()
+                .write(to: directory.appendingPathComponent(String(format: "%04d.png", frame)))
+        }
+        exit(0)
+    } catch { print("error: \(error.localizedDescription)"); exit(1) }
+}
 // --frames ARCHIVE.arils OUTDIR [YAW]: the character turned to its yaw limits (or ±YAW degrees past them,
 // for checks), halfway, and its pitch limits (0.png … 6.png).
 if args.count >= 4 && args[1] == "--frames" {
@@ -69,7 +107,7 @@ do {
         output = URL(fileURLWithPath: args[2])
         for warning in prepared.warnings { print(warning) }
     } else {
-        print("usage: pet-rig INPUT.png OUTPUT.arils|OUTPUT.json [MARKERS.json] [--see-through]\n       pet-rig --quality FRONT.png SIDE.png OUTPUT FRONT_MARKERS.json SIDE_MARKERS.json [--left]\n       pet-rig --frames ARCHIVE.arils OUTDIR [YAW]")
+        print("usage: pet-rig INPUT.png OUTPUT.arils|OUTPUT.json [MARKERS.json] [--see-through]\n       pet-rig --quality FRONT.png SIDE.png OUTPUT FRONT_MARKERS.json SIDE_MARKERS.json [--left]\n       pet-rig --frames ARCHIVE.arils OUTDIR [YAW]\n       pet-rig --pet ARCHIVE.arils OUTDIR")
         exit(1)
     }
     let data: Data
