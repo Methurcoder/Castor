@@ -11,7 +11,8 @@ func markers(_ file: String?, prepared: PreparedPortableRig) throws -> PortableF
     if let file { return try JSONDecoder().decode(PortableFaceLayout.self, from: Data(contentsOf: URL(fileURLWithPath: file))) }
     return LayeredRigging.markers(prepared.face.layout)
 }
-// --frames ARCHIVE.arils OUTDIR: the character turned to its yaw limits, halfway, and its pitch limits (0.png … 6.png).
+// --frames ARCHIVE.arils OUTDIR [YAW]: the character turned to its yaw limits (or ±YAW degrees past them,
+// for checks), halfway, and its pitch limits (0.png … 6.png).
 if args.count >= 4 && args[1] == "--frames" {
     do {
         let archive = try AvatarArchive(data: Data(contentsOf: URL(fileURLWithPath: args[2])))
@@ -20,7 +21,11 @@ if args.count >= 4 && args[1] == "--frames" {
         let player = PetPlayer(archive: archive)
         let width = archive.rig.imageWidth, height = archive.rig.imageHeight
         // At the limits the player allows this character, and halfway.
-        let limits = archive.rig.validatedPoseLimits
+        var limits = archive.rig.validatedPoseLimits
+        if args.count >= 5, let yaw = Float(args[4]), yaw > 0 {
+            limits.minimumYawDegrees = -yaw
+            limits.maximumYawDegrees = yaw
+        }
         let poses: [(Float, Float)] = [(limits.minimumYawDegrees, 0), (limits.minimumYawDegrees / 2, 0), (0, 0),
                                        (limits.maximumYawDegrees / 2, 0), (limits.maximumYawDegrees, 0),
                                        (0, limits.maximumPitchDegrees), (0, limits.minimumPitchDegrees)]
@@ -64,7 +69,7 @@ do {
         output = URL(fileURLWithPath: args[2])
         for warning in prepared.warnings { print(warning) }
     } else {
-        print("usage: pet-rig INPUT.png OUTPUT.arils|OUTPUT.json [MARKERS.json] [--see-through]\n       pet-rig --quality FRONT.png SIDE.png OUTPUT FRONT_MARKERS.json SIDE_MARKERS.json [--left]\n       pet-rig --frames ARCHIVE.arils OUTDIR")
+        print("usage: pet-rig INPUT.png OUTPUT.arils|OUTPUT.json [MARKERS.json] [--see-through]\n       pet-rig --quality FRONT.png SIDE.png OUTPUT FRONT_MARKERS.json SIDE_MARKERS.json [--left]\n       pet-rig --frames ARCHIVE.arils OUTDIR [YAW]")
         exit(1)
     }
     let data: Data
