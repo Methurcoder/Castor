@@ -41,16 +41,18 @@ enum ArilsRiggingPipelines {
     /// review, the Quality pair check, and the archive build all see the same
     /// estimator order and cannot disagree about where the face is.
     static func make(
-        occlusionInpainter: (any OcclusionInpaintingProviding)? = nil
+        occlusionInpainter: (any OcclusionInpaintingProviding)? = nil,
+        layerRefiner: (any RigLayerRefining)? = nil
     ) -> AutoRigPipeline {
         guard AnimeFaceLandmarksSettingsStore.isEnabled else {
-            return AutoRigPipeline(occlusionInpainter: occlusionInpainter)
+            return AutoRigPipeline(occlusionInpainter: occlusionInpainter, layerRefiner: layerRefiner)
         }
         // The landmark model leads; when it cannot read the face (photos,
         // unusual proportions) Apple Vision takes over before the heuristic.
         return AutoRigPipeline(
             faceEstimator: AnimeFirstFaceEstimator(),
-            occlusionInpainter: occlusionInpainter
+            occlusionInpainter: occlusionInpainter,
+            layerRefiner: layerRefiner
         )
     }
 }

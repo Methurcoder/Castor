@@ -1,0 +1,535 @@
+import ArilsRigPortable
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
+import Foundation
+#if canImport(simd)
+import simd
+#endif
+
+/// The 2.5D head turn from the parts: the standard character keeps its layers,
+/// blink, mouth and sway, and the parts add what a flat picture lacks.
+///
+/// - Front hair (with headwear) and back hair become layers of their own. The
+///   pixels they covered on the standard layers take the colour of the parts
+///   behind them (the face under the fringe, the shoulders behind the hair),
+///   so a turn reveals what was hidden instead of a copy of the hair.
+/// - Every layer gets a warp on the head turn that moves each point by how far
+///   in front of or behind the face it sits, as the 3D lab's "follow" view
+///   does (`lab/seethrough_site/static/app.js`, `glDraw`): the near fringe
+///   moves with the turn, the back hair against it, the body a little.
+public enum PartParallax {
+    public static let hairFrontID = "hairFrontParts"
+    public static let hairBackID = "hairBackParts"
+
+    public struct Settings: Sendable, Equatable {
+        /// Shift at a full turn and one unit of depth, as a fraction of the canvas width.
+        public var amplitude: Float = 0.07
+        /// Vertical shift relative to the horizontal one.
+        public var verticalRatio: Float = 0.6
+        /// Depth difference from the face beyond which nothing moves further,
+        /// so the back hair does not come loose.
+        public var depthLimit: Float = 0.3
+        /// Head angle (degrees) that counts as a full turn.
+        public var fullTurnDegrees: Float = 30
+
+        public init() {}
+
+        /// How much of the turn a part follows: the head 1, the neck 0.6, the collar 0.4, the rest 0.2.
+        public static func motionWeight(_ tag: String) -> Float {
+            if headGroup.contains(tag) { return 1 }
+            switch tag {
+            case "neck": return 0.6
+            case "neckwear": return 0.4
+            default: return 0.2
+            }
+        }
+    }
+
+    static let headGroup: Set<String> = [
+        "head", "ears", "earwear", "face", "nose", "mouth", "eyewhite", "irides", "eyelash", "eyebrow",
+        "eyewear", "front hair", "headwear", "back hair",
+    ]
+    static let frontTags: Set<String> = ["front hair", "headwear"]
+    static let backTags: Set<String> = ["back hair"]
+    /// Parts the standard head layer has cut out and repaired (they blink or open).
+    static let featureTags: Set<String> = ["eyewhite", "irides", "eyelash", "mouth"]
+
+    /// What changed, for logs and checks.
+    public struct Summary: Sendable, Equatable {
+        public var addedParts: [String]
+        public var pivotDepth: Float
+        /// Largest shift at a full turn, in picture pixels, per part ID.
+        public var largestShift: [String: Float]
+    }
+
+    /// The build with the part layers and the depth warp, or nil when the
+    /// parts do not fit it (the standard build should then be kept).
+    public static func apply(to build: RigLayerBuild, source: Bitmap, parts: PartLayers, depth: PartDepthMap,
+                             drawOrder: [String], settings: Settings = Settings(),
+                             poseSweep: PoseSweepPlan = .supportedHead) -> (build: RigLayerBuild, summary: Summary)? {
+        guard parts.mapping.sourceWidth == source.width, parts.mapping.sourceHeight == source.height,
+              build.rig.imageWidth == source.width, build.rig.imageHeight == source.height,
+              let head = build.rig.firstPart(ofKind: .head), let bodyID = head.parentID,
+              build.rig.part(withID: bodyID) != nil, build.rig.part(withID: hairFrontID) == nil,
+              build.rig.part(withID: hairBackID) == nil else { return nil }
+        let canvas = CanvasPlanes(parts: parts, drawOrder: drawOrder, depth: depth)
+        let pivot = depth.means["face"] ?? FixedPartDepth.defaults["face"] ?? 0.5
+
+        var layers = build.layers
+        var rig = build.rig
+        let followRig = rig
+        let ownership = HeadRegionProfile(plan: build.plan)
+
+        // 1. Take the hair off the standard layers.
+        for part in rig.parts {
+            guard let texture = layers[part.id], part.id != "mouthCavity" else { continue }
+            let kind: Replacement = part.id == bodyID ? .body : part.id == head.id ? .head : .all
+            layers[part.id] = canvas.removingHair(texture, origin: origin(part.rect), source: source, kind: kind,
+                                                  ownership: kind == .body ? ownership : nil)
+        }
+
+        // 2. The hair layers.
+        var added: [String] = []
+        if let (rect, texture) = canvas.layer(.front, source: source) {
+            let mesh = gridMesh(rect)
+            rig.parts.append(AvatarPart(
+                id: hairFrontID, kind: .hairFront, parentID: head.id, rect: rect, pivot: SIMD2(0.5, 0.5),
+                zOrder: 40, mesh: mesh,
+                deformations: [.regionSway(parameter: .hairFrontSway, region: CGRect(x: 0, y: 0, width: 1, height: 1),
+                                           axis: .horizontal, profile: .rampDown, gain: 0.012)]))
+            layers[hairFrontID] = texture
+            added.append(hairFrontID)
+        }
+        if let (rect, texture) = canvas.layer(.back, source: source) {
+            let mesh = gridMesh(rect)
+            let plan = build.plan
+            // Next to the head the hair turns with it; toward the shoulders it stays with the body.
+            let weights = mesh.vertices.map { point in
+                1 - Interpolation.smoothstep(Float(plan.mouthRect.maxY), Float(plan.neckY + plan.headRect.height * 0.5),
+                                             point.y)
+            }
+            var deformations = BindingSynthesizer.headFollowKeyforms(rig: followRig, mesh: mesh, weights: weights) ?? []
+            let neckV = Interpolation.clamp(Float((plan.neckY - rect.minY) / max(1, rect.height)), 0...0.9)
+            deformations.append(.regionSway(parameter: .hairBackSway,
+                                            region: CGRect(x: 0, y: CGFloat(neckV), width: 1, height: CGFloat(1 - neckV)),
+                                            axis: .horizontal, profile: .rampDown, gain: 0.012))
+            rig.parts.append(AvatarPart(id: hairBackID, kind: .hairBack, parentID: bodyID, rect: rect,
+                                        pivot: SIMD2(0.5, 0.5), zOrder: -10, mesh: mesh, deformations: deformations))
+            layers[hairBackID] = texture
+            added.append(hairBackID)
+        }
+        // The back hair now sways on its own layer, not as strips of the body.
+        if let index = rig.parts.firstIndex(where: { $0.id == bodyID }) {
+            rig.parts[index].deformations.removeAll {
+                if case .regionSway(.hairBackSway, _, _, _, _) = $0 { true } else { false }
+            }
+        }
+
+        // 3. The depth warp on the head turn, on every layer.
+        let amplitude = settings.amplitude * Float(parts.width) * Float(parts.mapping.paddedWidth)
+            / Float(parts.mapping.canvasWidth)
+        let descriptors = Dictionary(rig.parameters.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        func turnValues(_ id: ParameterID) -> [Float] {
+            guard let d = descriptors[id], d.maximum > d.minimum else { return [-settings.fullTurnDegrees, 0, settings.fullTurnDegrees] }
+            return Array(Set([d.minimum, d.defaultValue, d.maximum])).sorted()
+        }
+        let xs = turnValues(.angleX), ys = turnValues(.angleY)
+        var largest: [String: Float] = [:]
+        for index in rig.parts.indices {
+            let part = rig.parts[index]
+            guard layers[part.id] != nil else { continue }
+            let group: Group = part.id == hairFrontID ? .front : part.id == hairBackID ? .back : .rest
+            let reach = cellReach(part)
+            let shifts = part.mesh.vertices.map { vertex -> Float in
+                let (z, weight) = canvas.depth(group, sourcePoint: vertex, reach: reach)
+                return min(max(pivot - z, -settings.depthLimit), settings.depthLimit) * weight * amplitude
+            }
+            largest[part.id] = shifts.map(abs).max() ?? 0
+            guard shifts.contains(where: { abs($0) > 0.05 }) else { continue }
+            let keys = xs.flatMap { x in
+                ys.map { y in
+                    let tx = x / settings.fullTurnDegrees, ty = y / settings.fullTurnDegrees
+                    return WarpKeyformKey(parameterXValue: x, parameterYValue: y,
+                                          vertexOffsets: shifts.map { SIMD2($0 * tx, -$0 * ty * settings.verticalRatio) })
+                }
+            }
+            rig.parts[index].deformations.append(.warpKeyform(parameterX: .angleX, parameterY: .angleY, keys: keys))
+        }
+
+        let alpha = layers.mapValues { $0.alphaPlane() }
+        rig.validatedPoseLimits = PoseSweepValidator.validate(rig: rig, plan: poseSweep,
+                                                             alphaCoverageByPartID: alpha).validatedPoseLimits
+        return (RigLayerBuild(rig: rig, plan: build.plan, layers: layers, alphaCoverage: alpha),
+                Summary(addedParts: added, pivotDepth: pivot, largestShift: largest))
+    }
+
+    private static func origin(_ rect: CGRect) -> (x: Int, y: Int) {
+        (max(0, Int(rect.minX)), max(0, Int(rect.minY)))
+    }
+
+    private static func gridMesh(_ rect: CGRect) -> DeformableMesh {
+        let columns = 16
+        let rows = min(max(Int((16 * rect.height / max(1, rect.width)).rounded()), 4), 40)
+        return .grid(rect: rect, columns: columns, rows: rows)
+    }
+
+    /// Half a mesh cell, the area a vertex's depth is averaged over.
+    private static func cellReach(_ part: AvatarPart) -> Float {
+        let columns = max(1, part.mesh.columns), rows = max(1, part.mesh.rows)
+        return max(2, min(Float(part.rect.width) / Float(columns), Float(part.rect.height) / Float(rows)) / 2)
+    }
+
+    enum Replacement { case head, body, all }
+    enum Group { case front, back, rest }
+}
+
+public extension PartDecomposer {
+    /// `build` with the part layers and the depth warp (`PartParallax`).
+    /// `parts` are reused when the hidden-area repair already split this
+    /// picture (with `keepsDepthInput` for a depth model); a depth model that
+    /// fails falls back to the fixed depths. Nil when the parts do not fit.
+    func parallax(_ build: RigLayerBuild, source: Bitmap, subjectMask: FloatPlane?, parts: PartLayers? = nil,
+                  depth: any PartDepthEstimating, settings: PartParallax.Settings = PartParallax.Settings(),
+                  isCancelled: @Sendable () -> Bool = { false })
+        throws -> (build: RigLayerBuild, summary: PartParallax.Summary, depthSource: PartDepthSource)? {
+        let needsInput = depth.source == .model
+        let parts = try parts.flatMap { needsInput && $0.depthInput == nil ? nil : $0 }
+            ?? decompose(rgba: Self.straightRGBA(source, subjectMask: subjectMask), width: source.width,
+                         height: source.height, keepsDepthInput: needsInput, isCancelled: isCancelled)
+        let map = try (try? depth.estimate(parts)) ?? FixedPartDepth().estimate(parts)
+        guard let result = PartParallax.apply(to: build, source: source, parts: parts, depth: map,
+                                              drawOrder: description.drawOrder, settings: settings) else { return nil }
+        return (result.build, result.summary, map.source)
+    }
+}
+
+/// The parts composited on the decomposition canvas, once per picture.
+struct CanvasPlanes {
+    let width: Int
+    let height: Int
+    let mapping: PartCanvasMapping
+    /// Premultiplied RGBA, 4 floats a pixel.
+    var front: [Float], back: [Float]
+    /// Everything but the hair; without the features the head layer cut out; only what is behind the head.
+    var rest: [Float], restHead: [Float], restBacking: [Float]
+    /// How much of the pixel's colour comes from the front and from the back hair.
+    var visibleFront: [Float], visibleBack: [Float]
+    /// 1 near what shows of the parts that are not hair, 0 further out: the
+    /// parts guess wide under the hair (a cheek past the jaw line), and only a
+    /// short reach of that guess looks right when the hair moves away.
+    var nearShown: [Float]
+    /// Depth statistics on a coarser grid: per group, (Σ w·z, Σ w·weight, Σ w).
+    let gridStep = 4
+    let gridWidth: Int, gridHeight: Int
+    var stats: [PartParallax.Group: [SIMD3<Float>]] = [:]
+    var fallback: [PartParallax.Group: (z: Float, weight: Float)] = [:]
+
+    init(parts: PartLayers, drawOrder: [String], depth: PartDepthMap) {
+        width = parts.width
+        height = parts.height
+        mapping = parts.mapping
+        let n = width * height
+        let order = drawOrder.filter { $0 != "head" && parts.tags.contains($0) }
+        let layers = Self.hiddenColoursFromShown(order.map { parts.layer($0)! }, width: width, height: height)
+        let isFront = order.map { PartParallax.frontTags.contains($0) }
+        let isBack = order.map { PartParallax.backTags.contains($0) }
+        let isFeature = order.map { PartParallax.featureTags.contains($0) }
+        let isBacking = order.map { !PartModelDescription.headParts.contains($0) }
+        front = [Float](repeating: 0, count: n * 4)
+        back = front; rest = front; restHead = front; restBacking = front
+        visibleFront = [Float](repeating: 0, count: n)
+        visibleBack = visibleFront
+        nearShown = visibleFront
+        for i in 0..<n {
+            var f = SIMD4<Float>.zero, b = f, r = f, rh = f, rb = f
+            for k in order.indices {
+                let layer = layers[k]
+                let a = Float(layer[i * 4 + 3]) / 255
+                guard a > 0 else { continue }
+                let p = SIMD4(Float(layer[i * 4]) / 255 * a, Float(layer[i * 4 + 1]) / 255 * a,
+                              Float(layer[i * 4 + 2]) / 255 * a, a)
+                if isFront[k] { f = p + f * (1 - a); continue }
+                if isBack[k] { b = p + b * (1 - a); continue }
+                r = p + r * (1 - a)
+                if !isFeature[k] { rh = p + rh * (1 - a) }
+                if isBacking[k] { rb = p + rb * (1 - a) }
+            }
+            for c in 0..<4 {
+                front[i * 4 + c] = f[c]; back[i * 4 + c] = b[c]; rest[i * 4 + c] = r[c]
+                restHead[i * 4 + c] = rh[c]; restBacking[i * 4 + c] = rb[c]
+            }
+            var through: Float = 1, vf: Float = 0, vb: Float = 0
+            for k in order.indices.reversed() {
+                let a = Float(layers[k][i * 4 + 3]) / 255
+                guard a > 0 else { continue }
+                if isFront[k] { vf += through * a }
+                if isBack[k] { vb += through * a }
+                through *= 1 - a
+            }
+            visibleFront[i] = vf
+            visibleBack[i] = vb
+            nearShown[i] = 1 - vf - vb - through > 0.5 ? 1 : 0
+        }
+
+        let reach = max(2, height / 50)
+        nearShown = Self.boxBlur(Self.dilated(nearShown, width: width, height: height, radius: reach),
+                                 width: width, height: height, channels: 1, radius: max(1, reach / 2))
+
+        // Depth: each group's visible parts, weighted by how much of them shows.
+        gridWidth = (width + gridStep - 1) / gridStep
+        gridHeight = (height + gridStep - 1) / gridStep
+        let gn = gridWidth * gridHeight
+        var planes: [[Float]] = []
+        for tag in order {
+            planes.append(depth.canvasPlane(tag, canvasWidth: gridWidth, canvasHeight: gridHeight)
+                ?? [Float](repeating: depth.means[tag] ?? FixedPartDepth.unknownDepth, count: gn))
+        }
+        let weights = order.map(PartParallax.Settings.motionWeight)
+        var fs = [SIMD3<Float>](repeating: .zero, count: gn), bs = fs, rs = fs
+        for gy in 0..<gridHeight {
+            for gx in 0..<gridWidth {
+                let x = min(width - 1, Int((Float(gx) + 0.5) * Float(width) / Float(gridWidth)))
+                let y = min(height - 1, Int((Float(gy) + 0.5) * Float(height) / Float(gridHeight)))
+                let i = y * width + x, g = gy * gridWidth + gx
+                var tf: Float = 1, tb: Float = 1, tr: Float = 1
+                for k in order.indices.reversed() {
+                    let a = Float(layers[k][i * 4 + 3]) / 255
+                    guard a > 0 else { continue }
+                    let z = planes[k][g]
+                    if isFront[k] {
+                        let w = tf * a; tf *= 1 - a
+                        fs[g] += SIMD3(w * z, w * weights[k], w)
+                    } else if isBack[k] {
+                        let w = tb * a; tb *= 1 - a
+                        bs[g] += SIMD3(w * z, w * weights[k], w)
+                    } else {
+                        let w = tr * a; tr *= 1 - a
+                        rs[g] += SIMD3(w * z, w * weights[k], w)
+                    }
+                }
+            }
+        }
+        stats = [.front: fs, .back: bs, .rest: rs]
+        for (group, values) in stats {
+            let sum = values.reduce(SIMD3<Float>.zero, +)
+            fallback[group] = sum.z > 0 ? (sum.x / sum.z, sum.y / sum.z) : (FixedPartDepth.unknownDepth, 0.2)
+        }
+    }
+
+    /// Continuous canvas pixel coordinates (centres at integers) of a picture point.
+    func canvasPoint(_ p: SIMD2<Float>) -> SIMD2<Float> {
+        SIMD2((p.x - Float(mapping.cropX) + Float(mapping.padX)) * Float(mapping.canvasWidth) / Float(mapping.paddedWidth) - 0.5,
+              (p.y - Float(mapping.cropY) + Float(mapping.padY)) * Float(mapping.canvasHeight) / Float(mapping.paddedHeight) - 0.5)
+    }
+
+    /// Depth and motion weight of a group around a picture point (`reach` picture pixels).
+    func depth(_ group: PartParallax.Group, sourcePoint: SIMD2<Float>, reach: Float) -> (z: Float, weight: Float) {
+        let c = canvasPoint(sourcePoint)
+        let scale = Float(mapping.canvasWidth) / Float(mapping.paddedWidth) / Float(gridStep)
+        let gx = (c.x + 0.5) / Float(gridStep) - 0.5, gy = (c.y + 0.5) / Float(gridStep) - 0.5
+        let r = max(0.5, reach * scale)
+        let x0 = max(0, Int((gx - r).rounded(.down))), x1 = min(gridWidth - 1, Int((gx + r).rounded(.up)))
+        let y0 = max(0, Int((gy - r).rounded(.down))), y1 = min(gridHeight - 1, Int((gy + r).rounded(.up)))
+        let values = stats[group]!
+        var sum = SIMD3<Float>.zero
+        if x0 <= x1, y0 <= y1 {
+            for y in y0...y1 { for x in x0...x1 { sum += values[y * gridWidth + x] } }
+        }
+        let fallback = fallback[group]!
+        guard sum.z > 0.05 else { return fallback }
+        // Thin coverage blends toward the group's own average.
+        let t = min(1, sum.z / 1)
+        return (fallback.z + (sum.x / sum.z - fallback.z) * t, fallback.weight + (sum.y / sum.z - fallback.weight) * t)
+    }
+
+    /// Each part's hidden area coloured like the same part where it shows
+    /// nearby (a wide normalized blur of its visible colour). The parts' own
+    /// guess for what is hidden leans toward what covers it: back hair behind
+    /// the face comes out face-coloured, the neck under the chin blushes.
+    static func hiddenColoursFromShown(_ layers: [[UInt8]], width: Int, height: Int) -> [[UInt8]] {
+        let n = width * height
+        var result = layers
+        var through = [Float](repeating: 1, count: n)
+        let radius = max(2, height / 24)
+        // Front to back, so `through` is what reaches each part.
+        for k in layers.indices.reversed() {
+            let layer = layers[k]
+            var shownFraction = [Float](repeating: 0, count: n)
+            var weighted = [Float](repeating: 0, count: n * 4)
+            var hidden = false
+            for i in 0..<n {
+                let a = Float(layer[i * 4 + 3]) / 255
+                guard a > 0 else { continue }
+                let f = through[i]
+                shownFraction[i] = f
+                through[i] *= 1 - a
+                if f < 0.95 { hidden = true }
+                guard f > 0.5 else { continue }
+                let w = a * f
+                for c in 0..<3 { weighted[i * 4 + c] = Float(layer[i * 4 + c]) / 255 * w }
+                weighted[i * 4 + 3] = w
+            }
+            guard hidden else { continue }
+            for _ in 0..<2 { weighted = boxBlur(weighted, width: width, height: height, channels: 4, radius: radius) }
+            var out = layer
+            for i in 0..<n where layer[i * 4 + 3] > 0 && shownFraction[i] < 0.999 {
+                let w = weighted[i * 4 + 3]
+                guard w > 0.001 else { continue }
+                let f = shownFraction[i]
+                for c in 0..<3 {
+                    let own = Float(layer[i * 4 + c]) / 255, spread = weighted[i * 4 + c] / w
+                    out[i * 4 + c] = UInt8(min(max((own * f + spread * (1 - f)) * 255 + 0.5, 0), 255))
+                }
+            }
+            result[k] = out
+        }
+        return result
+    }
+
+    static func boxBlur(_ plane: [Float], width: Int, height: Int, channels: Int, radius: Int) -> [Float] {
+        func pass(_ input: [Float], count: Int, lines: Int, index: (Int, Int) -> Int) -> [Float] {
+            var out = input
+            var prefix = [Float](repeating: 0, count: count + 1)
+            for line in 0..<lines {
+                for c in 0..<channels {
+                    for i in 0..<count { prefix[i + 1] = prefix[i] + input[index(line, i) * channels + c] }
+                    for i in 0..<count {
+                        let lo = max(0, i - radius), hi = min(count, i + radius + 1)
+                        out[index(line, i) * channels + c] = (prefix[hi] - prefix[lo]) / Float(hi - lo)
+                    }
+                }
+            }
+            return out
+        }
+        let rows = pass(plane, count: width, lines: height) { line, i in line * width + i }
+        return pass(rows, count: height, lines: width) { line, i in i * width + line }
+    }
+
+    /// Max filter (a square of `radius`), rows then columns.
+    static func dilated(_ plane: [Float], width: Int, height: Int, radius: Int) -> [Float] {
+        func pass(_ input: [Float], count: Int, lines: Int, index: (Int, Int) -> Int) -> [Float] {
+            var out = input
+            for line in 0..<lines {
+                // Distance to the nearest set pixel, forward and back.
+                var last = -Int.max / 2
+                var nearest = [Int](repeating: Int.max / 2, count: count)
+                for i in 0..<count {
+                    if input[index(line, i)] > 0 { last = i }
+                    nearest[i] = i - last
+                }
+                last = Int.max / 2
+                for i in stride(from: count - 1, through: 0, by: -1) {
+                    if input[index(line, i)] > 0 { last = i }
+                    nearest[i] = min(nearest[i], last - i)
+                }
+                for i in 0..<count { out[index(line, i)] = nearest[i] <= radius ? 1 : 0 }
+            }
+            return out
+        }
+        let rows = pass(plane, count: width, lines: height) { line, i in line * width + i }
+        return pass(rows, count: height, lines: width) { line, i in i * width + line }
+    }
+
+    private func sample(_ plane: [Float], channels: Int, _ c: SIMD2<Float>) -> SIMD4<Float> {
+        guard c.x > -1, c.y > -1, c.x < Float(width), c.y < Float(height) else { return .zero }
+        let x0 = Int(c.x.rounded(.down)), y0 = Int(c.y.rounded(.down))
+        let fx = c.x - Float(x0), fy = c.y - Float(y0)
+        var out = SIMD4<Float>.zero
+        for (dy, wy) in [(0, 1 - fy), (1, fy)] {
+            let yy = min(max(y0 + dy, 0), height - 1)
+            for (dx, wx) in [(0, 1 - fx), (1, fx)] {
+                let xx = min(max(x0 + dx, 0), width - 1)
+                let w = wx * wy
+                guard w > 0 else { continue }
+                let i = (yy * width + xx) * channels
+                for k in 0..<channels { out[k] += plane[i + k] * w }
+            }
+        }
+        return out
+    }
+
+    /// `texture` (cut at `origin` of the picture) with the hair's share of
+    /// every pixel replaced by what lies behind the hair.
+    func removingHair(_ texture: Bitmap, origin: (x: Int, y: Int), source: Bitmap, kind: PartParallax.Replacement,
+                      ownership: HeadRegionProfile?) -> Bitmap {
+        var out = texture
+        for ty in 0..<texture.height {
+            for tx in 0..<texture.width {
+                let p = texture.rgba(x: tx, y: ty)
+                guard p.w > 0 else { continue }
+                let sx = origin.x + tx, sy = origin.y + ty
+                let sourceAlpha = source.alpha(x: sx, y: sy)
+                guard sourceAlpha > 0.02 else { continue }
+                let c = canvasPoint(SIMD2(Float(sx) + 0.5, Float(sy) + 0.5))
+                var v = sample(visibleFront, channels: 1, c).x + sample(visibleBack, channels: 1, c).x
+                var behind: SIMD4<Float>
+                let near = sample(nearShown, channels: 1, c).x
+                switch kind {
+                case .head: behind = sample(restHead, channels: 4, c) * near
+                case .all: behind = sample(rest, channels: 4, c) * near
+                case .body:
+                    behind = sample(rest, channels: 4, c) * near
+                    // Inside the head's area the body layer shows only what the
+                    // parts put behind the head (neck, clothes); the standard
+                    // repair there (a blur of the hair) gives way to the back
+                    // hair layer behind it.
+                    let own = Interpolation.smoothstep(0.01, 0.10, ownership?.ownershipWeight(x: CGFloat(sx), y: CGFloat(sy)) ?? 0)
+                    if own > 0 {
+                        v += (1 - v) * own
+                        behind += (sample(restBacking, channels: 4, c) * near - behind) * own
+                    }
+                }
+                v = min(max(v, 0), 1)
+                guard v > 0.002 else { continue }
+                // The layer's own cut (feather, ownership) applies to the replacement too.
+                let coverage = min(1, p.w / sourceAlpha)
+                out.setRGBA(x: tx, y: ty, p * (1 - v) + behind * (v * coverage))
+            }
+        }
+        return out
+    }
+
+    /// The front or back hair as a layer of the picture: its rectangle and texture.
+    func layer(_ group: PartParallax.Group, source: Bitmap) -> (CGRect, Bitmap)? {
+        let plane = group == .front ? front : back
+        let visible = group == .front ? visibleFront : visibleBack
+        var minX = width, minY = height, maxX = -1, maxY = -1
+        var total: Float = 0
+        for y in 0..<height {
+            for x in 0..<width where plane[(y * width + x) * 4 + 3] > 2.0 / 255 {
+                minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+                total += plane[(y * width + x) * 4 + 3]
+            }
+        }
+        // Too little hair to be worth a layer.
+        guard maxX >= minX, total > 64 else { return nil }
+        let sx = Float(mapping.paddedWidth) / Float(mapping.canvasWidth)
+        let sy = Float(mapping.paddedHeight) / Float(mapping.canvasHeight)
+        let x0 = max(0, Int((Float(minX) * sx - Float(mapping.padX) + Float(mapping.cropX)).rounded(.down)) - 2)
+        let y0 = max(0, Int((Float(minY) * sy - Float(mapping.padY) + Float(mapping.cropY)).rounded(.down)) - 2)
+        let x1 = min(source.width, Int((Float(maxX + 1) * sx - Float(mapping.padX) + Float(mapping.cropX)).rounded(.up)) + 2)
+        let y1 = min(source.height, Int((Float(maxY + 1) * sy - Float(mapping.padY) + Float(mapping.cropY)).rounded(.up)) + 2)
+        guard x1 - x0 >= 4, y1 - y0 >= 4 else { return nil }
+        var texture = Bitmap(width: x1 - x0, height: y1 - y0)
+        for y in 0..<texture.height {
+            for x in 0..<texture.width {
+                let c = canvasPoint(SIMD2(Float(x0 + x) + 0.5, Float(y0 + y) + 0.5))
+                var p = sample(plane, channels: 4, c)
+                guard p.w > 0.002 else { continue }
+                // Where the hair shows, its colour comes from the picture at
+                // full resolution; only the hidden part keeps the prediction.
+                // Where the hair shows, its colour comes from the picture at
+                // full resolution.
+                let s = source.rgba(x: x0 + x, y: y0 + y)
+                let shown = min(max(sample(visible, channels: 1, c).x / p.w, 0), 1)
+                if s.w > 0.02, shown > 0 {
+                    let predicted = SIMD3(p.x, p.y, p.z) / p.w, picture = SIMD3(s.x, s.y, s.z) / s.w
+                    p = SIMD4((predicted + (picture - predicted) * shown) * p.w, p.w)
+                }
+                texture.setRGBA(x: x, y: y, p)
+            }
+        }
+        return (CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0), texture)
+    }
+}

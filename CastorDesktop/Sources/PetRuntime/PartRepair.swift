@@ -57,14 +57,32 @@ public enum PortablePartRepair {
     }
 
     /// The picture with the area a turning head reveals filled from the parts
-    /// behind the head, or nil when there is nothing to repair.
-    static func repairedSource(_ prepared: PreparedPortableRig, plan: PartPlan) throws -> Bitmap? {
+    /// behind the head, or nil when there is nothing to repair; and the parts,
+    /// kept for `parallax`.
+    static func repairedSource(_ prepared: PreparedPortableRig, plan: PartPlan) throws -> (image: Bitmap, parts: PartLayers)? {
         guard let mask = LayerFactory.occlusionRepairMask(source: prepared.bitmap, subjectMask: prepared.masks.extraction,
                                                           plan: plan, sharpenMaskEdges: !prepared.maskIsAuthoritative)
         else { return nil }
-        let (repaired, _) = try decomposer().repairBacking(source: prepared.bitmap, repairMask: mask,
-                                                           subjectMask: prepared.masks.extraction,
-                                                           isCancelled: { Task.isCancelled })
-        return repaired
+        let depth = depthEstimator()
+        let (repaired, parts) = try decomposer().repairBacking(source: prepared.bitmap, repairMask: mask,
+                                                               subjectMask: prepared.masks.extraction,
+                                                               keepsDepthInput: depth.source == .model,
+                                                               isCancelled: { Task.isCancelled })
+        return (repaired, parts)
+    }
+
+    /// The 2.5D head turn from the parts (`PartParallax`): front and back hair
+    /// on their own layers and every layer moved by its depth. The standard
+    /// `build` when the component is missing or anything fails.
+    static func parallax(_ build: RigLayerBuild, _ prepared: PreparedPortableRig, parts: PartLayers?) -> RigLayerBuild {
+        do {
+            guard let result = try decomposer().parallax(build, source: prepared.bitmap,
+                                                         subjectMask: prepared.masks.extraction, parts: parts,
+                                                         depth: depthEstimator(), isCancelled: { Task.isCancelled })
+            else { return build }
+            return result.build
+        } catch {
+            return build
+        }
     }
 }

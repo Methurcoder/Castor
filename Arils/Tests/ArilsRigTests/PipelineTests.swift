@@ -1526,6 +1526,38 @@ private struct FailingInpainter: OcclusionInpaintingProviding {
     #expect(avatar.textures["neckSeam"] != nil)
 }
 
+/// Adds a marker part; or fails, to check the build survives it.
+private struct MarkingRefiner: RigLayerRefining {
+    let recorder: InpaintingCallRecorder
+    var fails = false
+
+    func refine(_ build: RigLayerBuild, source: Bitmap, subjectMask: FloatPlane) async throws -> RigLayerBuild {
+        await recorder.record()
+        if fails { throw StubInpaintingError.unavailable }
+        var rig = build.rig
+        let body = try #require(rig.part(withID: "body"))
+        rig.parts.append(AvatarPart(id: "marker", kind: .accessory, parentID: "body", rect: body.rect, zOrder: -1,
+                                    mesh: .grid(rect: body.rect, columns: 1, rows: 1)))
+        var layers = build.layers
+        layers["marker"] = Bitmap(width: 1, height: 1)
+        return RigLayerBuild(rig: rig, plan: build.plan, layers: layers, alphaCoverage: build.alphaCoverage)
+    }
+}
+
+@Test func aLayerRefinerChangesTheSinglePictureBuildAndAFailedOneDoesNot() async throws {
+    let recorder = InpaintingCallRecorder()
+    let refined = try await AutoRigPipeline(layerRefiner: MarkingRefiner(recorder: recorder))
+        .makeAvatar(from: SyntheticCharacter.cgImage())
+    #expect(await recorder.count() == 1)
+    #expect(refined.rig.part(withID: "marker") != nil && refined.textures["marker"] != nil)
+
+    let failing = InpaintingCallRecorder()
+    let kept = try await AutoRigPipeline(layerRefiner: MarkingRefiner(recorder: failing, fails: true))
+        .makeAvatar(from: SyntheticCharacter.cgImage())
+    #expect(await failing.count() == 1)
+    #expect(kept.rig.part(withID: "marker") == nil && kept.rig.parts.count == 7)
+}
+
 @Test func autoRigPipelineProducesCompleteAvatar() async throws {
     let avatar = try await AutoRigPipeline().makeAvatar(from: SyntheticCharacter.cgImage())
     #expect(avatar.rig.imageWidth == SyntheticCharacter.size.width)

@@ -31,13 +31,14 @@ public extension PartDecomposer {
 
     /// The repaired picture: opaque, the source colour everywhere except the
     /// masked pixels the backing parts cover (white in `repairMask`).
-    func repairBacking(source: Bitmap, repairMask: Bitmap, subjectMask: FloatPlane?,
+    func repairBacking(source: Bitmap, repairMask: Bitmap, subjectMask: FloatPlane?, keepsDepthInput: Bool = false,
                        isCancelled: @Sendable () -> Bool = { false }) throws -> (image: Bitmap, parts: PartLayers) {
         guard repairMask.width == source.width, repairMask.height == source.height else {
             throw PartDecompositionError.invalidImage
         }
         let straight = Self.straightRGBA(source, subjectMask: subjectMask)
-        let parts = try decompose(rgba: straight, width: source.width, height: source.height, isCancelled: isCancelled)
+        let parts = try decompose(rgba: straight, width: source.width, height: source.height,
+                                  keepsDepthInput: keepsDepthInput, isCancelled: isCancelled)
         return (Self.repaired(source: source, repairMask: repairMask, parts: parts, backing: backingTags), parts)
     }
 

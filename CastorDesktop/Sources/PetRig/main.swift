@@ -11,6 +11,40 @@ func markers(_ file: String?, prepared: PreparedPortableRig) throws -> PortableF
     if let file { return try JSONDecoder().decode(PortableFaceLayout.self, from: Data(contentsOf: URL(fileURLWithPath: file))) }
     return LayeredRigging.markers(prepared.face.layout)
 }
+// --frames ARCHIVE.arils OUTDIR: the character turned to its yaw limits, halfway, and its pitch limits (0.png … 6.png).
+if args.count >= 4 && args[1] == "--frames" {
+    do {
+        let archive = try AvatarArchive(data: Data(contentsOf: URL(fileURLWithPath: args[2])))
+        let directory = URL(fileURLWithPath: args[3])
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let player = PetPlayer(archive: archive)
+        let width = archive.rig.imageWidth, height = archive.rig.imageHeight
+        // At the limits the player allows this character, and halfway.
+        let limits = archive.rig.validatedPoseLimits
+        let poses: [(Float, Float)] = [(limits.minimumYawDegrees, 0), (limits.minimumYawDegrees / 2, 0), (0, 0),
+                                       (limits.maximumYawDegrees / 2, 0), (limits.maximumYawDegrees, 0),
+                                       (0, limits.maximumPitchDegrees), (0, limits.minimumPitchDegrees)]
+        for (index, (yaw, pitch)) in poses.enumerated() {
+            player.parameterOverrides = [.angleX: yaw, .angleY: pitch, .angleZ: 0, .bodyAngleX: 0, .bodyAngleZ: 0,
+                                         .eyeLeftOpen: 1, .eyeRightOpen: 1, .eyeBallX: 0, .eyeBallY: 0, .mouthOpen: 0]
+            var canvas = PetCanvas(width: width, height: height)
+            player.render(into: &canvas, time: 0)
+            var rgba = [UInt8](repeating: 0, count: width * height * 4)
+            for i in 0..<(width * height) {
+                let a = Int(canvas.bgra[i * 4 + 3])
+                for (to, from) in [(0, 2), (1, 1), (2, 0)] {
+                    rgba[i * 4 + to] = a == 0 ? 0 : UInt8(min(255, (Int(canvas.bgra[i * 4 + from]) * 255 + a / 2) / a))
+                }
+                rgba[i * 4 + 3] = UInt8(a)
+            }
+            try PortableRigImage(width: width, height: height, rgba: rgba).pngData()
+                .write(to: directory.appendingPathComponent("\(index).png"))
+        }
+        print("parts: " + archive.rig.parts.sorted { $0.zOrder < $1.zOrder }.map(\.id).joined(separator: " "))
+        print("pose limits: \(limits)")
+        exit(0)
+    } catch { print("error: \(error.localizedDescription)"); exit(1) }
+}
 do {
     let source: PortableRigImage, asset: PetAsset, output: URL
     if args.count >= 7 && args[1] == "--quality" {
@@ -30,7 +64,7 @@ do {
         output = URL(fileURLWithPath: args[2])
         for warning in prepared.warnings { print(warning) }
     } else {
-        print("usage: pet-rig INPUT.png OUTPUT.arils|OUTPUT.json [MARKERS.json] [--see-through]\n       pet-rig --quality FRONT.png SIDE.png OUTPUT FRONT_MARKERS.json SIDE_MARKERS.json [--left]")
+        print("usage: pet-rig INPUT.png OUTPUT.arils|OUTPUT.json [MARKERS.json] [--see-through]\n       pet-rig --quality FRONT.png SIDE.png OUTPUT FRONT_MARKERS.json SIDE_MARKERS.json [--left]\n       pet-rig --frames ARCHIVE.arils OUTDIR")
         exit(1)
     }
     let data: Data

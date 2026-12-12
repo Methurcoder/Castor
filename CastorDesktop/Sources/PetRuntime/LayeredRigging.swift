@@ -1,4 +1,5 @@
 import ArilsCore
+import ArilsPartInference
 import ArilsPlayer
 import ArilsRigPortable
 import Foundation
@@ -143,7 +144,9 @@ public enum LayeredRigging {
     public enum HiddenRepair: String, Sendable {
         /// Arils' own repair from the nearby colours.
         case standard
-        /// The optional 3D component's parts (See-through). Falls back to
+        /// The optional 3D component's parts (See-through): they fill the
+        /// hidden areas, put the front and back hair on layers of their own
+        /// and move every layer by its depth as the head turns. Falls back to
         /// `standard` when the component is missing or fails.
         case seeThrough
     }
@@ -154,13 +157,17 @@ public enum LayeredRigging {
         let plan = PartPlanner.plan(layout: faceLayout(markers, estimated: prepared.face.layout),
                                     subjectMask: prepared.masks.analysis,
                                     imageWidth: prepared.bitmap.width, imageHeight: prepared.bitmap.height)
-        var inpaintedSource: Bitmap?
+        var repaired: (image: Bitmap, parts: PartLayers)?
         if repair == .seeThrough {
-            inpaintedSource = try? PortablePartRepair.repairedSource(prepared, plan: plan)
+            repaired = try? PortablePartRepair.repairedSource(prepared, plan: plan)
             try Task.checkCancellation()
         }
-        return RigLayerBuilder.build(source: prepared.bitmap, extractionMask: prepared.masks.extraction, plan: plan,
-            maskIsAuthoritative: prepared.maskIsAuthoritative, inpaintedSource: inpaintedSource)
+        let build = RigLayerBuilder.build(source: prepared.bitmap, extractionMask: prepared.masks.extraction, plan: plan,
+            maskIsAuthoritative: prepared.maskIsAuthoritative, inpaintedSource: repaired?.image)
+        guard repair == .seeThrough, PortablePartRepair.isAvailable else { return build }
+        let layered = PortablePartRepair.parallax(build, prepared, parts: repaired?.parts)
+        try Task.checkCancellation()
+        return layered
     }
 
     public static func build(_ prepared: PreparedPortableRig, markers: PortableFaceLayout,

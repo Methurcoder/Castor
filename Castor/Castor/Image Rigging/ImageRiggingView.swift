@@ -1306,7 +1306,7 @@ struct ImageRiggingView: View {
         }
         if usesInstalledParts {
             let parts = PartRepairInpainter()
-            return (ArilsRiggingPipelines.make(occlusionInpainter: parts), parts)
+            return (ArilsRiggingPipelines.make(occlusionInpainter: parts, layerRefiner: parts), parts)
         }
         let client = SeeThroughInpainting.makeClient()
         return (ArilsRiggingPipelines.make(occlusionInpainter: client), client)
@@ -1325,6 +1325,9 @@ struct ImageRiggingView: View {
                 "See-through を使えなかったため、標準の補修で作りました。",
                 "See-through was unavailable, so standard repair was used."
             ) + (report.lastFailure.map { "（\($0)）" } ?? "")
+        } else if (laMaClient as? PartRepairInpainter)?.parallax != nil {
+            repairNote = T("部位に分けて、首を回すと前髪・顔・後ろ髪が奥行きに合わせて別々に動くようにしました（ベータ）。",
+                           "Split into parts: the fringe, face and back hair now move apart by depth as the head turns (beta).")
         } else {
             repairNote = T("隠れた部分を See-through で描き足しました。", "See-through filled in the hidden areas.")
         }
@@ -1686,7 +1689,8 @@ extension ImageRiggingView {
                          detail: T("追加の準備はいりません。すぐに終わります。", "No setup needed. Finishes quickly."),
                          enabled: true)
             repairOption(.seeThrough,
-                         title: T("See-through で描き足す", "Fill in with See-through"),
+                         title: usesInstalledParts ? T("See-through で部位に分ける", "Split into parts with See-through")
+                                                   : T("See-through で描き足す", "Fill in with See-through"),
                          detail: seeThroughDetail,
                          enabled: isSeeThroughReady,
                          beta: true)
@@ -1702,8 +1706,8 @@ extension ImageRiggingView {
 
     private var seeThroughDetail: String {
         if usesInstalledParts, seeThroughStatus == .ready {
-            return T("絵を部位に分けて、後ろ髪や首を描き足します。このMacの中で数秒で終わります。",
-                     "Splits the drawing into parts to fill in the hidden hair and neck. Takes a few seconds on this Mac.")
+            return T("絵を部位に分け、首を回すと前髪・顔・後ろ髪が奥行きに合わせて別々に動きます。隠れた後ろ髪や首も描き足します。このMacの中で数秒で終わります。",
+                     "Splits the drawing into parts so the fringe, face and back hair move apart by depth as the head turns, and fills in the hidden hair and neck. Takes a few seconds on this Mac.")
         }
         if seeThroughStatus == .unavailable {
             return T("3D化（任意）が入っていません。Castor Setup の「3D化を取得・更新」で入れると選べます。",

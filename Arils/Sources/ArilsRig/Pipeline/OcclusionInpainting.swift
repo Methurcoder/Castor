@@ -28,3 +28,12 @@ public struct OcclusionInpaintingRequest: @unchecked Sendable {
 public protocol OcclusionInpaintingProviding: Sendable {
     func inpaint(_ request: OcclusionInpaintingRequest) async throws -> CGImage
 }
+
+/// Optional step after a single-picture character's layers are cut, before
+/// the archive is made: it may change the layers and the rig (the 3D
+/// component puts the hair on layers of its own and adds a depth warp).
+/// Quality (two-view) builds never call it. Failure is non-fatal: the
+/// pipeline keeps the build it had.
+public protocol RigLayerRefining: Sendable {
+    func refine(_ build: RigLayerBuild, source: Bitmap, subjectMask: FloatPlane) async throws -> RigLayerBuild
+}

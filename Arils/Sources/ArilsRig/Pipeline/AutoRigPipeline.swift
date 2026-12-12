@@ -96,6 +96,8 @@ public struct AutoRigPipeline: RiggingPipeline {
     /// Optional archive-build-time repair. Failure is deliberately non-fatal:
     /// `LayerFactory` always has a deterministic low-frequency fallback.
     public var occlusionInpainter: (any OcclusionInpaintingProviding)?
+    /// Optional step on a single-picture build's layers (see `RigLayerRefining`).
+    public var layerRefiner: (any RigLayerRefining)?
 
     /// Default configuration: alpha channel first (character PNGs), Vision
     /// segmentation for opaque images, then a flat-background flood fill for
@@ -114,13 +116,15 @@ public struct AutoRigPipeline: RiggingPipeline {
             VisionFaceEstimator(),
         ]),
         faceApprovalPolicy: FaceLayoutApprovalPolicy = .manualOnly,
-        occlusionInpainter: (any OcclusionInpaintingProviding)? = nil
+        occlusionInpainter: (any OcclusionInpaintingProviding)? = nil,
+        layerRefiner: (any RigLayerRefining)? = nil
     ) {
         self.options = options
         self.maskProviders = maskProviders
         self.faceEstimator = faceEstimator
         self.faceApprovalPolicy = faceApprovalPolicy
         self.occlusionInpainter = occlusionInpainter
+        self.layerRefiner = layerRefiner
     }
 
     public func makeAvatar(from image: CGImage) async throws -> RiggedAvatar {
@@ -298,12 +302,14 @@ public struct AutoRigPipeline: RiggingPipeline {
         var frontBuild = try await buildAvatar(
             prepared: front,
             masks: frontMasks,
-            faceLayout: frontFaceLayout
+            faceLayout: frontFaceLayout,
+            refinesLayers: false
         )
         let sideBuild = try await buildAvatar(
             prepared: side,
             masks: sideMasks,
-            faceLayout: sideFaceLayout
+            faceLayout: sideFaceLayout,
+            refinesLayers: false
         )
         let sideAvatar = sideBuild.avatar
         let depthBuild = RigLayerBuilder.addQualityDepth(
@@ -389,7 +395,8 @@ public struct AutoRigPipeline: RiggingPipeline {
     private func buildAvatar(
         prepared: PreparedRiggingInput,
         masks: PreparedMasks,
-        faceLayout: FaceLayout? = nil
+        faceLayout: FaceLayout? = nil,
+        refinesLayers: Bool = true
     ) async throws -> AvatarBuild {
         let storage = prepared.storage
         let layout: FaceLayout
@@ -421,10 +428,14 @@ public struct AutoRigPipeline: RiggingPipeline {
            result.height == storage.source.height {
             inpaintedSource = Bitmap(image: result)
         }
-        let shared = RigLayerBuilder.build(
+        var shared = RigLayerBuilder.build(
             source: storage.source, extractionMask: masks.extraction, plan: plan,
             maskIsAuthoritative: storage.maskIsAuthoritative,
             inpaintedSource: inpaintedSource, poseSweep: options.poseSweepPlan)
+        if refinesLayers, let layerRefiner,
+           let refined = try? await layerRefiner.refine(shared, source: storage.source, subjectMask: masks.extraction) {
+            shared = refined
+        }
         var textures: [String: CGImage] = [:]
         for (partID, bitmap) in shared.layers {
             guard let image = bitmap.cgImage() else { throw RiggingError.textureEncodingFailed }

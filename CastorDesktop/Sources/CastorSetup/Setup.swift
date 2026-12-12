@@ -79,8 +79,8 @@ struct SetupLocalization: Sendable {
     }
     /// The optional 3D component: the part models Castor runs itself.
     var seeThroughDescription: String {
-        text("3D化（任意・ベータ）: 首を回したときに見える後ろ髪や首を、絵を部位に分けて描き足します。部品モデルは約110MBで、処理はこのPCの中だけで行います。",
-             "3D (optional, beta): splits the drawing into parts to fill in the hair and neck a turning head reveals. The part models are about 110 MB and everything runs on this computer.")
+        text("3D化（任意・ベータ）: 絵を部位に分け、首を回すと前髪・顔・後ろ髪が奥行きに合わせて別々に動くようにします。隠れた後ろ髪や首も描き足します。部品モデルは約110MBで、処理はこのPCの中だけで行います。",
+             "3D (optional, beta): splits the drawing into parts so the fringe, face and back hair move apart by depth as the head turns, and fills in the hidden hair and neck. The part models are about 110 MB and everything runs on this computer.")
     }
     var seeThroughConfirmTitle: String { text("3D化を取得しますか？", "Download 3D?") }
     var seeThroughConfirmDetail: String {
@@ -88,8 +88,8 @@ struct SetupLocalization: Sendable {
              "This downloads the part models (about 110 MB). They carry the use restrictions of the CreativeML Open RAIL-M licenses: no unlawful use, no use to harm others, and no depicting real people without their consent, among others. The full terms are in the included licenses folder. Everything runs on this computer; no image leaves it.")
     }
     func seeThroughInstalled(_ version: String) -> String {
-        text("3D化 \(version)を導入しました。Castorの作成画面の ③ で「See-through で描き足す」を選べます。",
-             "3D \(version) was installed. Choose Fill in with See-through in step ③ of character creation.")
+        text("3D化 \(version)を導入しました。Castorの作成画面の ③ で「See-through で部位に分ける」を選べます。",
+             "3D \(version) was installed. Choose Split into parts with See-through in step ③ of character creation.")
     }
     var feelingsDescription: String {
         text("任意の感情モデル（Macは約140MB、Windowsは約270MB）。入れると、キャラクターが話す1文ごとの気持ちを読み取り、声の演技に反映します。読み取りはこのPCの中だけで行います。",

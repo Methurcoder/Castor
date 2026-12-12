@@ -8,6 +8,13 @@ public struct RigLayerBuild: Sendable {
     public let layers: [String: Bitmap]
     public let alphaCoverage: [String: FloatPlane]
 
+    public init(rig: AvatarRig, plan: PartPlan, layers: [String: Bitmap], alphaCoverage: [String: FloatPlane]) {
+        self.rig = rig
+        self.plan = plan
+        self.layers = layers
+        self.alphaCoverage = alphaCoverage
+    }
+
     public func archive(encoding: (Bitmap) throws -> Data) throws -> AvatarArchive {
         let textures = try layers.mapValues(encoding)
         return AvatarArchive(rig: rig, texturePNGs: textures)

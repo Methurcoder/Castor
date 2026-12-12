@@ -280,7 +280,7 @@ final class CreationWindow {
         let repair: LayeredRigging.HiddenRepair = requested == "seeThrough" && PortablePartRepair.isAvailable
             ? .seeThrough : .standard
         let text = repair == .seeThrough
-            ? say("絵を部位に分けて、隠れた部分を描き足しています…", "Splitting the drawing into parts to fill in the hidden areas…")
+            ? say("絵を部位に分けて、奥行きをつけています…", "Splitting the drawing into parts and adding depth…")
             : say("頭・体・目・口のレイヤーと可動範囲を作成しています…", "Building the head, body, eye and mouth layers…")
         run(text, {
             let asset = PetAsset.standard(try LayeredRigging.build(prepared, markers: markers, repair: repair))
