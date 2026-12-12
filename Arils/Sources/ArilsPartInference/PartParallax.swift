@@ -255,10 +255,19 @@ public enum PartParallax {
             let mesh = gridMesh(rect, columns: 24)
             let width = Float(rect.width), height = Float(max(1, rect.height))
             let spread = hemSpread * width
-            // How much each vertex hangs free: of the waist, and of the legs behind it.
+            let cell = SIMD2(width / Float(max(1, mesh.columns)), height / Float(max(1, mesh.rows)))
+            // How much each vertex hangs free: of the waist, and of the legs.
+            // The parts often give the skirt the legs that show below it or in
+            // front of a sheer one as well, so a vertex holds still when any
+            // cell around it touches a leg: the cloth beside the legs may
+            // stretch, the legs never.
             let hang = mesh.vertices.map { vertex in
-                Interpolation.smoothstep(0.2, 1, (vertex.y - Float(rect.minY)) / height)
-                    * (1 - Interpolation.smoothstep(0.3, 0.8, canvas.legCover(at: vertex)))
+                var legs: Float = 0
+                for j in -2...2 {
+                    for i in -2...2 { legs = max(legs, canvas.legCover(at: vertex + SIMD2(Float(i), Float(j)) * cell / 2)) }
+                }
+                return Interpolation.smoothstep(0.2, 1, (vertex.y - Float(rect.minY)) / height)
+                    * (1 - Interpolation.smoothstep(0.1, 0.4, legs))
             }
             add(AvatarPart(id: hemID, kind: .accessory, parentID: bodyID, rect: rect, pivot: SIMD2(0.5, 0),
                            zOrder: 2, mesh: mesh,

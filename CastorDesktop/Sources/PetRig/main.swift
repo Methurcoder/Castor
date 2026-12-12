@@ -20,7 +20,13 @@ if args.count >= 4 && args[1] == "--tug" {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let player = PetPlayer(archive: archive)
         let width = archive.rig.imageWidth, height = archive.rig.imageHeight
-        let pieces = archive.rig.parts.filter { ["hemParts", "armLeftParts", "armRightParts"].contains($0.id) }
+        // `--at X,Y` presses the hem at that canvas point instead, and leaves the arms.
+        let at: SIMD2<Float>? = args.firstIndex(of: "--at").flatMap { i in
+            guard i + 1 < args.count else { return nil }
+            let xy = args[i + 1].split(separator: ",").compactMap { Float($0) }
+            return xy.count == 2 ? SIMD2(xy[0], xy[1]) : nil
+        }
+        let pieces = archive.rig.parts.filter { (at == nil ? ["hemParts", "armLeftParts", "armRightParts"] : ["hemParts"]).contains($0.id) }
         guard !pieces.isEmpty else { print("error: no clothing layers"); exit(1) }
         var frame = 0, t = 0.0
         func render() throws {
@@ -41,7 +47,7 @@ if args.count >= 4 && args[1] == "--tug" {
         for piece in pieces {
             guard let texture = archive.texturePNGs[piece.id].flatMap(PetTexture.init(png:)) else { continue }
             // A point low on the piece that shows.
-            var press: SIMD2<Float>?
+            var press: SIMD2<Float>? = at
             // The hem low down; an arm about halfway, on the sleeve.
             for fy in stride(from: piece.id == "hemParts" ? 0.85 : 0.55, through: 0.3, by: -0.05) where press == nil {
                 let y = Int(Double(texture.height) * fy)
@@ -166,7 +172,7 @@ do {
         output = URL(fileURLWithPath: args[2])
         for warning in prepared.warnings { print(warning) }
     } else {
-        print("usage: pet-rig INPUT.png OUTPUT.arils|OUTPUT.json [MARKERS.json] [--see-through]\n       pet-rig --quality FRONT.png SIDE.png OUTPUT FRONT_MARKERS.json SIDE_MARKERS.json [--left]\n       pet-rig --frames ARCHIVE.arils OUTDIR [YAW]\n       pet-rig --pet ARCHIVE.arils OUTDIR\n       pet-rig --tug ARCHIVE.arils OUTDIR [--right]")
+        print("usage: pet-rig INPUT.png OUTPUT.arils|OUTPUT.json [MARKERS.json] [--see-through]\n       pet-rig --quality FRONT.png SIDE.png OUTPUT FRONT_MARKERS.json SIDE_MARKERS.json [--left]\n       pet-rig --frames ARCHIVE.arils OUTDIR [YAW]\n       pet-rig --pet ARCHIVE.arils OUTDIR\n       pet-rig --tug ARCHIVE.arils OUTDIR [--right | --at X,Y]")
         exit(1)
     }
     let data: Data
