@@ -63,6 +63,16 @@
       "confirm.install.yes": "取得する",
       "confirm.remove.seeThrough": "3D化を削除しますか？",
       "confirm.remove.seeThrough.text": "3D化の部品モデルだけを削除します。Castor 本体、キャラクター・設定は残ります。",
+      "manage.depth": "3D化の深度（任意・ベータ）",
+      "depth.install": "取得・更新", "depth.install.text": "部位ごとの奥行きを絵から推定します（3D化と一緒に使う・この PC の中で処理）",
+      "depth.repair": "修復", "depth.repair.text": "深度モデルを入れ直します",
+      "depth.remove": "削除", "depth.remove.text": "深度モデルを削除します（決まった奥行きに戻ります）",
+      "done.depth": "3D化の深度 {v} を導入しました",
+      "done.depth.lead": "3D化のキャラで、部位ごとの奥行きに使います。",
+      "confirm.install.depth": "3D化の深度を取得しますか？",
+      "confirm.install.depth.text": "深度モデルを取得します。モデルには CreativeML Open RAIL++-M 系の利用制限があり、法律に反する用途、他人を傷つける用途、本人の同意なく実在の人物を描く用途などには使えません。条件の全文は同梱の licenses フォルダーにあります。処理はこの PC の中だけで行い、画像を外へ送りません。",
+      "confirm.remove.depth": "3D化の深度を削除しますか？",
+      "confirm.remove.depth.text": "深度モデルだけを削除します。3D化、Castor 本体、キャラクター・設定は残ります。",
       "confirm.remove": "Castor を削除しますか？", "confirm.remove.helper": "Neural TTS helper を削除しますか？",
       "confirm.remove.text": "アプリ本体だけを削除します。作ったキャラクター・設定・モデルキャッシュは残ります。",
       "error.title": "完了できませんでした",
@@ -128,6 +138,16 @@
       "confirm.install.yes": "Download",
       "confirm.remove.seeThrough": "Remove 3D?",
       "confirm.remove.seeThrough.text": "Only the 3D part models are removed. The Castor app, characters and settings stay.",
+      "manage.depth": "3D depth (optional, beta)",
+      "depth.install": "Download / Update", "depth.install.text": "Estimates how far back each part sits (used with 3D, runs on this PC)",
+      "depth.repair": "Repair", "depth.repair.text": "Reinstall the depth model",
+      "depth.remove": "Remove", "depth.remove.text": "Remove the depth model (Castor goes back to fixed depths)",
+      "done.depth": "3D depth {v} is installed",
+      "done.depth.lead": "3D characters use it for how far back each part sits.",
+      "confirm.install.depth": "Download 3D depth?",
+      "confirm.install.depth.text": "This downloads the depth model. It carries the use restrictions of the CreativeML Open RAIL++-M licenses: no unlawful use, no use to harm others, and no depicting real people without their consent, among others. The full terms are in the included licenses folder. Everything runs on this PC; no image leaves it.",
+      "confirm.remove.depth": "Remove 3D depth?",
+      "confirm.remove.depth.text": "Only the depth model is removed. 3D, the Castor app, characters and settings stay.",
       "confirm.remove": "Remove Castor?", "confirm.remove.helper": "Remove the Neural TTS helper?",
       "confirm.remove.text": "Only the app is removed. Your characters, settings and model cache stay.",
       "error.title": "Could not finish",
@@ -144,9 +164,11 @@
     listen: (handler) => window.chrome.webview.addEventListener("message", (event) => handler(event.data)),
   } : mockHost();
 
-  let state = { installed: null, helper: null, feelings: null, seeThrough: null, license: "", notices: "", root: "" };
+  let state = { installed: null, helper: null, feelings: null, seeThrough: null, depth: null, license: "", notices: "", root: "" };
   // Data components: nothing to launch, so the done page goes back to Manage.
-  const DATA_COMPONENTS = ["feelings", "seeThrough"];
+  const DATA_COMPONENTS = ["feelings", "seeThrough", "depth"];
+  // Components that show their use restrictions before downloading.
+  const CONFIRMED_INSTALLS = ["seeThrough", "depth"];
   let page = "welcome";
   let historyReturn = "welcome";
   let busy = false;
@@ -236,6 +258,7 @@
     for (const element of document.querySelectorAll("[data-needs-helper]")) element.classList.toggle("hidden", !state.helper);
     for (const element of document.querySelectorAll("[data-needs-feelings]")) element.classList.toggle("hidden", !state.feelings);
     for (const element of document.querySelectorAll("[data-needs-see-through]")) element.classList.toggle("hidden", !state.seeThrough);
+    for (const element of document.querySelectorAll("[data-needs-depth]")) element.classList.toggle("hidden", !state.depth);
   }
 
   function run(action) {
@@ -317,10 +340,10 @@
     });
   }
 
-  /// 3D shows its size and the model's use restrictions before downloading.
-  function confirmSeeThroughInstall(action) {
-    $("confirmTitle").textContent = t("confirm.install.seeThrough");
-    $("confirmText").textContent = t("confirm.install.seeThrough.text");
+  /// 3D and its depth show the model's use restrictions before downloading.
+  function confirmInstall(action) {
+    $("confirmTitle").textContent = t("confirm.install." + action.component);
+    $("confirmText").textContent = t("confirm.install." + action.component + ".text");
     const yes = $("confirmYes");
     yes.textContent = t("confirm.install.yes");
     const restore = () => { yes.textContent = t(yes.dataset.t); };
@@ -351,6 +374,7 @@
       case "init":
         language = message.language === "en" ? "en" : "ja";
         state = { installed: message.installed, helper: message.helper, feelings: message.feelings, seeThrough: message.seeThrough,
+                  depth: message.depth,
                   license: message.license || "",
                   notices: message.notices || "", root: message.root || "" };
         applyLanguage();
@@ -358,7 +382,7 @@
         break;
       case "status":
         state.installed = message.installed; state.helper = message.helper; state.feelings = message.feelings;
-        state.seeThrough = message.seeThrough;
+        state.seeThrough = message.seeThrough; state.depth = message.depth;
         renderStatus();
         break;
       case "progress": {
@@ -411,7 +435,7 @@
       if (action === "remove") { confirmRemove(component); return; }
       if (action === "install" || action === "repair") {
         const install = { type: "install", component, repair: action === "repair" };
-        if (component === "seeThrough") confirmSeeThroughInstall(install); else run(install);
+        if (CONFIRMED_INSTALLS.includes(component)) confirmInstall(install); else run(install);
         return;
       }
       run({ type: action, component });
@@ -451,7 +475,8 @@
           reply({ type: "progress", text: language === "ja" ? "ダウンロードしています… 42%" : "Downloading… 42%", fraction: 0.42, detail: "164 / 390 MB" }, 700);
           reply({ type: "installed", version: "v1.0.0", component: message.component }, 1800);
           reply({ type: "status", installed: "v1.0.0", helper: null, feelings: message.component === "feelings" ? "v1.0.1" : null,
-                  seeThrough: message.component === "seeThrough" ? "v1.1.1" : null }, 1800);
+                  seeThrough: message.component === "seeThrough" ? "v1.1.1" : null,
+                  depth: message.component === "depth" ? "v1.1.1" : null }, 1800);
         }
         if (message.type === "cancel") reply({ type: "cancelled" });
         if (message.type === "remove") reply({ type: "status", installed: null, helper: null });

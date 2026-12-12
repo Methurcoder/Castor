@@ -12,6 +12,10 @@ public enum DesktopHelperComponent:String,Codable,Sendable,CaseIterable {
     /// picture into parts, which Castor runs itself (Core ML on the Mac,
     /// ONNX Runtime on Windows) to fill the hidden areas.
     case seeThrough = "SeeThrough"
+    /// The optional depth model for the 3D parts (data only), separate from
+    /// them so either can be replaced alone. Without it Castor uses fixed
+    /// depths per kind of part.
+    case depth = "Depth"
     public var stem:String {"Castor"+rawValue}
     /// A helper app people launch (as opposed to data Castor reads).
     public var isApp:Bool {self == .neuralTTS}
@@ -19,6 +23,7 @@ public enum DesktopHelperComponent:String,Codable,Sendable,CaseIterable {
     /// executable, or the data's description.
     public func executable(platform:String)->String {
         if self == .seeThrough {return "parts.json"}
+        if self == .depth {return "depth.json"}
         guard isApp else {return "feelings.json"}
         return platform.hasPrefix("macos") ? "\(stem).app/Contents/MacOS/\(stem)":"\(stem).exe"
     }

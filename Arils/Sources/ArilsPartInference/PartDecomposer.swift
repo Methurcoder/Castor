@@ -39,6 +39,8 @@ public struct PartLayers: Sendable {
     public let headBox: [Int]?
     /// Milliseconds per stage and the refiner's tile count.
     public var timings: [String: Double]
+    /// What the depth model reads, when `decompose` was asked to keep it.
+    public var depthInput: PartDepthInput? = nil
 
     public func layer(_ tag: String) -> [UInt8]? {
         tags.firstIndex(of: tag).map { layers[$0] }
@@ -86,7 +88,8 @@ public final class PartDecomposer: @unchecked Sendable {
     /// Splits a straight RGBA picture into parts. Transparent pixels are
     /// outside the character; pass a cut-out (or apply the subject mask to
     /// alpha) for a picture with a background.
-    public func decompose(rgba: [UInt8], width: Int, height: Int,
+    /// `keepsDepthInput` also keeps what the depth model reads (`PartLayers.depthInput`).
+    public func decompose(rgba: [UInt8], width: Int, height: Int, keepsDepthInput: Bool = false,
                           isCancelled: @Sendable () -> Bool = { false }) throws -> PartLayers {
         guard width > 0, height > 0, rgba.count == width * height * 4 else { throw PartDecompositionError.invalidImage }
         func checkCancellation() throws { if isCancelled() { throw CancellationError() } }
@@ -116,10 +119,18 @@ public final class PartDecomposer: @unchecked Sendable {
         let smallHeight = max(1, Int((Double(H) / Double(factor)).rounded(.toNearestOrEven)))
         var small: [[Float]] = []   // per part, 4 planes at the refiner's coarse scale
         small.reserveCapacity(tags.count)
+        // The depth model's alphas: each coarse part on the body frame (prep.py's planes_to_frame).
+        var depthAlphas: [[UInt8]] = []
+        func keepDepthAlpha(_ layer: [Float]) {
+            guard keepsDepthInput else { return }
+            depthAlphas.append(Self.frameAlpha(layer, width: W, height: H, box: box,
+                                               frameWidth: bodySpec.width, frameHeight: bodySpec.height))
+        }
         let bodyRegion = Region(x: box.offsetX, y: box.offsetY, width: box.width, height: box.height)
         for k in 0..<bodySpec.tags.count {
             let layer = Self.resizeLayer(bodyOut, part: k, gridWidth: bodySpec.width, gridHeight: bodySpec.height,
                                          region: bodyRegion, toWidth: W, toHeight: H)
+            keepDepthAlpha(layer)
             small.append(Self.factorDown(layer, width: W, height: H, toWidth: smallWidth, toHeight: smallHeight))
         }
 
@@ -175,6 +186,7 @@ public final class PartDecomposer: @unchecked Sendable {
                             for i in 0..<cropWidth { layer[dst + i] = up[src + i] }
                         }
                     }
+                    keepDepthAlpha(layer)
                     headSmall.append(Self.factorDown(layer, width: W, height: H, toWidth: smallWidth, toHeight: smallHeight))
                 }
                 headBox = [x1, y1, x2, y2]
@@ -246,8 +258,18 @@ public final class PartDecomposer: @unchecked Sendable {
         timings["refiner_tiles"] = Double(tiles)
         timings["refiner_model_ms"] = modelSeconds * 1000
         timings["total_ms"] = Date().timeIntervalSince(started) * 1000
-        return PartLayers(tags: tags, width: W, height: H, layers: output, canvas: canvas, mapping: mapping,
-                          headBox: headBox, timings: timings)
+        var parts = PartLayers(tags: tags, width: W, height: H, layers: output, canvas: canvas, mapping: mapping,
+                               headBox: headBox, timings: timings)
+        if keepsDepthInput {
+            let plane = bodySpec.width * bodySpec.height
+            while depthAlphas.count < tags.count { depthAlphas.append([UInt8](repeating: 0, count: plane)) }
+            parts.depthInput = PartDepthInput(
+                frame: PartDepthFrame(width: bodySpec.width, height: bodySpec.height, offsetX: box.offsetX,
+                                      offsetY: box.offsetY, fittedWidth: box.width, fittedHeight: box.height,
+                                      canvasWidth: W, canvasHeight: H),
+                picture: box.frame, alphas: depthAlphas)
+        }
+        return parts
     }
 
     // MARK: - Networks
@@ -484,6 +506,23 @@ public final class PartDecomposer: @unchecked Sendable {
             }
         }
         return Letterbox(frame: frame, scale: s, offsetX: ox, offsetY: oy, width: nw, height: nh)
+    }
+
+    /// One part's alpha on the letterbox frame: an area average (Pillow's BOX)
+    /// into the fitted rectangle, rounded to 8 bits, zero in the padding.
+    static func frameAlpha(_ layer: [Float], width W: Int, height H: Int, box: Letterbox,
+                           frameWidth: Int, frameHeight: Int) -> [UInt8] {
+        let alpha = Array(layer[(3 * W * H)..<(4 * W * H)])
+        let fitted = PartResampler.resample(alpha, channels: 1, inWidth: W, inHeight: H,
+                                            outWidth: box.width, outHeight: box.height, filter: .box)
+        var out = [UInt8](repeating: 0, count: frameWidth * frameHeight)
+        for y in 0..<box.height {
+            for x in 0..<box.width {
+                let value = (min(max(fitted[y * box.width + x], 0), 1) * 255).rounded(.toNearestOrEven)
+                out[(y + box.offsetY) * frameWidth + x + box.offsetX] = UInt8(value)
+            }
+        }
+        return out
     }
 
     /// `crop_head_rule` (See-through's head box, widened by a fifth).

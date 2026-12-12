@@ -50,55 +50,21 @@ public struct PartModelFiles: Sendable {
         return urls
     }
 
-    /// Where Castor Setup installs the component:
-    /// `~/Library/Application Support/Castor/Versions/CastorHelpers/SeeThrough`
-    /// (Mac, the real home even inside the sandbox) or
-    /// `%LOCALAPPDATA%\Programs\Castor\CastorHelpers\SeeThrough` (Windows).
+    static let location = OptionalComponentLocation(environmentKey: environmentKey, componentFolder: componentFolder,
+                                                    packagePrefix: packagePrefix, modelsFolder: modelsFolder)
+
+    /// Where Castor Setup installs the component (see `OptionalComponentLocation`).
     public static func componentRoot(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL? {
-        #if os(Windows)
-        guard let local = environment["LOCALAPPDATA"], !local.isEmpty else { return nil }
-        return URL(fileURLWithPath: local).appendingPathComponent("Programs/Castor/CastorHelpers/\(componentFolder)", isDirectory: true)
-        #elseif os(macOS)
-        guard let entry = getpwuid(getuid()), let home = entry.pointee.pw_dir else { return nil }
-        return URL(fileURLWithPath: String(cString: home))
-            .appendingPathComponent("Library/Application Support/Castor/Versions/CastorHelpers/\(componentFolder)", isDirectory: true)
-        #else
-        return nil
-        #endif
+        location.componentRoot(environment: environment)
     }
 
-    /// The version folder Setup selected under `root`, from its receipt; nil
-    /// when nothing is installed or the receipt names anything but a plain
-    /// `CastorSeeThrough-…` folder.
+    /// The version folder Setup selected under `root`, from its receipt.
     public static func installedComponent(root: URL) -> URL? {
-        struct Receipt: Decodable { let folder: String }
-        let receipts = [root.appendingPathComponent(".CastorInstaller/CurrentInstall.json"),
-                        root.appendingPathComponent("CurrentInstall.json")]
-        guard let file = receipts.first(where: { FileManager.default.fileExists(atPath: $0.path) }),
-              let data = try? Data(contentsOf: file), data.count <= 4_194_304,
-              let folder = (try? JSONDecoder().decode(Receipt.self, from: data))?.folder,
-              folder.hasPrefix(packagePrefix), !folder.contains("/"), !folder.contains("\\"),
-              !folder.contains(":"), !folder.contains("..")
-        else { return nil }
-        return root.appendingPathComponent(folder, isDirectory: true)
+        location.installedComponent(root: root)
     }
 
     public static func searchDirectories(environment: [String: String] = ProcessInfo.processInfo.environment) -> [URL] {
-        var directories: [URL] = []
-        if let path = environment[environmentKey], !path.isEmpty { directories.append(URL(fileURLWithPath: path)) }
-        if let root = componentRoot(environment: environment), let installed = installedComponent(root: root) {
-            directories.append(installed)
-        }
-        #if os(Windows)
-        if let local = environment["LOCALAPPDATA"], !local.isEmpty {
-            directories.append(URL(fileURLWithPath: local).appendingPathComponent("Castor/Models/\(modelsFolder)"))
-        }
-        #else
-        if let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-            directories.append(support.appendingPathComponent("Castor/Models/\(modelsFolder)"))
-        }
-        #endif
-        return directories
+        location.searchDirectories(environment: environment)
     }
 
     public enum Runtime: Sendable {

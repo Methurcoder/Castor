@@ -31,6 +31,7 @@ FEELINGS = ('neutral', 'happy', 'sad', 'angry', 'surprised', 'thoughtful', 'emba
 FEELINGS_LICENSES = ROOT/'scripts'/'feelings_licenses'
 SEETHROUGH_LICENSES = ROOT/'scripts'/'seethrough_licenses'
 SEETHROUGH_MODELS = ('PartsBody', 'PartsHead', 'PartsRefiner')
+DEPTH_LICENSES = ROOT/'scripts'/'depth_licenses'
 
 
 def folder_files(folder, allowed):
@@ -250,10 +251,7 @@ def check_see_through(source, platforms):
             raise ValueError(f'The Mac 3D component needs {model}.mlmodelc.')
         if 'windows_x86_64' in platforms:
             valid_file(source/(model+'.onnx'))
-    for name in (SEETHROUGH_LICENSES/'REQUIRED').read_text(encoding='utf-8').split():
-        if not (SEETHROUGH_LICENSES/name).is_file():
-            raise ValueError(f'Add the reviewed license text scripts/seethrough_licenses/{name} before packaging 3D.')
-        valid_file(SEETHROUGH_LICENSES/name)
+    check_licenses(SEETHROUGH_LICENSES, '3D')
     return source
 
 
@@ -276,8 +274,57 @@ def see_through_files(source, platform):
     return files
 
 
+def check_licenses(folder, what):
+    for name in (folder/'REQUIRED').read_text(encoding='utf-8').split():
+        if not (folder/name).is_file():
+            raise ValueError(f'Add the reviewed license text scripts/{folder.name}/{name} before packaging {what}.')
+        valid_file(folder/name)
+
+
+def check_depth(source, platforms):
+    """The optional depth component folder written by
+    Arils/Tools/PartDecomposerModels/export_depth.py: depth.json and
+    PartsDepth (.mlmodelc for Mac, .onnx for Windows). An untrained export is
+    refused. Nothing else from the folder is packaged."""
+    source = source.resolve()
+    if not source.is_dir():
+        raise ValueError('The depth component input must be a directory.')
+    valid_file(source/'depth.json')
+    description = json.loads((source/'depth.json').read_text(encoding='utf-8'))
+    if description.get('format') != 1 or description.get('name') != 'CastorDepth':
+        raise ValueError('depth.json is not a CastorDepth description of format 1.')
+    if 'untrained' in str(description.get('version', '')):
+        raise ValueError('depth.json describes an untrained wiring check; export the trained model.')
+    if description.get('model') != 'PartsDepth.mlmodelc' or description.get('onnx') != 'PartsDepth.onnx':
+        raise ValueError('depth.json must name PartsDepth.mlmodelc and PartsDepth.onnx.')
+    if any(p.startswith('macos') for p in platforms) and not (source/'PartsDepth.mlmodelc').is_dir():
+        raise ValueError('The Mac depth component needs PartsDepth.mlmodelc.')
+    if 'windows_x86_64' in platforms:
+        valid_file(source/'PartsDepth.onnx')
+    check_licenses(DEPTH_LICENSES, 'the depth model')
+    return source
+
+
+def depth_files(source, platform):
+    """(file, name in the ZIP) for one platform."""
+    files = [(source/'depth.json', 'depth.json')]
+    if platform.startswith('macos'):
+        compiled = source/'PartsDepth.mlmodelc'
+        for p in sorted(compiled.rglob('*')):
+            if p.is_symlink():
+                raise ValueError('Review depth model symlinks before packaging.')
+            if p.is_file():
+                valid_file(p)
+                files.append((p, 'PartsDepth.mlmodelc/'+p.relative_to(compiled).as_posix()))
+    else:
+        files.append((source/'PartsDepth.onnx', 'PartsDepth.onnx'))
+    files.extend((p, 'licenses/'+p.name) for p in sorted(DEPTH_LICENSES.glob('*.txt')))
+    files.extend((ROOT/name, name) for name in LICENSES)
+    return files
+
+
 def prepare(output, version, apps, setups=None, neural_helpers=None, installers=None, previous=None, feelings=None,
-            see_through=None):
+            see_through=None, depth=None):
     previous = previous.resolve() if previous else None
     if previous is not None and not (previous/'castor-downloads.json').is_file():
         raise ValueError('The previous release folder needs its castor-downloads.json.')
@@ -290,6 +337,7 @@ def prepare(output, version, apps, setups=None, neural_helpers=None, installers=
     neural_helpers = neural_helpers or {}
     feelings = check_feelings(feelings, apps) if feelings else None
     see_through = check_see_through(see_through, apps) if see_through else None
+    depth = check_depth(depth, apps) if depth else None
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', version):
         raise ValueError('Version must be a simple Release name.')
     if not apps:
@@ -471,6 +519,18 @@ def prepare(output, version, apps, setups=None, neural_helpers=None, installers=
                 entry = {'asset': name, 'sha256': hashlib.sha256(archive.read_bytes()).hexdigest(), 'bytes': archive.stat().st_size}
                 manifest['components']['SeeThrough'][platform] = entry
                 add_update_files(stage, archive, entry, previous_inventory(previous, 'SeeThrough', platform))
+        if depth:
+            # A separate component, so the depth model can be replaced without the part models.
+            manifest.setdefault('components', {})['Depth'] = {}
+            for platform in apps:
+                name = f'CastorDepth-{version}-{platform}.zip'
+                archive = stage/name
+                with zipfile.ZipFile(archive, 'w') as z:
+                    for source, relative in depth_files(depth, platform):
+                        put(z, source, relative)
+                entry = {'asset': name, 'sha256': hashlib.sha256(archive.read_bytes()).hexdigest(), 'bytes': archive.stat().st_size}
+                manifest['components']['Depth'][platform] = entry
+                add_update_files(stage, archive, entry, previous_inventory(previous, 'Depth', platform))
         if installers:
             manifest['installers'] = {}
         for platform, source in installers.items():
@@ -498,6 +558,8 @@ def main():
                         help='Feeling model folder (feelings.json, tokenizer.json, CastorFeelings.mlpackage/.mlmodelc and/or .onnx); adds the optional Feelings component')
     parser.add_argument('--see-through', type=Path,
                         help='3D component folder from export_coreml.py (parts.json, Parts*.mlmodelc and/or Parts*.onnx); adds the optional SeeThrough component')
+    parser.add_argument('--depth', type=Path,
+                        help='Depth component folder from export_depth.py (depth.json, PartsDepth.mlmodelc and/or .onnx); adds the optional Depth component')
     parser.add_argument('--previous', type=Path,
                         help='Folder of the previous release (its castor-downloads.json and assets); adds patch ZIPs with only the changed files')
     for p in PLATFORMS:
@@ -514,7 +576,7 @@ def main():
                 {p: getattr(args,'setup_'+p) for p in PLATFORMS if getattr(args,'setup_'+p)},
                 {p: getattr(args,'neural_helper_'+p) for p in PLATFORMS if getattr(args,'neural_helper_'+p)},
                 {p: getattr(args,'installer_'+p) for p in PLATFORMS if getattr(args,'installer_'+p)},
-                args.previous, args.feelings, args.see_through)
+                args.previous, args.feelings, args.see_through, args.depth)
     except (ValueError, OSError, KeyError, plistlib.InvalidFileException, subprocess.CalledProcessError) as error:
         parser.exit(1, f'error: {error}\n')
 

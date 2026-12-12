@@ -234,6 +234,53 @@ class DistributionTests(unittest.TestCase):
             release.SEETHROUGH_LICENSES = original
         self.assertFalse(self.output.exists())
 
+    def depth_model(self, version='2026.12.12'):
+        model = self.base/'depth'
+        (model/'PartsDepth.mlmodelc/weights').mkdir(parents=True)
+        (model/'PartsDepth.mlmodelc/model.mil').write_text('mil fixture')
+        (model/'PartsDepth.mlmodelc/weights/weight.bin').write_bytes(b'weights fixture')
+        (model/'PartsDepth.onnx').write_bytes(b'onnx fixture')
+        (model/'depth.json').write_text(json.dumps({'format': 1, 'name': 'CastorDepth', 'version': version,
+                                                    'model': 'PartsDepth.mlmodelc', 'onnx': 'PartsDepth.onnx'}))
+        return model
+
+    def with_depth_licenses(self, *names):
+        folder = self.base/'depth_licenses'
+        folder.mkdir()
+        (folder/'REQUIRED').write_text('a-LICENSE.txt\n')
+        for name in names:
+            (folder/name).write_text('license fixture')
+        original = release.DEPTH_LICENSES
+        release.DEPTH_LICENSES = folder
+        self.addCleanup(setattr, release, 'DEPTH_LICENSES', original)
+
+    def test_optional_depth_is_its_own_component_beside_3d(self):
+        self.with_depth_licenses('a-LICENSE.txt')
+        release.prepare(self.output, 'v2', {'macos_arm64': self.mac, 'windows_x86_64': self.windows}, depth=self.depth_model())
+        components = json.loads((self.output/'castor-downloads.json').read_text())['components']
+        self.assertNotIn('SeeThrough', components)
+        self.assertEqual(set(components['Depth']), {'macos_arm64', 'windows_x86_64'})
+        for platform, entry in components['Depth'].items():
+            self.assertEqual(entry['asset'], f'CastorDepth-v2-{platform}.zip')
+            with zipfile.ZipFile(self.output/entry['asset']) as z:
+                names = set(z.namelist())
+            self.assertTrue({'depth.json', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'licenses/a-LICENSE.txt'} <= names)
+            if platform.startswith('macos'):
+                self.assertIn('PartsDepth.mlmodelc/weights/weight.bin', names)
+                self.assertNotIn('PartsDepth.onnx', names)
+            else:
+                self.assertEqual({n for n in names if n.startswith('Parts')}, {'PartsDepth.onnx'})
+
+    def test_depth_refuses_an_untrained_export_and_missing_licenses(self):
+        self.with_depth_licenses()
+        with self.assertRaisesRegex(ValueError, 'a-LICENSE.txt'):
+            release.prepare(self.output, 'v2', {'windows_x86_64': self.windows}, depth=self.depth_model())
+        shutil.rmtree(self.base/'depth')
+        with self.assertRaisesRegex(ValueError, 'untrained'):
+            release.prepare(self.output, 'v2', {'windows_x86_64': self.windows},
+                            depth=self.depth_model('2026.12.12-untrained'))
+        self.assertFalse(self.output.exists())
+
     def test_feeling_model_rejects_unknown_feelings(self):
         model = self.feeling_model()
         (model/'feelings.json').write_text(json.dumps({'feelings': ['happy', 'grumpy']}))

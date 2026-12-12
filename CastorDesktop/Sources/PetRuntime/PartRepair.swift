@@ -44,6 +44,18 @@ public enum PortablePartRepair {
         return decomposer
     }
 
+    /// How far back each part sits: the optional depth component on ONNX
+    /// Runtime when it is installed, fits the installed part models and loads;
+    /// fixed depths otherwise. Split the parts with `keepsDepthInput: true`
+    /// for the model to read them.
+    public static func depthEstimator(selection: PartDepthSelection = .automatic) -> any PartDepthEstimating {
+        let parts = PartModelFiles.locate(runtime: .onnx)?.description
+        return PartDepth.estimator(selection: selection, files: PartDepthFiles.locate(runtime: .onnx)) { files in
+            guard let parts, let url = files.onnxModel, let model = PortableML.openModel(at: url) else { return nil }
+            return try PartDepthModel(description: files.description, model: model, parts: parts)
+        }
+    }
+
     /// The picture with the area a turning head reveals filled from the parts
     /// behind the head, or nil when there is nothing to repair.
     static func repairedSource(_ prepared: PreparedPortableRig, plan: PartPlan) throws -> Bitmap? {

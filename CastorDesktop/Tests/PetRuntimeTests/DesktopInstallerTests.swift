@@ -808,3 +808,14 @@ private func macRelease(_ version:String,_ files:[String:Data],patch:[String]?=n
     try DesktopInstaller.uninstall(root:root)
     #expect(PartModelFiles.installedComponent(root:root) == nil)
 }
+@Test func depthZIPCarriesOnlyItsModelForItsPlatform() throws {
+    let common=["depth.json","LICENSE","THIRD_PARTY_NOTICES.md","licenses/","licenses/seethrough-marigold-OpenRAIL-LICENSE.txt"]
+    try PackageZIP.validate(installerZIP(common+["PartsDepth.mlmodelc/","PartsDepth.mlmodelc/model.mil"]),platform:"macos_arm64",component:.depth)
+    try PackageZIP.validate(installerZIP(common+["PartsDepth.onnx"]),platform:"windows_x86_64",component:.depth)
+    // The part models belong to the 3D component, not to the depth one.
+    for (name,platform) in [("PartsDepth.onnx","macos_arm64"),("PartsBody.onnx","windows_x86_64"),("parts.json","windows_x86_64"),
+                            ("PartsRefiner.mlmodelc/model.mil","macos_arm64"),("licenses/run.exe","windows_x86_64")] {
+        #expect(throws:(any Error).self){try PackageZIP.validate(installerZIP(common+[name]),platform:platform,component:.depth)}
+    }
+    #expect(!DesktopHelperComponent.depth.isApp && DesktopHelperComponent.depth.executable(platform:"windows_x86_64") == "depth.json")
+}

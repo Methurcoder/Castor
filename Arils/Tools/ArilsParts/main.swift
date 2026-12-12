@@ -1,6 +1,7 @@
 // Developer check for the part decomposer: one picture in, the 24 part PNGs out.
 //
 //     swift run -c release arils-parts MODELS_DIR PICTURE.png OUT_DIR [--repeat N] [--repair]
+//                                      [--depth DEPTH_DIR | --fixed-depth]
 //
 // MODELS_DIR is an export of Arils/Tools/PartDecomposerModels/export_coreml.py.
 // The picture should be a cut-out (transparent background), as in the lab.
@@ -8,6 +9,10 @@
 // canvas mapping, head box). With --repair it also writes repair.png: the
 // picture with the head's box repaired from the parts behind the head (what
 // a turning head would reveal), as Castor's hidden-region repair does it.
+// --depth runs the depth component in DEPTH_DIR (export_depth.py) and writes
+// depth/<part>.png on its frame (0 = near = black) and the alphas it read as
+// depth_input/<part>.png; --fixed-depth uses the fixed depths.
+// Either adds each part's mean depth to parts.json.
 // Nothing leaves this machine.
 #if canImport(CoreML) && canImport(ImageIO)
 import ArilsPartInference
@@ -62,6 +67,13 @@ var arguments = Array(CommandLine.arguments.dropFirst())
 var repeats = 1
 let wantsRepair = arguments.contains("--repair")
 arguments.removeAll { $0 == "--repair" }
+let wantsFixedDepth = arguments.contains("--fixed-depth")
+arguments.removeAll { $0 == "--fixed-depth" }
+var depthDirectory: URL?
+if let index = arguments.firstIndex(of: "--depth"), index + 1 < arguments.count {
+    depthDirectory = URL(fileURLWithPath: arguments[index + 1])
+    arguments.removeSubrange(index...(index + 1))
+}
 if let index = arguments.firstIndex(of: "--repeat"), index + 1 < arguments.count {
     repeats = max(1, Int(arguments[index + 1]) ?? 1)
     arguments.removeSubrange(index...(index + 1))
@@ -85,7 +97,10 @@ var result: PartLayers?
 var runs: [Double] = []
 for _ in 0..<repeats {
     let started = Date()
-    do { result = try decomposer.decompose(rgba: pixels, width: width, height: height) } catch { fail("decomposition failed: \(error)") }
+    do {
+        result = try decomposer.decompose(rgba: pixels, width: width, height: height,
+                                          keepsDepthInput: depthDirectory != nil)
+    } catch { fail("decomposition failed: \(error)") }
     runs.append(Date().timeIntervalSince(started))
 }
 guard let parts = result else { fail("no result") }
@@ -116,13 +131,44 @@ if wantsRepair, let box = parts.headBox {
     for i in 0..<(width * height) where mask.pixels[i * 4] < 128 { straightRepaired[i * 4 + 3] = pixels[i * 4 + 3] }
     writePNG(straightRepaired, width: width, height: height, to: out.appendingPathComponent("repair.png"))
 }
+var depthReport: DepthReport?
+struct DepthReport: Encodable { var source: PartDepthSource; var means: [String: Float]; var seconds: Double }
+if depthDirectory != nil || wantsFixedDepth {
+    let depthFiles: PartDepthFiles?
+    do { depthFiles = try depthDirectory.map { try PartDepthFiles(directory: $0) } } catch { fail("cannot read depth.json: \(error)") }
+    var loadError: Error?
+    let estimator = PartDepth.estimator(selection: wantsFixedDepth ? .fixed : .automatic, files: depthFiles) { files in
+        do { return try PartDepthModel.coreML(files: files, parts: decomposer.description) } catch { loadError = error; throw error }
+    }
+    if let loadError { fail("cannot load the depth model: \(loadError)") }
+    let started = Date()
+    let map: PartDepthMap
+    do { map = try estimator.estimate(parts) } catch { fail("depth failed: \(error)") }
+    depthReport = DepthReport(source: map.source, means: map.means, seconds: Date().timeIntervalSince(started))
+    if let planes = map.planes, let frame = map.frame, let input = parts.depthInput {
+        let folder = out.appendingPathComponent("depth"), inputs = out.appendingPathComponent("depth_input")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: inputs, withIntermediateDirectories: true)
+        func gray(_ values: [UInt8], to url: URL) {
+            var rgba = [UInt8](repeating: 255, count: values.count * 4)
+            for i in values.indices { for c in 0..<3 { rgba[i * 4 + c] = values[i] } }
+            writePNG(rgba, width: frame.width, height: frame.height, to: url)
+        }
+        for (tag, plane) in zip(map.tags, planes) {
+            gray(plane.map { UInt8((min(max($0, 0), 1) * 255).rounded()) }, to: folder.appendingPathComponent("\(tag).png"))
+        }
+        for (tag, alpha) in zip(parts.tags, input.alphas) { gray(alpha, to: inputs.appendingPathComponent("\(tag).png")) }
+    }
+    print("depth: \(map.source.rawValue), \(String(format: "%.3f", depthReport!.seconds))s")
+}
 struct Report: Encodable {
     var canvas: [Int]; var headBox: [Int]?; var timings: [String: Double]; var loadSeconds: Double
-    var runSeconds: [Double]; var mapping: PartCanvasMapping; var models: String
+    var runSeconds: [Double]; var mapping: PartCanvasMapping; var models: String; var depth: DepthReport?
 }
 let report = Report(canvas: [parts.width, parts.height], headBox: parts.headBox, timings: parts.timings,
                     loadSeconds: loadSeconds, runSeconds: runs, mapping: parts.mapping,
-                    models: "\(files.description.name) \(files.description.version) \(files.description.precision ?? "")")
+                    models: "\(files.description.name) \(files.description.version) \(files.description.precision ?? "")",
+                    depth: depthReport)
 let encoder = JSONEncoder()
 encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
 try? encoder.encode(report).write(to: out.appendingPathComponent("parts.json"))

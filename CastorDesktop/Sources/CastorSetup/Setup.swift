@@ -60,7 +60,22 @@ struct SetupLocalization: Sendable {
         case .neuralTTS: "Neural TTS helper"
         case .feelings: text("感情モデル", "the feeling model")
         case .seeThrough: text("3D化", "3D")
+        case .depth: text("3D化の深度", "3D depth")
         }
+    }
+    /// The optional depth model, used with 3D.
+    var depthDescription: String {
+        text("3D化の深度（任意・ベータ）: 部位ごとの奥行きを絵から推定し、首を回したときの重なりを自然にします。3D化と一緒に使います。入れなければ、部位の種類ごとの決まった奥行きを使います。処理はこのPCの中だけで行います。",
+             "3D depth (optional, beta): estimates how far back each part sits, so parts overlap naturally when the head turns. Used together with 3D. Without it, Castor uses a fixed depth for each kind of part. Everything runs on this computer.")
+    }
+    var depthConfirmTitle: String { text("3D化の深度を取得しますか？", "Download 3D depth?") }
+    var depthConfirmDetail: String {
+        text("深度モデルを取得します。モデルには CreativeML Open RAIL++-M 系の利用制限があり、法律に反する用途、他人を傷つける用途、本人の同意なく実在の人物を描く用途などには使えません。条件の全文は同梱の licenses フォルダーにあります。処理はこのPCの中だけで行い、画像を外へ送りません。",
+             "This downloads the depth model. It carries the use restrictions of the CreativeML Open RAIL++-M licenses: no unlawful use, no use to harm others, and no depicting real people without their consent, among others. The full terms are in the included licenses folder. Everything runs on this computer; no image leaves it.")
+    }
+    func depthInstalled(_ version: String) -> String {
+        text("3D化の深度 \(version)を導入しました。3D化のキャラで、部位ごとの奥行きに使います。",
+             "3D depth \(version) was installed. 3D characters use it for how far back each part sits.")
     }
     /// The optional 3D component: the part models Castor runs itself.
     var seeThroughDescription: String {
@@ -86,9 +101,14 @@ struct SetupLocalization: Sendable {
     }
     func removalTitle(_ component: DesktopHelperComponent?) -> String {
         if component == .seeThrough { return text("3D化を削除しますか？", "Remove 3D?") }
+        if component == .depth { return text("3D化の深度を削除しますか？", "Remove 3D depth?") }
         return component == .feelings ? text("感情モデルを削除しますか？", "Remove the feeling model?") : removalTitle(helper: component != nil)
     }
     func removalDetail(_ component: DesktopHelperComponent?) -> String {
+        if component == .depth {
+            return text("削除するのは深度モデルです。3D化、Castor本体、キャラクター・設定は保持します。削除後は決まった奥行きを使います。",
+                        "Remove the depth model. 3D, the Castor app, characters, and settings are kept. Castor then uses fixed depths.")
+        }
         if component == .seeThrough {
             return text("削除するのは3D化の部品モデルです。Castor本体、キャラクター・設定は保持します。削除後は標準の補修を使います。",
                         "Remove the 3D part models. The Castor app, characters, and settings are kept. Castor then uses the standard repair.")
@@ -99,6 +119,9 @@ struct SetupLocalization: Sendable {
             : removalDetail(helper: component != nil)
     }
     func removed(_ component: DesktopHelperComponent?) -> String {
+        if component == .depth {
+            return text("3D化の深度を削除しました。3D化、Castor本体、キャラクター・設定は保持しています。", "3D depth was removed. 3D, the Castor app, characters, and settings were kept.")
+        }
         if component == .seeThrough {
             return text("3D化を削除しました。Castor本体、キャラクター・設定は保持しています。", "3D was removed. The Castor app, characters, and settings were kept.")
         }
@@ -106,6 +129,9 @@ struct SetupLocalization: Sendable {
             : removed(helper: component != nil)
     }
     func notInstalled(_ component: DesktopHelperComponent?) -> String {
+        if component == .depth {
+            return text("3D化の深度はまだ導入されていません。「深度を取得・更新」で導入してください。", "3D depth is not installed. Choose Download / Update Depth to install it.")
+        }
         if component == .seeThrough {
             return text("3D化はまだ導入されていません。「3D化を取得・更新」で導入してください。", "3D is not installed. Choose Download / Update 3D to install it.")
         }
@@ -334,9 +360,10 @@ import SwiftUI
                 let app=try await DesktopInstaller.install(root:NativeInstall.installationRoot(component:component),release:release,manifest:manifest,
                     platform:NativeInstall.platform,repair:repair,component:component,extract:{try await NativeInstall.extract($0,$1)},stamp:{try NativeInstall.stamp($0,component:component)},
                     progress:{ value in Task { @MainActor in self.show(value) } })
-                if component == .feelings || component == .seeThrough {
+                if component == .feelings || component == .seeThrough || component == .depth {
                     try? NativeInstall.pruneOldVersions(component:component)
-                    status=component == .feelings ? strings.feelingsInstalled(app.version) : strings.seeThroughInstalled(app.version)
+                    status=component == .feelings ? strings.feelingsInstalled(app.version)
+                        : component == .depth ? strings.depthInstalled(app.version) : strings.seeThroughInstalled(app.version)
                 }
                 else if let component {
                     do {
@@ -360,6 +387,16 @@ import SwiftUI
         alert.addButton(withTitle: strings.text("取得する", "Download"))
         alert.addButton(withTitle: strings.cancel)
         if alert.runModal() == .alertFirstButtonReturn { install(repair: repair, component: .seeThrough) }
+    }
+    /// The depth model shows its use restrictions before downloading.
+    func confirmDepthInstall(repair: Bool = false) {
+        guard !busy else { return }
+        let alert = NSAlert()
+        alert.messageText = strings.depthConfirmTitle
+        alert.informativeText = strings.depthConfirmDetail
+        alert.addButton(withTitle: strings.text("取得する", "Download"))
+        alert.addButton(withTitle: strings.cancel)
+        if alert.runModal() == .alertFirstButtonReturn { install(repair: repair, component: .depth) }
     }
     func cancel(){job?.cancel()}
     func launch(component:DesktopHelperComponent?=nil){
@@ -450,6 +487,8 @@ struct ReleaseHistoryView: View {
                 Divider()
                 Text(model.strings.seeThroughDescription).font(.caption).foregroundStyle(.secondary)
                 HStack{Button(model.strings.text("3D化を取得・更新", "Download / Update 3D")){model.confirmSeeThroughInstall()};Button(model.strings.text("修復", "Repair")){model.confirmSeeThroughInstall(repair:true)};Button(model.strings.text("削除", "Remove")){model.remove(component:.seeThrough)}}
+                Text(model.strings.depthDescription).font(.caption).foregroundStyle(.secondary)
+                HStack{Button(model.strings.text("深度を取得・更新", "Download / Update Depth")){model.confirmDepthInstall()};Button(model.strings.text("修復", "Repair")){model.confirmDepthInstall(repair:true)};Button(model.strings.text("削除", "Remove")){model.remove(component:.depth)}}
             }
         }.padding(24).frame(width:570).environment(\.locale,Locale(identifier:model.strings.language.rawValue))
             .sheet(isPresented:$model.showHistory){ReleaseHistoryView(model:model)}

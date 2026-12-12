@@ -16,6 +16,7 @@
 	<array>
 		<string>/Library/Application Support/Castor/Versions/CastorHelpers/Feelings/</string>
 		<string>/Library/Application Support/Castor/Versions/CastorHelpers/SeeThrough/</string>
+		<string>/Library/Application Support/Castor/Versions/CastorHelpers/Depth/</string>
 	</array>
 </dict>
 </plist>

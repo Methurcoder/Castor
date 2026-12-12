@@ -193,6 +193,36 @@ Windows `%LOCALAPPDATA%\Programs\Castor\CastorHelpers\SeeThrough`。開発中は
 - 補修の見た目: 今の段階は「頭の後ろを部位の色で塗る」だけで、標準の補修との差は控えめ。部位をそのままリグの部位に
   する次の段階（2 の表）で効いてくる。
 
+## 7. 深度の受け皿（12/12、別の部品として入れ替えられる形）
+
+深度モデルは 3D化（部位）とは別の任意部品 `Depth` にした。深度だけを差し替えられ、部位のモデルを取り直さずに済む。
+ライセンス（Marigold 由来の Open RAIL++-M）も部位とは別に同梱する。すでに配った Setup は `Depth` を知らないので
+表示しないだけで、3D化の更新は止まらない。
+
+- **どちらでも動く**: `PartDepth.estimator(selection:files:loadModel:)` が、深度部品が入っていて読み込めれば
+  モデル（`PartDepthModel`）、無い・合わない・読めないときは決まった奥行き（`FixedPartDepth`）を返す。
+  `.fixed` を選べば部品があっても決まった奥行きを使う。答えの形（`PartDepthMap`: 部位ごとの平均と、モデルなら画素ごとの値）は同じ。
+- **決まった奥行き**: ラボの部位ごとの中央値（`lab/depth_model/baselines.npz`、学習 317 枚、12/12 時点）を既定値にした。
+  深度部品の `depth.json` が `fixed` を持てば、そちらを優先する。
+- **モデルの入力**: ラボの `lab/depth_model/DESIGN.md` の形（元の絵 RGBA ＋ 24 部位の粗い alpha、384×192、出力 23 部位、
+  0 = 手前）。`PartDecomposer.decompose(..., keepsDepthInput: true)` のときだけ、Refiner の前の粗い alpha を
+  `prep.py` と同じ作り方（面積平均・8 bit に丸め）で残す。普段の分解は何も変わらない。
+- **部位のモデルとの組み合わせ**: `depth.json` の `inputTags`（部位の名前と順番）と大きさが、入っている部位のモデルと
+  違えば使わない（決まった奥行きに戻る）。部位のモデルを学習し直したら、深度も作り直す必要がある。
+- **書き出し**: `Arils/Tools/PartDecomposerModels/export_depth.py`（`.mlmodelc`・`.onnx`・`depth.json`）。
+  `--untrained` は配線の確認用で、`prepare-castor-release.py --depth` は受け付けない。
+- **配布**: Setup（Mac・Windows）に「3D化の深度」の取得・修復・削除、取得前に利用制限を表示。
+  `scripts/depth_licenses/REQUIRED` の本文が無いと梱包しない。Mac のサンドボックスに `Depth` の読み取り例外を追加。
+- **読み込み**: Mac は `PartDepth.installedOrFixed(parts:)`（Core ML）、Windows は `PortablePartRepair.depthEstimator()`（ONNX Runtime）。
+  開発中は環境変数 `CASTOR_DEPTH_MODEL`、`arils-parts ... --depth DIR` か `--fixed-depth` で確かめられる。
+
+確かめたこと（開発検査、M5）: 学習前の深度モデル（体の生徒から組んだだけのもの）を書き出し、Core ML と ONNX の差 0。
+ラボの絵 1 枚で、Swift が組んだ入力とラボの `prep.py` の作り方の差は最大 1/255（画素の 0.03%）、出力は ONNX と同じ。
+深度を足しても部位の分解の結果は変わらない。
+
+まだのこと: 学習済みの深度モデル（ラボで学習中）、深度をリグの奥行きに使うこと（部位をリグの部位にする段階と一緒）、
+作成画面・Setup の深度の選択肢の実機確認。
+
 ## 他の作業との関係
 
 - 作成画面の See-through まわり（`CreationSteps.swift`・`ImageRiggingView.swift` の読み込み中の表示、Setup の

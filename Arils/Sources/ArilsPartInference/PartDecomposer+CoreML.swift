@@ -18,3 +18,27 @@ public extension PartDecomposer {
     }
 }
 #endif
+
+#if canImport(CoreML)
+public extension PartDepthModel {
+    /// The depth model on Core ML, kept off the Neural Engine until its
+    /// half-precision results are measured against ONNX.
+    static func coreML(files: PartDepthFiles, parts: PartModelDescription) throws -> PartDepthModel {
+        guard let url = files.coreMLModel else { throw PartDepthError.incompatible("no Core ML model") }
+        return try PartDepthModel(description: files.description,
+                                  model: CoreMLInferenceModel(contentsOf: url, computeUnits: .cpuAndGPU),
+                                  parts: parts)
+    }
+}
+
+public extension PartDepth {
+    /// The installed depth component on Core ML, or the fixed depths when it
+    /// is missing, does not fit `parts` or does not load.
+    static func installedOrFixed(parts: PartModelDescription,
+                                 selection: PartDepthSelection = .automatic) -> any PartDepthEstimating {
+        estimator(selection: selection, files: PartDepthFiles.locate(runtime: .coreML)) { files in
+            try PartDepthModel.coreML(files: files, parts: parts)
+        }
+    }
+}
+#endif

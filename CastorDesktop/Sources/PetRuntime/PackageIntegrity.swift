@@ -137,6 +137,11 @@ public enum PackageZIP {
                     : models.contains { name == "\($0).onnx" }
                 allowed = model || ["parts.json", "LICENSE", "THIRD_PARTY_NOTICES.md"].contains(name)
                     || (name.hasPrefix("licenses/") && (name.hasSuffix(".txt") || name == "licenses/"))
+            } else if component == .depth {
+                // Model data only: the description, the platform model and notices.
+                let model = platform.hasPrefix("macos") ? name.hasPrefix("PartsDepth.mlmodelc/") : name == "PartsDepth.onnx"
+                allowed = model || ["depth.json", "LICENSE", "THIRD_PARTY_NOTICES.md"].contains(name)
+                    || (name.hasPrefix("licenses/") && (name.hasSuffix(".txt") || name == "licenses/"))
             } else if let component {
                 if platform.hasPrefix("macos") {allowed=name.hasPrefix("\(component.stem).app/")||["LICENSE","THIRD_PARTY_NOTICES.md"].contains(name)}
                 else {allowed=name=="\(component.stem).exe"||name.hasPrefix("_internal/")||name.hasPrefix("licenses/")||["LICENSE","THIRD_PARTY_NOTICES.md"].contains(name)}
