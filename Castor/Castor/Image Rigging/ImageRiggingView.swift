@@ -1657,6 +1657,10 @@ extension ImageRiggingView {
                 ProgressView().controlSize(.small)
                 Text(T("顔を探しています…", "Finding the face…"))
             }
+            // The models are prepared for this Mac the first time they load,
+            // and again after an update; that run can take much longer.
+            note(T("初回やアップデートの直後は、準備のため時間がかかることがあります。",
+                   "The first run, and the first after an update, can take longer while it gets ready."))
         } else if image != nil {
             note(T("まだ顔の位置を探していません。", "The face has not been located yet."))
             primaryButton(T("顔を探す", "Find the face"), systemImage: "face.dashed") { toggleArilsPreview() }
