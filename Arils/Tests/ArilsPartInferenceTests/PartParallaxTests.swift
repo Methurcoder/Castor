@@ -143,7 +143,14 @@ private func key(_ keys: [WarpKeyformKey], _ x: Float, _ y: Float) -> WarpKeyfor
     let right = try #require(key(front, 30, 0)).vertexOffsets
     let backRight = try #require(key(back, 30, 0)).vertexOffsets
     #expect(right.allSatisfy { $0.x > 0 && abs($0.y) < 1e-4 })
-    #expect(backRight.allSatisfy { $0.x < 0 })
+    #expect(backRight.allSatisfy { $0.x <= 0 } && backRight.contains { $0.x < 0 })
+    // Toward the shoulders the back hair stays with the body, and the body
+    // keeps the standard motion (in the app it turns after the head).
+    let lowest = try #require(backPart.mesh.vertices.indices.max { backPart.mesh.vertices[$0].y < backPart.mesh.vertices[$1].y })
+    #expect(abs(backRight[lowest].x) < 0.5 * abs(backRight.map(\.x).min() ?? 0))
+    for id in ["body", "neckSeam"] {
+        if let part = build.rig.part(withID: id) { #expect(parallaxKeys(part) == nil, "\(id)") }
+    }
     // Looking up (positive pitch), near parts rise: image y decreases.
     let up = try #require(key(front, 0, 30))
     #expect(up.vertexOffsets.allSatisfy { $0.y < 0 })

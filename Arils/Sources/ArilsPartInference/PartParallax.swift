@@ -14,10 +14,12 @@ import simd
 ///   pixels they covered on the standard layers take the colour of the parts
 ///   behind them (the face under the fringe, the shoulders behind the hair),
 ///   so a turn reveals what was hidden instead of a copy of the hair.
-/// - Every layer gets a warp on the head turn that moves each point by how far
-///   in front of or behind the face it sits, as the 3D lab's "follow" view
-///   does (`lab/seethrough_site/static/app.js`, `glDraw`): the near fringe
-///   moves with the turn, the back hair against it, the body a little.
+/// - The head's layers get a warp on the head turn that moves each point by
+///   how far in front of or behind the face it sits, as the 3D lab's "follow"
+///   view does (`lab/seethrough_site/static/app.js`, `glDraw`): the near
+///   fringe moves with the turn, the back hair against it. The body keeps the
+///   standard motion: in the app it turns after the head, on a spring of its
+///   own, and a shift tied to the head would split it from that turn.
 public enum PartParallax {
     public static let hairFrontID = "hairFrontParts"
     public static let hairBackID = "hairBackParts"
@@ -101,6 +103,7 @@ public enum PartParallax {
             layers[hairFrontID] = texture
             added.append(hairFrontID)
         }
+        var backFollow: [Float] = []
         if let (rect, texture) = canvas.layer(.back, source: source) {
             let mesh = gridMesh(rect)
             let plan = build.plan
@@ -109,6 +112,7 @@ public enum PartParallax {
                 1 - Interpolation.smoothstep(Float(plan.mouthRect.maxY), Float(plan.neckY + plan.headRect.height * 0.5),
                                              point.y)
             }
+            backFollow = weights
             var deformations = BindingSynthesizer.headFollowKeyforms(rig: followRig, mesh: mesh, weights: weights) ?? []
             let neckV = Interpolation.clamp(Float((plan.neckY - rect.minY) / max(1, rect.height)), 0...0.9)
             deformations.append(.regionSway(parameter: .hairBackSway,
@@ -126,7 +130,19 @@ public enum PartParallax {
             }
         }
 
-        // 3. The depth warp on the head turn, on every layer.
+        // 3. The depth warp on the head turn: on the head and its layers, and on
+        //    the back hair as far as it turns with the head.
+        let parents = Dictionary(rig.parts.map { ($0.id, $0.parentID) }, uniquingKeysWith: { first, _ in first })
+        func onHead(_ id: String) -> Bool {
+            var current: String? = id
+            var steps = 0
+            while let at = current, steps < 32 {
+                if at == head.id { return true }
+                current = parents[at] ?? nil
+                steps += 1
+            }
+            return false
+        }
         let amplitude = settings.amplitude * Float(parts.width) * Float(parts.mapping.paddedWidth)
             / Float(parts.mapping.canvasWidth)
         let descriptors = Dictionary(rig.parameters.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -138,12 +154,14 @@ public enum PartParallax {
         var largest: [String: Float] = [:]
         for index in rig.parts.indices {
             let part = rig.parts[index]
-            guard layers[part.id] != nil else { continue }
-            let group: Group = part.id == hairFrontID ? .front : part.id == hairBackID ? .back : .rest
+            let isBack = part.id == hairBackID
+            guard layers[part.id] != nil, isBack || onHead(part.id) else { continue }
+            let group: Group = part.id == hairFrontID ? .front : isBack ? .back : .rest
             let reach = cellReach(part)
-            let shifts = part.mesh.vertices.map { vertex -> Float in
+            let shifts = part.mesh.vertices.enumerated().map { i, vertex -> Float in
                 let (z, weight) = canvas.depth(group, sourcePoint: vertex, reach: reach)
-                return min(max(pivot - z, -settings.depthLimit), settings.depthLimit) * weight * amplitude
+                let follow: Float = isBack ? (i < backFollow.count ? backFollow[i] : 0) : 1
+                return min(max(pivot - z, -settings.depthLimit), settings.depthLimit) * weight * follow * amplitude
             }
             largest[part.id] = shifts.map(abs).max() ?? 0
             guard shifts.contains(where: { abs($0) > 0.05 }) else { continue }
