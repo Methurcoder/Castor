@@ -78,4 +78,14 @@ extension ParameterID {
 
     /// Head-pat compression 0...1 (squashes the head, sinks the body).
     public static let touchSquash: ParameterID = "touchSquash"
+
+    /// A piece of clothing pulled by the pointer: x -1...1 (viewer's right
+    /// positive), y 0...1 (down; nothing lifts). Only characters made with
+    /// the parts have layers that answer them; others ignore them.
+    public static let hemPullX: ParameterID = "hemPullX"
+    public static let hemPullY: ParameterID = "hemPullY"
+    public static let armLeftPullX: ParameterID = "armLeftPullX"
+    public static let armLeftPullY: ParameterID = "armLeftPullY"
+    public static let armRightPullX: ParameterID = "armRightPullX"
+    public static let armRightPullY: ParameterID = "armRightPullY"
 }

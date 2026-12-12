@@ -1,3 +1,4 @@
+import ArilsCore
 import Foundation
 #if canImport(simd)
 import simd
@@ -122,6 +123,8 @@ public struct MotionInputs: Sendable, Equatable {
     /// backchannel nods at the user's pauses. nil = unknown (nods fall back
     /// to a gentle schedule).
     public var listenerVoiceLevel: Float?
+    /// A piece of clothing being pulled this frame, if any.
+    public var tug: TugInput?
 
     /// The behavior the motion system acts on: speech output always reads as
     /// speaking, except that a surprise reaction wins while it lasts.
@@ -141,7 +144,8 @@ public struct MotionInputs: Sendable, Equatable {
         faceTrackingBlend: Float = 0,
         behavior: MotionBehavior = .idle,
         hesitation: Float? = nil,
-        listenerVoiceLevel: Float? = nil
+        listenerVoiceLevel: Float? = nil,
+        tug: TugInput? = nil
     ) {
         self.pointer = pointer
         self.isSpeaking = isSpeaking
@@ -154,5 +158,23 @@ public struct MotionInputs: Sendable, Equatable {
         self.behavior = behavior
         self.hesitation = hesitation
         self.listenerVoiceLevel = listenerVoiceLevel
+        self.tug = tug
+    }
+}
+
+/// The pointer holding a piece of clothing (the hem, a sleeve) and pulling it.
+public struct TugInput: Sendable, Equatable {
+    /// The piece's parameter pair (`ClothPullParameters.pairs`).
+    public var parameterX: ParameterID
+    public var parameterY: ParameterID
+    /// How far the hand moved since it took hold, in units of the piece's
+    /// reach: x viewer's right positive, y down positive. The motion system
+    /// keeps it within -1...1 sideways and 0...1 down.
+    public var offset: SIMD2<Float>
+
+    public init(parameterX: ParameterID, parameterY: ParameterID, offset: SIMD2<Float>) {
+        self.parameterX = parameterX
+        self.parameterY = parameterY
+        self.offset = offset
     }
 }

@@ -135,8 +135,13 @@ public final class CharacterEngine {
     private var dragImagePoint: SIMD2<Float>?
     private var dragVelocity = SIMD2<Float>.zero
     private var lastDragEventAt: Double = -.greatestFiniteMagnitude
+    /// Clothing held by a press (characters made with the parts), and where the hand is.
+    private var clothGrip: ClothGrip?
+    private var clothPoint: SIMD2<Float>?
 
     // Cached rig geometry for input mapping.
+    /// The pullable parts' alpha at rest (8 bits a pixel, the texture's size).
+    private let pullAlpha: [String: (width: Int, height: Int, alpha: [UInt8])]
     private let imageSize: SIMD2<Float>
     private let headRect: CGRect
 
@@ -148,6 +153,7 @@ public final class CharacterEngine {
         self.avatar = avatar
         self.configuration = configuration
         self.imageSize = SIMD2(Float(avatar.rig.imageWidth), Float(avatar.rig.imageHeight))
+        self.pullAlpha = Self.pullAlpha(avatar)
         self.headRect = avatar.rig.firstPart(ofKind: .head)?.rect
             ?? CGRect(
                 x: 0, y: 0,
@@ -217,6 +223,12 @@ public final class CharacterEngine {
         }
         view.onTap = { [weak self] in
             self?.onTap?()
+        }
+        // A press on clothing pulls it instead of moving a movable window.
+        if !pullAlpha.isEmpty {
+            view.capturesPress = { [weak self] point in
+                self?.grip(at: point) != nil
+            }
         }
         return view
     }
@@ -312,7 +324,8 @@ public final class CharacterEngine {
             faceTrackingBlend: storedFaceTrackingBlend,
             behavior: behavior,
             hesitation: hesitation.flatMap { $0.isFinite ? $0 : nil },
-            listenerVoiceLevel: listenerVoiceLevel.flatMap { $0.isFinite ? $0 : nil }
+            listenerVoiceLevel: listenerVoiceLevel.flatMap { $0.isFinite ? $0 : nil },
+            tug: currentTug()
         )
     }
 
@@ -368,6 +381,19 @@ public final class CharacterEngine {
     }
 
     private func handleDrag(_ event: AvatarDragEvent) {
+        if event.phase == .began {
+            clothGrip = pettingZoneContains(event.imagePoint) ? nil : grip(at: event.imagePoint)
+            clothPoint = clothGrip == nil ? nil : event.imagePoint
+        }
+        if clothGrip != nil {
+            if event.phase == .ended {
+                clothGrip = nil
+                clothPoint = nil
+            } else {
+                clothPoint = event.imagePoint
+            }
+            return
+        }
         switch event.phase {
         case .began, .moved:
             // Petting only counts on the head (generously padded).
@@ -385,6 +411,51 @@ public final class CharacterEngine {
             dragImagePoint = nil
             dragVelocity = .zero
         }
+    }
+
+    private func pettingZoneContains(_ point: SIMD2<Float>) -> Bool {
+        headRect.insetBy(dx: -headRect.width * 0.15, dy: -headRect.height * 0.15)
+            .contains(CGPoint(x: CGFloat(point.x), y: CGFloat(point.y)))
+    }
+
+    /// The hem or arm a press at `point` (picture pixels) takes hold of.
+    private func grip(at point: SIMD2<Float>) -> ClothGrip? {
+        guard !pullAlpha.isEmpty else { return nil }
+        return ClothGrip.grab(rig: avatar.rig, at: point) { [pullAlpha] part, point in
+            guard let plane = pullAlpha[part.id], part.rect.width > 0, part.rect.height > 0 else { return false }
+            let x = Int((point.x - Float(part.rect.minX)) * Float(plane.width) / Float(part.rect.width))
+            let y = Int((point.y - Float(part.rect.minY)) * Float(plane.height) / Float(part.rect.height))
+            guard x >= 0, y >= 0, x < plane.width, y < plane.height else { return false }
+            return plane.alpha[y * plane.width + x] > 128
+        }
+    }
+
+    private static func pullAlpha(_ avatar: RiggedAvatar) -> [String: (width: Int, height: Int, alpha: [UInt8])] {
+        var result: [String: (width: Int, height: Int, alpha: [UInt8])] = [:]
+        for part in avatar.rig.parts {
+            let pullable = part.deformations.contains { operation in
+                guard case let .warpKeyform(x, y, _) = operation else { return false }
+                return ClothPullParameters.pairs.contains { $0.x == x && $0.y == y }
+            }
+            guard pullable, let image = avatar.textures[part.id], image.width > 0, image.height > 0 else { continue }
+            var alpha = [UInt8](repeating: 0, count: image.width * image.height)
+            let drawn = alpha.withUnsafeMutableBytes { buffer -> Bool in
+                guard let context = CGContext(data: buffer.baseAddress, width: image.width, height: image.height,
+                                              bitsPerComponent: 8, bytesPerRow: image.width, space: CGColorSpaceCreateDeviceGray(),
+                                              bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue) else { return false }
+                // Drawn upright, the buffer's first row is the picture's top.
+                context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+                return true
+            }
+            if drawn { result[part.id] = (image.width, image.height, alpha) }
+        }
+        return result
+    }
+
+    private func currentTug() -> TugInput? {
+        guard let clothGrip, let clothPoint else { return nil }
+        return TugInput(parameterX: clothGrip.parameterX, parameterY: clothGrip.parameterY,
+                        offset: clothGrip.offset(at: clothPoint))
     }
 
     private func currentPetting(at time: Double) -> PettingInput? {

@@ -6,15 +6,19 @@ import Testing
 
 /// A small character drawn from parts: back hair behind the head, a face whose
 /// skin goes on under the fringe, a fringe, a neck and a shirt. The canvas is
-/// the picture itself.
+/// the picture itself. `dressed` adds legs, shorts and two arms.
 private struct Drawn {
     static let width = 96, height = 128
-    static let order = ["back hair", "topwear", "neck", "face", "front hair"]
-    static let colours: [String: (UInt8, UInt8, UInt8)] = [
+    let order: [String]
+    let colours: [String: (UInt8, UInt8, UInt8)]
+    let covers: (String, Int, Int) -> Bool
+
+    static let plainOrder = ["back hair", "topwear", "neck", "face", "front hair"]
+    static let plainColours: [String: (UInt8, UInt8, UInt8)] = [
         "back hair": (60, 40, 30), "topwear": (240, 240, 245), "neck": (230, 200, 190),
         "face": (240, 205, 190), "front hair": (90, 60, 40),
     ]
-    static func covers(_ tag: String, _ x: Int, _ y: Int) -> Bool {
+    static func plainCovers(_ tag: String, _ x: Int, _ y: Int) -> Bool {
         switch tag {
         case "back hair": (26..<70).contains(x) && (8..<72).contains(y)
         case "topwear": (30..<66).contains(x) && (60..<124).contains(y)
@@ -25,18 +29,38 @@ private struct Drawn {
         }
     }
 
+    /// Shirt to the waist, shorts below it, legs under the shorts, an arm hanging on each side.
+    static func dressed() -> Drawn {
+        var colours = plainColours
+        colours["legwear"] = (235, 195, 180); colours["bottomwear"] = (30, 30, 40); colours["handwear"] = (200, 30, 40)
+        return Drawn(order: ["back hair", "legwear", "bottomwear", "topwear", "neck", "handwear", "face", "front hair"],
+                     colours: colours) { tag, x, y in
+            switch tag {
+            case "topwear": (32..<64).contains(x) && (60..<92).contains(y)
+            case "bottomwear": (32..<64).contains(x) && (88..<108).contains(y)
+            case "legwear": (34..<62).contains(x) && (92..<128).contains(y)
+            case "handwear": ((22..<32).contains(x) || (64..<74).contains(x)) && (62..<104).contains(y)
+            default: plainCovers(tag, x, y)
+            }
+        }
+    }
+
     let parts: PartLayers
     let source: Bitmap
     let build: RigLayerBuild
 
-    init() {
+    init(order: [String] = Drawn.plainOrder, colours: [String: (UInt8, UInt8, UInt8)] = Drawn.plainColours,
+         covers: @escaping (String, Int, Int) -> Bool = Drawn.plainCovers) {
+        self.order = order
+        self.colours = colours
+        self.covers = covers
         let w = Self.width, h = Self.height
-        let tags = Self.order + ["head"]
+        let tags = order + ["head"]
         var layers: [[UInt8]] = []
         for tag in tags {
             var layer = [UInt8](repeating: 0, count: w * h * 4)
-            if let c = Self.colours[tag] {
-                for y in 0..<h { for x in 0..<w where Self.covers(tag, x, y) {
+            if let c = colours[tag] {
+                for y in 0..<h { for x in 0..<w where covers(tag, x, y) {
                     let i = (y * w + x) * 4
                     layer[i] = c.0; layer[i + 1] = c.1; layer[i + 2] = c.2; layer[i + 3] = 255
                 }}
@@ -45,7 +69,7 @@ private struct Drawn {
         }
         var bitmap = Bitmap(width: w, height: h)
         for y in 0..<h { for x in 0..<w {
-            guard let top = Self.order.last(where: { Self.covers($0, x, y) }), let c = Self.colours[top] else { continue }
+            guard let top = order.last(where: { covers($0, x, y) }), let c = colours[top] else { continue }
             bitmap.setRGBA(x: x, y: y, SIMD4(Float(c.0) / 255, Float(c.1) / 255, Float(c.2) / 255, 1))
         }}
         source = bitmap
@@ -175,4 +199,67 @@ private func key(_ keys: [WarpKeyformKey], _ x: Float, _ y: Float) -> WarpKeyfor
     // What shows keeps its own colour, and the front part is untouched.
     #expect(result[0][(2 * w + 1) * 4] == 255)
     #expect(result[1] == front)
+}
+
+@Test func theHemAndArmsBecomeLayersThePointerCanPull() throws {
+    let drawn = Drawn.dressed()
+    let (build, summary) = try drawn.applied()
+    #expect(summary.addedParts.contains(PartParallax.hemID))
+    #expect(summary.addedParts.contains(PartParallax.armLeftID))
+    #expect(summary.addedParts.contains(PartParallax.armRightID))
+    for pair in ClothPullParameters.pairs {
+        #expect(build.rig.parameters.contains { $0.id == pair.x } && build.rig.parameters.contains { $0.id == pair.y })
+    }
+    // The arms sway on their own layers, not as strips of the body.
+    let body = try #require(build.rig.part(withID: "body"))
+    #expect(!body.deformations.contains {
+        if case .regionSway(.armLeftSway, _, _, _, _) = $0 { true } else { false }
+    })
+
+    // The hem's waist stays and its lower edge moves at a full pull.
+    let hem = try #require(build.rig.part(withID: PartParallax.hemID))
+    guard case let .warpKeyform(px, py, keys) = try #require(hem.deformations.first) else {
+        Issue.record("no pull keyform"); return
+    }
+    #expect(px == .hemPullX && py == .hemPullY)
+    let right = try #require(keys.first { $0.parameterXValue == 1 && $0.parameterYValue == 0 })
+    let top = hem.mesh.vertices.indices.min { hem.mesh.vertices[$0].y < hem.mesh.vertices[$1].y }!
+    let bottom = hem.mesh.vertices.indices.max { hem.mesh.vertices[$0].y < hem.mesh.vertices[$1].y }!
+    #expect(abs(right.vertexOffsets[top].x) < 0.01 && right.vertexOffsets[bottom].x > 1)
+
+    // Where the shorts showed, the body now shows the legs behind them; the
+    // hem layer has the shorts' own colour there.
+    let bodyLayer = try #require(build.layers["body"])
+    let o = (x: Int(body.rect.minX), y: Int(body.rect.minY))
+    let leg = bodyLayer.rgba(x: 48 - o.x, y: 100 - o.y)
+    #expect(leg.w > 0.9 && leg.x / leg.w > 0.85, "\(leg)")
+    let hemLayer = try #require(build.layers[PartParallax.hemID])
+    let shorts = hemLayer.rgba(x: 48 - Int(hem.rect.minX), y: 100 - Int(hem.rect.minY))
+    #expect(shorts.w > 0.9 && shorts.x / shorts.w < 0.2, "\(shorts)")
+    // Outside the shirt, where an arm was, nothing stays behind.
+    let bare = bodyLayer.rgba(x: 26 - o.x, y: 96 - o.y)
+    #expect(bare.w < 0.05, "\(bare)")
+}
+
+@Test func withoutClothesThereIsNothingToPull() throws {
+    let (build, summary) = try Drawn().applied()
+    #expect(!summary.addedParts.contains(PartParallax.hemID))
+    #expect(!build.rig.parameters.contains { $0.id == .hemPullX })
+}
+
+@Test func aPressOnTheShortsTakesHoldOfTheHemAndADragPullsIt() throws {
+    let (build, _) = try Drawn.dressed().applied()
+    func covers(_ part: AvatarPart, _ point: SIMD2<Float>) -> Bool {
+        guard let layer = build.layers[part.id] else { return false }
+        let x = Int(point.x - Float(part.rect.minX)), y = Int(point.y - Float(part.rect.minY))
+        return x >= 0 && y >= 0 && x < layer.width && y < layer.height && layer.alpha(x: x, y: y) > 0.5
+    }
+    let grip = try #require(ClothGrip.grab(rig: build.rig, at: SIMD2(48, 104), covers: covers))
+    #expect(grip.partID == PartParallax.hemID && grip.parameterX == .hemPullX)
+    // The held point stays under the hand: a drag of one reach is a full pull.
+    let pulled = grip.offset(at: SIMD2(48 + grip.reach.x, 104 + grip.reach.y))
+    #expect(abs(pulled.x - 1) < 0.01 && abs(pulled.y - 1) < 0.01)
+    // An arm is nearer the viewer than the shorts; bare legs are not clothing.
+    #expect(ClothGrip.grab(rig: build.rig, at: SIMD2(68, 100), covers: covers)?.partID == PartParallax.armRightID)
+    #expect(ClothGrip.grab(rig: build.rig, at: SIMD2(48, 120), covers: covers) == nil)
 }

@@ -59,6 +59,7 @@ public final class MotionController {
     private let gaze: GazeLayer
     private let faceTracking: FaceTrackingLayer
     private let petting: PettingLayer
+    private let tug = TugLayer()
     private let sneeze: SneezeLayer
     private let microActions: MicroActionLayer?
     private let sway: SwaySimulator
@@ -159,6 +160,7 @@ public final class MotionController {
         gaze.update(context: context, values: &values)
         faceTracking.update(context: context, values: &values)
         petting.update(context: context, values: &values)
+        tug.update(context: context, values: &values)
         sneeze.update(context: context, values: &values)
         microActions?.update(context: context, values: &values)
 

@@ -45,6 +45,11 @@ public final class PetPlayer {
     private var pettingVelocity = SIMD2<Float>(repeating: 0)
     private var pettingPosition: SIMD2<Float>?
     private var pettingUpdatedAt: Double = -.infinity
+    /// Clothing held by a press, and where the hand is now (picture pixels).
+    private var grip: ClothGrip?
+    private var gripPoint: SIMD2<Float>?
+    /// The pullable parts' pictures at full size, for what a press lands on.
+    private let pullTextures: [String: PetTexture]
     private let pngs: [String: Data]
 
     /// Values that replace the motion output, e.g. a fixed head pose for
@@ -76,6 +81,15 @@ public final class PetPlayer {
         evaluator = DeformationEvaluator3D(rig: rig)
         projection = RenderProjectionContract(imageWidth: rig.imageWidth, imageHeight: rig.imageHeight)
         drawOrder = rig.partsInDrawOrder
+        let pullable = rig.parts.filter { part in
+            part.deformations.contains { operation in
+                guard case let .warpKeyform(x, y, _) = operation else { return false }
+                return ClothPullParameters.pairs.contains { $0.x == x && $0.y == y }
+            }
+        }
+        var pullTextures: [String: PetTexture] = [:]
+        for part in pullable { pullTextures[part.id] = archive.texturePNGs[part.id].flatMap(PetTexture.init(png:)) }
+        self.pullTextures = pullTextures
         headRect = rig.firstPart(ofKind: .head)?.rect
             ?? CGRect(x: 0, y: 0, width: rig.imageWidth, height: rig.imageHeight / 3)
     }
@@ -111,7 +125,8 @@ public final class PetPlayer {
         }
         let (scale, offset) = placement(canvasWidth: canvasWidth, canvasHeight: canvasHeight)
         let image = (canvasPoint - offset) / max(scale, 1e-6)
-        if let lastPointer, let lastPointerTime, time > lastPointerTime {
+        if grip != nil { gripPoint = image }
+        if grip == nil, let lastPointer, let lastPointerTime, time > lastPointerTime {
             let velocity = (image - lastPointer) / Float(time - lastPointerTime)
             let petZone = headRect.insetBy(dx: -headRect.width * 0.15, dy: -headRect.height * 0.15)
             if petZone.contains(CGPoint(x: CGFloat(image.x), y: CGFloat(image.y))), simd_length(velocity) > 20 {
@@ -126,6 +141,42 @@ public final class PetPlayer {
         }
         lastPointer = image
         lastPointerTime = time
+    }
+
+    /// A press at `canvasPoint`: takes hold of the hem or an arm when it lands
+    /// on one. Returns whether it did; the host then keeps the press for
+    /// pulling instead of moving the window. Drags go to `pointerMoved`.
+    @discardableResult
+    public func pointerPressed(at canvasPoint: SIMD2<Float>, canvasWidth: Int, canvasHeight: Int) -> Bool {
+        let image = imagePoint(canvasPoint, canvasWidth: canvasWidth, canvasHeight: canvasHeight)
+        grip = ClothGrip.grab(rig: rig, at: image, covers: covers)
+        gripPoint = grip == nil ? nil : image
+        return grip != nil
+    }
+
+    /// Whether a press at `canvasPoint` would take hold of clothing.
+    public func canGrab(at canvasPoint: SIMD2<Float>, canvasWidth: Int, canvasHeight: Int) -> Bool {
+        ClothGrip.grab(rig: rig, at: imagePoint(canvasPoint, canvasWidth: canvasWidth, canvasHeight: canvasHeight),
+                       covers: covers) != nil
+    }
+
+    /// The press ended: held clothing springs back.
+    public func pointerReleased() {
+        grip = nil
+        gripPoint = nil
+    }
+
+    private func imagePoint(_ canvasPoint: SIMD2<Float>, canvasWidth: Int, canvasHeight: Int) -> SIMD2<Float> {
+        let (scale, offset) = placement(canvasWidth: canvasWidth, canvasHeight: canvasHeight)
+        return (canvasPoint - offset) / max(scale, 1e-6)
+    }
+
+    private func covers(_ part: AvatarPart, _ point: SIMD2<Float>) -> Bool {
+        guard let texture = pullTextures[part.id], part.rect.width > 0, part.rect.height > 0 else { return false }
+        let x = Int((point.x - Float(part.rect.minX)) * Float(texture.width) / Float(part.rect.width))
+        let y = Int((point.y - Float(part.rect.minY)) * Float(texture.height) / Float(part.rect.height))
+        guard x >= 0, y >= 0, x < texture.width, y < texture.height else { return false }
+        return texture.pixels[(y * texture.width + x) * 4 + 3] > 0.5
     }
 
     public var currentGazeTarget: SIMD2<Float>? {
@@ -148,6 +199,9 @@ public final class PetPlayer {
         let staleness = Float(max(0, time - pettingUpdatedAt))
         if let pettingPosition, staleness < 0.35 {
             inputs.petting = PettingInput(position: pettingPosition, velocity: pettingVelocity * exp(-staleness * 8))
+        }
+        if let grip, let gripPoint {
+            inputs.tug = TugInput(parameterX: grip.parameterX, parameterY: grip.parameterY, offset: grip.offset(at: gripPoint))
         }
         return inputs
     }

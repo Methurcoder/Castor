@@ -39,6 +39,9 @@ public final class AvatarMetalView: MTKView {
     /// A click that never turned into a drag (host apps use this for
     /// tap-to-interact, since this view consumes mouse events).
     public var onTap: (() -> Void)?
+    /// Whether a press at this source-image point is the character's to
+    /// handle (pulling clothing) rather than a drag of a movable window.
+    public var capturesPress: ((SIMD2<Float>) -> Bool)?
     /// Quality containers disable a fully transparent view so a hidden
     /// front/profile renderer does not keep submitting 60 FPS Metal work.
     /// Window occlusion and this explicit gate are combined; neither can
@@ -185,6 +188,12 @@ public final class AvatarMetalView: MTKView {
         )
         addTrackingArea(area)
         activeTrackingArea = area
+    }
+
+    public override var mouseDownCanMoveWindow: Bool {
+        guard let capturesPress, let window else { return super.mouseDownCanMoveWindow }
+        let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        return !capturesPress(imagePoint(fromViewPoint: point)) && super.mouseDownCanMoveWindow
     }
 
     public override func mouseMoved(with event: NSEvent) {

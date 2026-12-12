@@ -11,6 +11,63 @@ func markers(_ file: String?, prepared: PreparedPortableRig) throws -> PortableF
     if let file { return try JSONDecoder().decode(PortableFaceLayout.self, from: Data(contentsOf: URL(fileURLWithPath: file))) }
     return LayeredRigging.markers(prepared.face.layout)
 }
+// --tug ARCHIVE.arils OUTDIR: for the hem and each arm (characters made with the parts), a press
+// low on it, a pull sideways, then down, a release, and the spring back; 20 frames a second.
+if args.count >= 4 && args[1] == "--tug" {
+    do {
+        let archive = try AvatarArchive(data: Data(contentsOf: URL(fileURLWithPath: args[2])))
+        let directory = URL(fileURLWithPath: args[3])
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let player = PetPlayer(archive: archive)
+        let width = archive.rig.imageWidth, height = archive.rig.imageHeight
+        let pieces = archive.rig.parts.filter { ["hemParts", "armLeftParts", "armRightParts"].contains($0.id) }
+        guard !pieces.isEmpty else { print("error: no clothing layers"); exit(1) }
+        var frame = 0, t = 0.0
+        func render() throws {
+            var canvas = PetCanvas(width: width, height: height)
+            player.render(into: &canvas, time: t)
+            var rgba = [UInt8](repeating: 0, count: width * height * 4)
+            for i in 0..<(width * height) {
+                let a = Int(canvas.bgra[i * 4 + 3])
+                for (to, from) in [(0, 2), (1, 1), (2, 0)] {
+                    rgba[i * 4 + to] = a == 0 ? 0 : UInt8(min(255, (Int(canvas.bgra[i * 4 + from]) * 255 + a / 2) / a))
+                }
+                rgba[i * 4 + 3] = UInt8(a)
+            }
+            try PortableRigImage(width: width, height: height, rgba: rgba).pngData()
+                .write(to: directory.appendingPathComponent(String(format: "%04d.png", frame)))
+            frame += 1; t += 0.05
+        }
+        for piece in pieces {
+            guard let texture = archive.texturePNGs[piece.id].flatMap(PetTexture.init(png:)) else { continue }
+            // A point low on the piece that shows.
+            var press: SIMD2<Float>?
+            for fy in stride(from: 0.85, through: 0.3, by: -0.05) where press == nil {
+                let y = Int(Double(texture.height) * fy)
+                let xs = (0..<texture.width).filter { texture.pixels[(y * texture.width + $0) * 4 + 3] > 0.9 }
+                if let mid = xs.isEmpty ? nil : xs[xs.count / 2] {
+                    press = SIMD2(Float(piece.rect.minX) + Float(mid) * Float(piece.rect.width) / Float(texture.width),
+                                  Float(piece.rect.minY) + Float(y) * Float(piece.rect.height) / Float(texture.height))
+                }
+            }
+            guard let start = press else { continue }
+            let pull = Float(piece.rect.width) * 0.25
+            for _ in 0..<6 { player.pointerMoved(to: start, canvasWidth: width, canvasHeight: height, time: t); try render() }
+            guard player.pointerPressed(at: start, canvasWidth: width, canvasHeight: height) else {
+                print("\(piece.id): the press did not take hold"); continue
+            }
+            let path: [SIMD2<Float>] = (1...10).map { start + SIMD2(pull * Float($0) / 10, 0) }
+                + Array(repeating: start + SIMD2(pull, 0), count: 6)
+                + (1...8).map { start + SIMD2(pull * (1 - 0.5 * Float($0) / 8), pull * Float($0) / 8) }
+                + Array(repeating: start + SIMD2(pull * 0.5, pull), count: 6)
+            for point in path { player.pointerMoved(to: point, canvasWidth: width, canvasHeight: height, time: t); try render() }
+            player.pointerReleased()
+            for _ in 0..<30 { player.pointerMoved(to: start + SIMD2(pull * 0.5, pull), canvasWidth: width, canvasHeight: height, time: t); try render() }
+            print("\(piece.id): pressed at \(Int(start.x)),\(Int(start.y)); frames up to \(frame - 1)")
+        }
+        exit(0)
+    } catch { print("error: \(error.localizedDescription)"); exit(1) }
+}
 // --pet ARCHIVE.arils OUTDIR: the pointer rests beside the head, strokes across it, then leaves;
 // 4.5 s at 20 frames a second (0000.png …), for checking how hair and body answer a pat.
 if args.count >= 4 && args[1] == "--pet" {
@@ -107,7 +164,7 @@ do {
         output = URL(fileURLWithPath: args[2])
         for warning in prepared.warnings { print(warning) }
     } else {
-        print("usage: pet-rig INPUT.png OUTPUT.arils|OUTPUT.json [MARKERS.json] [--see-through]\n       pet-rig --quality FRONT.png SIDE.png OUTPUT FRONT_MARKERS.json SIDE_MARKERS.json [--left]\n       pet-rig --frames ARCHIVE.arils OUTDIR [YAW]\n       pet-rig --pet ARCHIVE.arils OUTDIR")
+        print("usage: pet-rig INPUT.png OUTPUT.arils|OUTPUT.json [MARKERS.json] [--see-through]\n       pet-rig --quality FRONT.png SIDE.png OUTPUT FRONT_MARKERS.json SIDE_MARKERS.json [--left]\n       pet-rig --frames ARCHIVE.arils OUTDIR [YAW]\n       pet-rig --pet ARCHIVE.arils OUTDIR\n       pet-rig --tug ARCHIVE.arils OUTDIR")
         exit(1)
     }
     let data: Data

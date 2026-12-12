@@ -56,3 +56,16 @@ public enum StandardParameters {
         all.first { $0.id == id }
     }
 }
+
+/// Pulling clothes: the parameter pairs, and their descriptors. A rig lists
+/// these only when it has layers that answer them.
+public enum ClothPullParameters {
+    public static let pairs: [(x: ParameterID, y: ParameterID)] = [
+        (.hemPullX, .hemPullY), (.armLeftPullX, .armLeftPullY), (.armRightPullX, .armRightPullY),
+    ]
+
+    public static func descriptors(_ pair: (x: ParameterID, y: ParameterID)) -> [ParameterDescriptor] {
+        [ParameterDescriptor(id: pair.x, minimum: -1, maximum: 1, defaultValue: 0),
+         ParameterDescriptor(id: pair.y, minimum: 0, maximum: 1, defaultValue: 0)]
+    }
+}
