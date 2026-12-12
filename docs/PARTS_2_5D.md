@@ -179,8 +179,9 @@ Windows `%LOCALAPPDATA%\Programs\Castor\CastorHelpers\SeeThrough`。開発中は
 
 ### 測ったこと（開発検査、Apple M5・32GB、別の作業が GPU を使っている中での値）
 
-- ラボの `igpu.py` との一致（ラボの 2 枚）: 1 枚は 24 部位すべて同じ（差 0）。もう 1 枚は部位の重なりの一致 0.992、
-  色の差 1 未満（Refiner のタイル数が 54 対 56 で、境目の画素の丸めの違い）。
+- ラボの `igpu.py` との一致（ラボの 2 枚）: 2 枚とも 24 部位すべて同じ（部位の重なりの一致 1.0、タイル数も同じ）。
+  12/12 までは縦長の 1 枚が 0.992 だった。原因は Pillow の拡大縮小の順番（高さの縮みが幅の縮みの 2 倍を超えると
+  縦を先に計算し、8 bit に丸めてから横へ進む）で、Swift は常に横が先だった。直して一致した。
 - 時間: Swift・Core ML で 1 枚 2.1〜2.9 秒（Refiner のタイルをまとめて渡す。1 枚ずつなら 3.4 秒）。同じ条件で
   `igpu.py` は 5.2〜5.9 秒。ピークのメモリは約 1.3〜1.7GB（タイルをまとめるぶん増える。`refinerBatch = 1` で減らせる）。
 - Windows の経路（ONNX Runtime 1.31、Mac の CPU で代わりに確認）: `pet-rig --see-through` で体の層の頭の後ろが
@@ -202,7 +203,7 @@ Windows `%LOCALAPPDATA%\Programs\Castor\CastorHelpers\SeeThrough`。開発中は
 - **どちらでも動く**: `PartDepth.estimator(selection:files:loadModel:)` が、深度部品が入っていて読み込めれば
   モデル（`PartDepthModel`）、無い・合わない・読めないときは決まった奥行き（`FixedPartDepth`）を返す。
   `.fixed` を選べば部品があっても決まった奥行きを使う。答えの形（`PartDepthMap`: 部位ごとの平均と、モデルなら画素ごとの値）は同じ。
-- **決まった奥行き**: ラボの部位ごとの中央値（`lab/depth_model/baselines.npz`、学習 317 枚、12/12 時点）を既定値にした。
+- **決まった奥行き**: ラボの部位ごとの中央値（`lab/depth_model/baselines.npz`、学習用の絵 1,779 枚すべて、12/12 の d1 の時点）を既定値にした。
   深度部品の `depth.json` が `fixed` を持てば、そちらを優先する。
 - **モデルの入力**: ラボの `lab/depth_model/DESIGN.md` の形（元の絵 RGBA ＋ 24 部位の粗い alpha、384×192、出力 23 部位、
   0 = 手前）。`PartDecomposer.decompose(..., keepsDepthInput: true)` のときだけ、Refiner の前の粗い alpha を
@@ -216,12 +217,19 @@ Windows `%LOCALAPPDATA%\Programs\Castor\CastorHelpers\SeeThrough`。開発中は
 - **読み込み**: Mac は `PartDepth.installedOrFixed(parts:)`（Core ML）、Windows は `PortablePartRepair.depthEstimator()`（ONNX Runtime）。
   開発中は環境変数 `CASTOR_DEPTH_MODEL`、`arils-parts ... --depth DIR` か `--fixed-depth` で確かめられる。
 
-確かめたこと（開発検査、M5）: 学習前の深度モデル（体の生徒から組んだだけのもの）を書き出し、Core ML と ONNX の差 0。
-ラボの絵 1 枚で、Swift が組んだ入力とラボの `prep.py` の作り方の差は最大 1/255（画素の 0.03%）、出力は ONNX と同じ。
-深度を足しても部位の分解の結果は変わらない。
+確かめたこと（開発検査、M5）:
+- 学習前の深度モデルで配線を確認（Core ML と ONNX の差 0）。
+- 学習済みの d1（ラボ `lab/depth_model/runs/d1/best.pt`、成績は `lab/depth_model/DESIGN.md` の「結果（d1）」）を
+  `export_depth.py --depth best.pt --fixed baselines.npz` で書き出した。Core ML と ONNX の差 0、ラボが書き出した ONNX とも差 0。
+- 深度の比べ方: ラボの `igpu.py` の `stage3()`（ラボの ONNX、キャンバスへ双線形で戻す）と、Swift の `canvasPlane`。
+  ラボの 2 枚とラボの切り抜き 4 枚の計 6 枚で、部位の中（alpha > 0.5）の差は 0.5〜2.1/255。部位の外の縁では
+  1 枚だけ最大 11.6/255（使わない所）。部位ごとの平均の差は 0.005 以下。
+- 時間: 深度は 1 枚 0.06〜0.17 秒（Core ML、GPU）。部位の分解と合わせて 1 枚 1〜2.4 秒。
+- 前後の並び（ラボの 1 枚）: 前髪 0.19 → 目 → 顔 0.53 → 首・服 0.7 → 後ろ髪 0.80 → 脚・靴 0.85。ラボの報告どおり
+  脚と靴を少し奥に置く傾向がある。
 
-まだのこと: 学習済みの深度モデル（ラボで学習中）、深度をリグの奥行きに使うこと（部位をリグの部位にする段階と一緒）、
-作成画面・Setup の深度の選択肢の実機確認。
+まだのこと: 深度をリグの奥行きに使うこと（部位をリグの部位にする段階と一緒）、作成画面・Setup の深度の選択肢の
+実機確認、ライセンス本文の確認と配置（`scripts/depth_licenses/REQUIRED`。置くまで梱包できない）。
 
 ## 他の作業との関係
 

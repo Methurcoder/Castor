@@ -77,63 +77,79 @@ enum PartResampler {
 
     /// Resamples `channels` planes of `inWidth`×`inHeight` (planar, row-major)
     /// to `outWidth`×`outHeight`. `eightBit` rounds and clamps each pass to
-    /// 0...255 the way Pillow does for 8-bit images.
+    /// 0...255 the way Pillow does for 8-bit images. The passes run in
+    /// Pillow's order: vertical first when the height shrinks by more than
+    /// twice as much as the width, horizontal first otherwise. With 8-bit
+    /// clamping between passes the order changes the result.
     static func resample(_ planes: [Float], channels: Int, inWidth: Int, inHeight: Int,
                          outWidth: Int, outHeight: Int, filter: Filter, eightBit: Bool = false) -> [Float] {
         precondition(planes.count == channels * inWidth * inHeight)
         if inWidth == outWidth && inHeight == outHeight { return planes }
-        var current = planes
-        var width = inWidth
-        if outWidth != inWidth {
-            let c = coefficients(inSize: inWidth, outSize: outWidth, filter: filter)
-            var out = [Float](repeating: 0, count: channels * outWidth * inHeight)
-            current.withUnsafeBufferPointer { src in
-                out.withUnsafeMutableBufferPointer { dst in
-                    c.weights.withUnsafeBufferPointer { w in
-                        for row in 0..<(channels * inHeight) {
-                            let srcRow = row * inWidth
-                            let dstRow = row * outWidth
-                            for x in 0..<outWidth {
-                                let start = c.starts[x], count = c.counts[x], base = x * c.kernel
-                                var sum: Float = 0
-                                for k in 0..<count { sum += src[srcRow + start + k] * w[base + k] }
-                                dst[dstRow + x] = eightBit ? min(max(sum.rounded(), 0), 255) : sum
+        let shrinkY = inHeight - outHeight, shrinkX = inWidth - outWidth
+        if shrinkY > 0 && shrinkY > shrinkX * 2 {
+            let tall = vertical(planes, channels: channels, width: inWidth, inHeight: inHeight, outHeight: outHeight,
+                                filter: filter, eightBit: eightBit)
+            return horizontal(tall, channels: channels, inWidth: inWidth, outWidth: outWidth, height: outHeight,
+                              filter: filter, eightBit: eightBit)
+        }
+        let wide = horizontal(planes, channels: channels, inWidth: inWidth, outWidth: outWidth, height: inHeight,
+                              filter: filter, eightBit: eightBit)
+        return vertical(wide, channels: channels, width: outWidth, inHeight: inHeight, outHeight: outHeight,
+                        filter: filter, eightBit: eightBit)
+    }
+
+    private static func horizontal(_ planes: [Float], channels: Int, inWidth: Int, outWidth: Int, height: Int,
+                                   filter: Filter, eightBit: Bool) -> [Float] {
+        if outWidth == inWidth { return planes }
+        let c = coefficients(inSize: inWidth, outSize: outWidth, filter: filter)
+        var out = [Float](repeating: 0, count: channels * outWidth * height)
+        planes.withUnsafeBufferPointer { src in
+            out.withUnsafeMutableBufferPointer { dst in
+                c.weights.withUnsafeBufferPointer { w in
+                    for row in 0..<(channels * height) {
+                        let srcRow = row * inWidth
+                        let dstRow = row * outWidth
+                        for x in 0..<outWidth {
+                            let start = c.starts[x], count = c.counts[x], base = x * c.kernel
+                            var sum: Float = 0
+                            for k in 0..<count { sum += src[srcRow + start + k] * w[base + k] }
+                            dst[dstRow + x] = eightBit ? min(max(sum.rounded(), 0), 255) : sum
+                        }
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    private static func vertical(_ planes: [Float], channels: Int, width: Int, inHeight: Int, outHeight: Int,
+                                 filter: Filter, eightBit: Bool) -> [Float] {
+        if outHeight == inHeight { return planes }
+        let c = coefficients(inSize: inHeight, outSize: outHeight, filter: filter)
+        var out = [Float](repeating: 0, count: channels * width * outHeight)
+        planes.withUnsafeBufferPointer { src in
+            out.withUnsafeMutableBufferPointer { dst in
+                c.weights.withUnsafeBufferPointer { w in
+                    for plane in 0..<channels {
+                        let srcPlane = plane * width * inHeight
+                        let dstPlane = plane * width * outHeight
+                        for y in 0..<outHeight {
+                            let start = c.starts[y], count = c.counts[y], base = y * c.kernel
+                            let dstRow = dstPlane + y * width
+                            for x in 0..<width { dst[dstRow + x] = 0 }
+                            for k in 0..<count {
+                                let weight = w[base + k]
+                                let srcRow = srcPlane + (start + k) * width
+                                for x in 0..<width { dst[dstRow + x] += src[srcRow + x] * weight }
+                            }
+                            if eightBit {
+                                for x in 0..<width { dst[dstRow + x] = min(max(dst[dstRow + x].rounded(), 0), 255) }
                             }
                         }
                     }
                 }
             }
-            current = out
-            width = outWidth
         }
-        if outHeight != inHeight {
-            let c = coefficients(inSize: inHeight, outSize: outHeight, filter: filter)
-            var out = [Float](repeating: 0, count: channels * width * outHeight)
-            current.withUnsafeBufferPointer { src in
-                out.withUnsafeMutableBufferPointer { dst in
-                    c.weights.withUnsafeBufferPointer { w in
-                        for plane in 0..<channels {
-                            let srcPlane = plane * width * inHeight
-                            let dstPlane = plane * width * outHeight
-                            for y in 0..<outHeight {
-                                let start = c.starts[y], count = c.counts[y], base = y * c.kernel
-                                let dstRow = dstPlane + y * width
-                                for x in 0..<width { dst[dstRow + x] = 0 }
-                                for k in 0..<count {
-                                    let weight = w[base + k]
-                                    let srcRow = srcPlane + (start + k) * width
-                                    for x in 0..<width { dst[dstRow + x] += src[srcRow + x] * weight }
-                                }
-                                if eightBit {
-                                    for x in 0..<width { dst[dstRow + x] = min(max(dst[dstRow + x].rounded(), 0), 255) }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            current = out
-        }
-        return current
+        return out
     }
 }

@@ -144,3 +144,17 @@ private func picture() -> (rgba: [UInt8], width: Int, height: Int) {
     d.refiner.model = "../escape.mlmodelc"
     #expect(throws: (any Error).self) { try d.validate() }
 }
+
+@Test func eightBitResamplingRunsThePassesInPillowsOrder() {
+    // 6x12 -> 4x3: the height shrinks by more than twice the width, so Pillow
+    // runs the vertical pass first; with 8-bit clamping between passes the
+    // order changes the result. Expected values from Pillow 13
+    // (`Image.fromarray(a).resize((4, 3), Image.LANCZOS)`).
+    let source: [Float] = [255, 255, 0, 255, 0, 255, 255, 0, 255, 0, 255, 0, 255, 255, 0, 255, 0, 255, 255, 0, 255, 0,
+                           255, 0, 255, 255, 0, 255, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0, 255, 0, 255, 0,
+                           255, 255, 0, 255, 0, 255, 255, 0, 255, 0, 255, 0, 255, 255, 0, 255, 0, 255, 255, 0, 255, 0,
+                           255, 0]
+    let result = PartResampler.resample(source, channels: 1, inWidth: 6, inHeight: 12, outWidth: 4, outHeight: 3,
+                                        filter: .lanczos, eightBit: true)
+    #expect(result == [218, 117, 127, 130, 112, 62, 68, 67, 202, 117, 129, 122])
+}

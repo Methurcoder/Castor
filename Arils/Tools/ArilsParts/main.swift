@@ -10,8 +10,8 @@
 // picture with the head's box repaired from the parts behind the head (what
 // a turning head would reveal), as Castor's hidden-region repair does it.
 // --depth runs the depth component in DEPTH_DIR (export_depth.py) and writes
-// depth/<part>.png on its frame (0 = near = black) and the alphas it read as
-// depth_input/<part>.png; --fixed-depth uses the fixed depths.
+// depth/<part>.png on its frame (0 = near = black), depth_canvas/<part>.png on
+// the canvas and the alphas it read as depth_input/<part>.png; --fixed-depth uses the fixed depths.
 // Either adds each part's mean depth to parts.json.
 // Nothing leaves this machine.
 #if canImport(CoreML) && canImport(ImageIO)
@@ -157,7 +157,20 @@ if depthDirectory != nil || wantsFixedDepth {
         for (tag, plane) in zip(map.tags, planes) {
             gray(plane.map { UInt8((min(max($0, 0), 1) * 255).rounded()) }, to: folder.appendingPathComponent("\(tag).png"))
         }
+        // The same depths on the canvas, as the lab's stage3 returns them.
+        let onCanvas = out.appendingPathComponent("depth_canvas")
+        try? FileManager.default.createDirectory(at: onCanvas, withIntermediateDirectories: true)
+        for tag in map.tags {
+            guard let plane = map.canvasPlane(tag, canvasWidth: parts.width, canvasHeight: parts.height) else { continue }
+            var rgba = [UInt8](repeating: 255, count: plane.count * 4)
+            for i in plane.indices { for c in 0..<3 { rgba[i * 4 + c] = UInt8((min(max(plane[i], 0), 1) * 255).rounded()) } }
+            writePNG(rgba, width: parts.width, height: parts.height, to: onCanvas.appendingPathComponent("\(tag).png"))
+        }
         for (tag, alpha) in zip(parts.tags, input.alphas) { gray(alpha, to: inputs.appendingPathComponent("\(tag).png")) }
+        let plane = frame.width * frame.height
+        var picture = [UInt8](repeating: 0, count: plane * 4)
+        for i in 0..<plane { for c in 0..<4 { picture[i * 4 + c] = UInt8((input.picture[c * plane + i] * 255).rounded()) } }
+        writePNG(picture, width: frame.width, height: frame.height, to: inputs.appendingPathComponent("_picture.png"))
     }
     print("depth: \(map.source.rawValue), \(String(format: "%.3f", depthReport!.seconds))s")
 }

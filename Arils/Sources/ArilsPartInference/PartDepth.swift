@@ -34,14 +34,33 @@ public struct PartDepthMap: Sendable {
     public let planes: [[Float]]?
     public let frame: PartDepthFrame?
 
-    /// The depth of `tag` at a canvas pixel: the model's value there, or the
-    /// part's mean outside the frame and for the fixed source.
+    /// The depth of `tag` at a canvas pixel: the model's nearest value there,
+    /// or the part's mean outside the frame and for the fixed source. For a
+    /// whole part, `canvasPlane` is smoother.
     public func depth(_ tag: String, canvasX: Double, canvasY: Double) -> Float? {
         guard let k = tags.firstIndex(of: tag) else { return nil }
         guard let planes, let frame, let (x, y) = frame.framePixel(canvasX: canvasX, canvasY: canvasY) else {
             return means[tag]
         }
         return planes[k][y * frame.width + x]
+    }
+
+    /// `tag`'s depth on the whole canvas (`canvasWidth * canvasHeight`): the
+    /// fitted part of the model's frame scaled back bilinearly, as the lab's
+    /// `igpu.py` `stage3` does; the fixed depth everywhere for the fixed source.
+    public func canvasPlane(_ tag: String, canvasWidth: Int, canvasHeight: Int) -> [Float]? {
+        guard let k = tags.firstIndex(of: tag) else { return nil }
+        guard let planes, let frame else {
+            return [Float](repeating: means[tag] ?? FixedPartDepth.unknownDepth, count: canvasWidth * canvasHeight)
+        }
+        var fitted = [Float](repeating: 0, count: frame.fittedWidth * frame.fittedHeight)
+        for y in 0..<frame.fittedHeight {
+            for x in 0..<frame.fittedWidth {
+                fitted[y * frame.fittedWidth + x] = planes[k][(y + frame.offsetY) * frame.width + x + frame.offsetX]
+            }
+        }
+        return PartResampler.resample(fitted, channels: 1, inWidth: frame.fittedWidth, inHeight: frame.fittedHeight,
+                                      outWidth: canvasWidth, outHeight: canvasHeight, filter: .bilinear)
     }
 }
 
@@ -99,16 +118,16 @@ public enum PartDepthError: Error, CustomStringConvertible {
 // MARK: - Fixed
 
 /// One depth per kind of part. The defaults are the lab's per-part medians of
-/// See-through's depth over 317 training pictures (`lab/depth_model`,
+/// See-through's depth over all 1,779 training pictures (`lab/depth_model`,
 /// `baselines.npz`, 2026-12-12); the depth component can bring newer ones in
 /// `depth.json` (`fixed`).
 public struct FixedPartDepth: PartDepthEstimating {
     public static let defaults: [String: Float] = [
-        "front hair": 0.180, "back hair": 0.886, "neck": 0.704, "neckwear": 0.667, "topwear": 0.725,
-        "handwear": 0.631, "bottomwear": 0.743, "legwear": 0.765, "footwear": 0.776, "tail": 0.910,
-        "wings": 0.953, "objects": 0.863, "headwear": 0.366, "face": 0.522, "irides": 0.337,
-        "eyebrow": 0.469, "eyewhite": 0.412, "eyelash": 0.353, "eyewear": 0.404, "ears": 0.457,
-        "earwear": 0.514, "nose": 0.462, "mouth": 0.558,
+        "front hair": 0.1843, "back hair": 0.8784, "neck": 0.6980, "neckwear": 0.6706, "topwear": 0.7216,
+        "handwear": 0.6157, "bottomwear": 0.7451, "legwear": 0.7686, "footwear": 0.7804, "tail": 0.9216,
+        "wings": 0.9294, "objects": 0.8667, "headwear": 0.3765, "face": 0.5176, "irides": 0.3373,
+        "eyebrow": 0.4627, "eyewhite": 0.4039, "eyelash": 0.3529, "eyewear": 0.4157, "ears": 0.4549,
+        "earwear": 0.5216, "nose": 0.4706, "mouth": 0.5392,
     ]
     /// For a part with no fixed depth.
     public static let unknownDepth: Float = 0.6
