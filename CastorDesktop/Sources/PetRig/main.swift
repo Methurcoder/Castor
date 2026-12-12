@@ -46,7 +46,8 @@ if args.count >= 4 && args[1] == "--tug" {
             for fy in stride(from: piece.id == "hemParts" ? 0.85 : 0.55, through: 0.3, by: -0.05) where press == nil {
                 let y = Int(Double(texture.height) * fy)
                 let xs = (0..<texture.width).filter { texture.pixels[(y * texture.width + $0) * 4 + 3] > 0.9 }
-                if let mid = xs.isEmpty ? nil : xs[xs.count / 2] {
+                // `--right` presses three quarters of the way across instead of halfway.
+                if let mid = xs.isEmpty ? nil : xs[args.contains("--right") ? xs.count * 3 / 4 : xs.count / 2] {
                     press = SIMD2(Float(piece.rect.minX) + Float(mid) * Float(piece.rect.width) / Float(texture.width),
                                   Float(piece.rect.minY) + Float(y) * Float(piece.rect.height) / Float(texture.height))
                 }
@@ -165,7 +166,7 @@ do {
         output = URL(fileURLWithPath: args[2])
         for warning in prepared.warnings { print(warning) }
     } else {
-        print("usage: pet-rig INPUT.png OUTPUT.arils|OUTPUT.json [MARKERS.json] [--see-through]\n       pet-rig --quality FRONT.png SIDE.png OUTPUT FRONT_MARKERS.json SIDE_MARKERS.json [--left]\n       pet-rig --frames ARCHIVE.arils OUTDIR [YAW]\n       pet-rig --pet ARCHIVE.arils OUTDIR\n       pet-rig --tug ARCHIVE.arils OUTDIR")
+        print("usage: pet-rig INPUT.png OUTPUT.arils|OUTPUT.json [MARKERS.json] [--see-through]\n       pet-rig --quality FRONT.png SIDE.png OUTPUT FRONT_MARKERS.json SIDE_MARKERS.json [--left]\n       pet-rig --frames ARCHIVE.arils OUTDIR [YAW]\n       pet-rig --pet ARCHIVE.arils OUTDIR\n       pet-rig --tug ARCHIVE.arils OUTDIR [--right]")
         exit(1)
     }
     let data: Data

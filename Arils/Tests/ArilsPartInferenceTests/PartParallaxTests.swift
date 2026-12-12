@@ -293,9 +293,29 @@ private func pullKey(_ keys: [WarpKeyformKey], grab: Float, pull: Float) -> [SIM
     // The held point stays under the hand: a drag of one reach is a full pull.
     let pulled = grip.offset(at: SIMD2(34 + grip.reach.x, 108 + grip.reach.y))
     #expect(abs(pulled.x - 1) < 0.01 && abs(pulled.y - 1) < 0.01)
-    // An arm is nearer the viewer than the skirt; the skirt over the legs
-    // holds still and so cannot be held; bare legs are not clothing.
-    #expect(ClothGrip.grab(rig: build.rig, at: SIMD2(68, 100), covers: covers)?.partID == PartParallax.armRightID)
+    // An arm is held by its sleeve; its end (the cuff and the hand) holds
+    // still, as does the skirt over the legs, so neither can be held; bare
+    // legs are not clothing.
+    #expect(ClothGrip.grab(rig: build.rig, at: SIMD2(68, 83), covers: covers)?.partID == PartParallax.armRightID)
+    #expect(ClothGrip.grab(rig: build.rig, at: SIMD2(70, 102), covers: covers) == nil)
     #expect(ClothGrip.grab(rig: build.rig, at: SIMD2(48, 108), covers: covers) == nil)
     #expect(ClothGrip.grab(rig: build.rig, at: SIMD2(48, 120), covers: covers) == nil)
+}
+
+@Test func specksFarFromAPiecesMainRegionsAreDropped() {
+    // A 100×100 plane: a large region, a speck hanging just below it (kept,
+    // like a jewel on a chain) and a speck far away (dropped).
+    let w = 100, h = 100
+    var plane = [Float](repeating: 0, count: w * h)
+    for y in 10..<50 { for x in 20..<60 { plane[y * w + x] = 1 } }
+    for y in 52..<54 { for x in 30..<32 { plane[y * w + x] = 0.6 } }
+    for y in 90..<92 { for x in 90..<92 { plane[y * w + x] = 0.6 } }
+    let kept = CanvasPlanes.keepingMainRegions(plane, width: w, height: h)
+    #expect(kept[30 * w + 30] == 1)
+    #expect(kept[52 * w + 30] == 0.6)
+    #expect(kept[90 * w + 90] == 0)
+    // Two large regions (two arms) both stay.
+    var arms = [Float](repeating: 0, count: w * h)
+    for y in 10..<60 { for x in 5..<15 { arms[y * w + x] = 1 }; for x in 85..<95 { arms[y * w + x] = 1 } }
+    #expect(CanvasPlanes.keepingMainRegions(arms, width: w, height: h) == arms)
 }

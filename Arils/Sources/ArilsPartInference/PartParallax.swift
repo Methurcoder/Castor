@@ -222,12 +222,13 @@ public enum PartParallax {
     /// it is (`hemSpread` of the width), the waist not at all. An arm: the
     /// sleeve around the held spot moves up to `armReach` of the arm's
     /// length (`armSpread` of it along the arm), the shoulder and the hand
-    /// stay, and the whole arm follows only `armSwing` degrees.
+    /// stay, and the arm turns only `armSwing` degrees about the shoulder,
+    /// down to the elbow.
     static let hemReach = SIMD2<Float>(0.1, 0.08)
     static let hemSpread: Float = 0.14
     static let armReach: Float = 0.12
     static let armSpread: Float = 0.16
-    static let armSwing: Float = 2.5
+    static let armSwing: Float = 3
     /// Held spots a piece has keys for, end to end.
     static let grabKeys = 9
 
@@ -250,7 +251,7 @@ public enum PartParallax {
             added.append(part.id)
         }
 
-        if let (rect, texture) = canvas.pulledLayer("bottomwear", source: source) {
+        if let (rect, texture) = canvas.pulledLayer("bottomwear", source: source, body: bodyTexture, bodyOrigin: origin(body.rect)) {
             let mesh = gridMesh(rect, columns: 24)
             let width = Float(rect.width), height = Float(max(1, rect.height))
             let spread = hemSpread * width
@@ -278,7 +279,7 @@ public enum PartParallax {
         for (id, side, sway) in [(armLeftID, Float(-1), ParameterID.armLeftSway),
                                  (armRightID, Float(1), ParameterID.armRightSway)] {
             let range: ClosedRange<Float> = side < 0 ? -Float.infinity...centre : centre...Float.infinity
-            guard let (rect, texture) = canvas.pulledLayer("handwear", source: source, xRange: range) else { continue }
+            guard let (rect, texture) = canvas.pulledLayer("handwear", source: source, body: bodyTexture, bodyOrigin: origin(body.rect), xRange: range) else { continue }
             let mesh = gridMesh(rect, columns: 16)
             // Shoulder to hand: the middle of the arm's top rows and of its lowest rows.
             let rows = max(2, texture.height / 12)
@@ -291,7 +292,9 @@ public enum PartParallax {
             // Along the arm, 0 at the shoulder and 1 at the hand; only the sleeve
             // between them stretches.
             let along = mesh.vertices.map { simd_dot($0 - shoulder, direction) / length }
-            let free = along.map { Interpolation.smoothstep(0, 0.3, $0) * (1 - Interpolation.smoothstep(0.72, 0.95, $0)) }
+            // The cuff and the hand stay: the parts often give the fingers to
+            // another layer, and a hand that moved would split from them.
+            let free = along.map { Interpolation.smoothstep(0, 0.3, $0) * (1 - Interpolation.smoothstep(0.6, 0.82, $0)) }
             // Across the arm, -1 at its left edge and 1 at its right: a sleeve
             // pulled one way bulges on that side and stays round the arm on the other.
             let bodyHeight = Float(body.rect.height), armHeight = Float(max(1, rect.height))
@@ -306,12 +309,14 @@ public enum PartParallax {
             let towardRight = across.map { Interpolation.smoothstep(-0.8, 1, $0) }
             let towardLeft = across.map { Interpolation.smoothstep(-0.8, 1, -$0) }
             let reach = armReach * length, spread = armSpread
-            // The whole arm follows a little, about the shoulder.
+            // The arm follows a little: it turns about the shoulder down to the
+            // elbow, and the forearm comes back so the hand stays.
             func swung(_ angle: Float) -> [SIMD2<Float>] {
                 let c = cos(angle), s = sin(angle)
-                return mesh.vertices.map { vertex in
-                    let d = vertex - shoulder
-                    return SIMD2(c * d.x - s * d.y, s * d.x + c * d.y) - d
+                return mesh.vertices.indices.map { i in
+                    let d = mesh.vertices[i] - shoulder
+                    let bend = Interpolation.smoothstep(0, 0.45, along[i]) * (1 - Interpolation.smoothstep(0.5, 0.85, along[i]))
+                    return (SIMD2(c * d.x - s * d.y, s * d.x + c * d.y) - d) * bend
                 }
             }
             let swing = armSwing * .pi / 180
@@ -433,7 +438,7 @@ struct CanvasPlanes {
     /// hair, which has layers of its own).
     var pulledVisible: [String: [Float]] = [:]
     var pulledBehind: [String: [Float]] = [:]
-    /// How much the legs lie behind each pixel, softened. The parts often
+    /// How much the legs (and feet) lie behind each pixel, softened. The parts often
     /// count legs that show between or through a skirt as the skirt; the
     /// cloth there must not move, or the legs move with it.
     var legCover: [Float]?
@@ -494,12 +499,23 @@ struct CanvasPlanes {
             guard let kT = order.firstIndex(of: tag) else { continue }
             var visible = [Float](repeating: 0, count: n), behind = [Float](repeating: 0, count: n * 4)
             for i in 0..<n where layers[kT][i * 4 + 3] > 0 {
-                var through: Float = 1
-                for k in order.indices.reversed() where k > kT {
-                    through *= 1 - Float(layers[k][i * 4 + 3]) / 255
+                var through: Float = 1, clear: Float = 1
+                for k in order.indices {
+                    let a = Float(layers[k][i * 4 + 3]) / 255
+                    if k > kT { through *= 1 - a }
+                    clear *= 1 - a
                 }
-                visible[i] = through * Float(layers[kT][i * 4 + 3]) / 255
+                // Its share of what the parts give there: where the parts are
+                // faint (a thin chain, a dangling jewel, an edge) and nothing
+                // else claims the pixel, it is all the piece's, or a faint copy
+                // stays behind when the piece moves. Then mostly one or the other.
+                let share = through * Float(layers[kT][i * 4 + 3]) / 255 / max(1 - clear, 1e-3)
+                visible[i] = Interpolation.smoothstep(0.3, 0.7, share)
             }
+            // Specks of it far from its main pieces (a few pixels by the shoes
+            // called an arm) stay with the body: in the piece they would move
+            // with it, and stretch its extent.
+            visible = Self.keepingMainRegions(visible, width: width, height: height)
             // The piece takes its edge (the line art around it) whole, or a
             // faint outline stays behind where it was.
             visible = Self.maxFiltered(visible, width: width, height: height, radius: PartParallax.pulledEdge)
@@ -517,9 +533,10 @@ struct CanvasPlanes {
             pulledBehind[tag] = behind
         }
 
-        if let k = order.firstIndex(of: "legwear") {
-            legCover = Self.boxBlur((0..<n).map { Float(layers[k][$0 * 4 + 3]) / 255 },
-                                    width: width, height: height, channels: 1, radius: max(2, width / 80))
+        let legs = order.indices.filter { ["legwear", "footwear"].contains(order[$0]) }
+        if !legs.isEmpty {
+            let cover = (0..<n).map { i in 1 - legs.reduce(Float(1)) { $0 * (1 - Float(layers[$1][i * 4 + 3]) / 255) } }
+            legCover = Self.boxBlur(cover, width: width, height: height, channels: 1, radius: max(2, width / 80))
         }
 
         let reach = max(2, height / 50)
@@ -657,6 +674,49 @@ struct CanvasPlanes {
     }
 
     /// Largest value within a square of `radius`, rows then columns.
+    /// `plane` without the regions (8-connected, above 0.05) that are small
+    /// beside its largest and lie further than 4% of the canvas from every
+    /// large one; what hangs close by (a jewel on a chain) stays.
+    static func keepingMainRegions(_ plane: [Float], width: Int, height: Int) -> [Float] {
+        var label = [Int32](repeating: -1, count: plane.count)
+        var regions: [(area: Int, minX: Int, minY: Int, maxX: Int, maxY: Int)] = []
+        var stack: [Int] = []
+        for start in plane.indices where plane[start] > 0.05 && label[start] < 0 {
+            let id = Int32(regions.count)
+            var region = (area: 0, minX: width, minY: height, maxX: -1, maxY: -1)
+            label[start] = id
+            stack.append(start)
+            while let i = stack.popLast() {
+                let x = i % width, y = i / width
+                region.area += 1
+                region.minX = min(region.minX, x); region.maxX = max(region.maxX, x)
+                region.minY = min(region.minY, y); region.maxY = max(region.maxY, y)
+                for dy in -1...1 {
+                    for dx in -1...1 where dx != 0 || dy != 0 {
+                        let nx = x + dx, ny = y + dy
+                        guard nx >= 0, ny >= 0, nx < width, ny < height else { continue }
+                        let j = ny * width + nx
+                        if plane[j] > 0.05, label[j] < 0 { label[j] = id; stack.append(j) }
+                    }
+                }
+            }
+            regions.append(region)
+        }
+        guard let largest = regions.map(\.area).max(), regions.count > 1 else { return plane }
+        let large = regions.filter { $0.area * 5 >= largest }
+        let reach = max(width, height) * 4 / 100
+        let keep = regions.map { region in
+            large.contains { other in
+                max(other.minX - region.maxX, region.minX - other.maxX, 0) <= reach
+                    && max(other.minY - region.maxY, region.minY - other.maxY, 0) <= reach
+            }
+        }
+        guard keep.contains(false) else { return plane }
+        var out = plane
+        for i in out.indices where label[i] >= 0 && !keep[Int(label[i])] { out[i] = 0 }
+        return out
+    }
+
     static func maxFiltered(_ plane: [Float], width: Int, height: Int, radius: Int) -> [Float] {
         guard radius > 0 else { return plane }
         func pass(_ input: [Float], count: Int, lines: Int, index: (Int, Int) -> Int) -> [Float] {
@@ -794,11 +854,14 @@ struct CanvasPlanes {
         return min(max(sample(legCover, channels: 1, canvasPoint(point)).x, 0), 1)
     }
 
-    /// A pulled part as a layer: where it shows, the picture's own colour, as
-    /// much of it as the part gives. Only what shows: the parts in front of it
+    /// A pulled part as a layer: where it shows, the body layer's own pixels
+    /// (`body`, placed at `bodyOrigin` in the picture), as much of them as the
+    /// part gives; the body keeps the rest (`removingPulled`), so at rest the
+    /// two show what the body showed. Only what shows: the parts in front of it
     /// stay on the body layer, so its hidden share would cover them.
     /// `xRange` keeps only that span of picture columns (one arm of the two).
-    func pulledLayer(_ tag: String, source: Bitmap, xRange: ClosedRange<Float>? = nil) -> (CGRect, Bitmap)? {
+    func pulledLayer(_ tag: String, source: Bitmap, body: Bitmap, bodyOrigin: (x: Int, y: Int),
+                     xRange: ClosedRange<Float>? = nil) -> (CGRect, Bitmap)? {
         guard let visible = pulledVisible[tag] else { return nil }
         let sx = Float(mapping.paddedWidth) / Float(mapping.canvasWidth)
         let sy = Float(mapping.paddedHeight) / Float(mapping.canvasHeight)
@@ -827,13 +890,15 @@ struct CanvasPlanes {
         var texture = Bitmap(width: x1 - x0, height: y1 - y0)
         for y in 0..<texture.height {
             for x in 0..<texture.width {
-                let s = source.rgba(x: x0 + x, y: y0 + y)
-                guard s.w > 0.02 else { continue }
+                let bx = x0 + x - bodyOrigin.x, by = y0 + y - bodyOrigin.y
+                guard bx >= 0, by >= 0, bx < body.width, by < body.height else { continue }
+                let p = body.rgba(x: bx, y: by)
+                // Where the body keeps the pixel whole (`removingPulled`), so does the piece.
+                guard p.w > 0.002, source.alpha(x: x0 + x, y: y0 + y) > 0.02 else { continue }
                 let c = canvasPoint(SIMD2(Float(x0 + x) + 0.5, Float(y0 + y) + 0.5))
                 let v = min(max(sample(visible, channels: 1, c).x, 0), 1)
                 guard v > 0.002 else { continue }
-                // Straight colour times the part's share of the pixel.
-                texture.setRGBA(x: x, y: y, s / s.w * min(v, s.w))
+                texture.setRGBA(x: x, y: y, p * v)
             }
         }
         return (CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0), texture)
