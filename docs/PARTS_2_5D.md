@@ -387,3 +387,22 @@ Windows `%LOCALAPPDATA%\Programs\Castor\CastorHelpers\SeeThrough`。開発中は
   合わせるときにぶつかる所: Setup の `DesktopHelperComponent.seeThrough`（あちらは補助アプリ、こちらはデータだけ。
   同じ名前 `SeeThrough` なので、こちらの意味にそろえる）と、Setup の 3D化の文面（あちらは 8GB のモデルの案内）。
   作成画面は、部品があれば Helper の確認を飛ばすので、Helper の経路は残しても動く。
+
+## 3D化の部品の取得先（12/13、v1.1.1 から）
+
+- 部品は Castor の Release に載せず、Hugging Face の `Takenoko12345678/i-See-through` の `castor/` フォルダーから取る。
+  重みは See-through の派生で Open RAIL 系の条件が付くので、Castor 本体（MIT）の配布物と分ける。
+- Release の `castor-downloads.json` の `components.SeeThrough.<platform>` に `url` を書く。Setup が受け付けるのは
+  `https://huggingface.co/Takenoko12345678/i-See-through/resolve/<40 桁のコミット>/castor/<asset>` だけ
+  （`DesktopDownloadManifest.hostedURL`）。ブランチ名や別のフォルダー・別のリポジトリは拒む。大きさと SHA-256 は今までどおり確かめる。
+  取得したものは差分更新をせず、毎回まるごと取る。
+- 部品の ZIP は部品自身の版で名前を付ける（`CastorSeeThrough-2026.12.12-r2-<platform>.zip`）。Castor の版が上がっても同じファイルを指せる。
+  入れる先のフォルダー名は今までどおり Castor の版（`CastorSeeThrough-v1.1.1-<platform>`）。
+- 作り方: `prepare-castor-release.py --see-through <部品フォルダー> --see-through-hosted <上の URL のフォルダー部分>`。
+  ZIP は `<output>-huggingface/` に出て、Release のフォルダーには入らない。ZIP は同じ入力なら同じバイトになるので、
+  先に ZIP を作って Hugging Face に上げ、そのコミットの URL でもう一度作れば、一覧の SHA-256 が上げたものと一致する。
+- 3D の ZIP には Castor の `LICENSE`（MIT）を入れない。中身は `parts.json`、部品モデル、`licenses/`（See-through のコードの
+  Apache-2.0、LayerDiff 3D の重みの条件と NOTICE）だけ。本文は上流からそのまま写した（`scripts/seethrough_licenses/README.md`）。
+- Mac は Core ML、Windows は ONNX。どちらも r2（体 `993b5a15…`・頭 `8dda2f0d…`・Refiner `f2fb9c17…` の ONNX と、同じ版の Core ML）。
+  i-See-through の最上位にある `body.onnx`・`head.onnx`（v4b_aug_wd）とは別の版。Refiner は同じ。
+

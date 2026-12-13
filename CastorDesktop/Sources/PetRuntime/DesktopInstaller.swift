@@ -71,8 +71,13 @@ public struct DesktopDownloadManifest: Decodable, Sendable {
         /// files that changed since the previous Release (`<package>-patch.zip`).
         public let inventory: UpdateFile?
         public let patch: UpdateFile?
-        public init(asset:String,sha256:String,bytes:Int64,inventory:UpdateFile?=nil,patch:UpdateFile?=nil) {
-            self.asset=asset;self.sha256=sha256;self.bytes=bytes;self.inventory=inventory;self.patch=patch
+        /// Optional: where a package that this Release does not carry itself is
+        /// downloaded from. Only the 3D component uses it, from one pinned
+        /// revision of its Hugging Face repository (`hostedURL`); the size and
+        /// SHA-256 above are checked as for any Release asset.
+        public let url: String?
+        public init(asset:String,sha256:String,bytes:Int64,inventory:UpdateFile?=nil,patch:UpdateFile?=nil,url:String?=nil) {
+            self.asset=asset;self.sha256=sha256;self.bytes=bytes;self.inventory=inventory;self.patch=patch;self.url=url
         }
     }
     public let schema: Int
@@ -86,14 +91,46 @@ public struct DesktopDownloadManifest: Decodable, Sendable {
         let packages=component.map {components?[$0.rawValue] ?? [:]} ?? platforms
         let stem=component?.stem ?? "Castor"
         guard schema==1,version==release.tag_name,Self.validVersion(version),!release.draft,!release.prerelease,
-              let package=packages[platform],package.asset=="\(stem)-\(version)-\(platform).zip",
-              package.sha256.count==64,package.sha256.allSatisfy({"0123456789abcdef".contains($0)}),package.bytes>0,package.bytes<2_147_483_648,
+              let package=packages[platform],
+              package.sha256.count==64,package.sha256.allSatisfy({"0123456789abcdef".contains($0)}),package.bytes>0,package.bytes<2_147_483_648
+        else { throw DesktopInstaller.InstallError.invalidManifest }
+        if let hosted=package.url {
+            // The 3D models are published with their own terms, outside Castor's Release.
+            guard component == .seeThrough,Self.hostedAsset(package.asset,stem:stem,platform:platform),
+                  let url=Self.hostedURL(hosted,asset:package.asset) else { throw DesktopInstaller.InstallError.invalidManifest }
+            return(package,url)
+        }
+        guard package.asset=="\(stem)-\(version)-\(platform).zip",
               let url=Self.releaseURL(package.asset,bytes:package.bytes,release:release) else { throw DesktopInstaller.InstallError.invalidManifest }
         return(package,url)
+    }
+    /// The Hugging Face repository the 3D component is downloaded from, and
+    /// its folder of packages in Castor's layout.
+    static let hostedRepository="/Takenoko12345678/i-See-through/resolve/"
+    static let hostedFolder="castor"
+    /// `https://huggingface.co/<repository>/resolve/<40-hex revision>/castor/<asset>`:
+    /// one exact file of one commit, so the repository cannot change what a
+    /// published manifest points at.
+    static func hostedURL(_ value:String,asset:String)->URL? {
+        guard let url=URL(string:value),url.scheme=="https",url.host=="huggingface.co",
+              url.user==nil,url.password==nil,url.port==nil,url.query==nil,url.fragment==nil,
+              url.path.hasPrefix(hostedRepository) else {return nil}
+        let rest=url.path.dropFirst(hostedRepository.count).split(separator:"/",omittingEmptySubsequences:false)
+        guard rest.count==3,rest[0].count==40,rest[0].allSatisfy({"0123456789abcdef".contains($0)}),
+              rest[1]==hostedFolder,rest[2]==asset else {return nil}
+        return url
+    }
+    /// A hosted package keeps its own version: `<stem>-<version>-<platform>.zip`.
+    static func hostedAsset(_ asset:String,stem:String,platform:String)->Bool {
+        let head=stem+"-",tail="-"+platform+".zip"
+        guard asset.hasPrefix(head),asset.hasSuffix(tail),asset.count>head.count+tail.count else {return false}
+        return validVersion(String(asset.dropFirst(head.count).dropLast(tail.count)))
     }
     /// The file list and patch of `package`, when this Release publishes them.
     func updateFiles(_ package:Package,platform:String,release:DesktopRelease,component:DesktopHelperComponent?)
         -> (inventory:(UpdateFile,URL),patch:(UpdateFile,URL)?)? {
+        // A hosted package is always downloaded whole.
+        guard package.url==nil else {return nil}
         let stem="\(component?.stem ?? "Castor")-\(version)-\(platform)"
         func checked(_ file:UpdateFile?,name:String,limit:Int64)->(UpdateFile,URL)? {
             guard let file,file.asset==name,file.sha256.count==64,file.sha256.allSatisfy({"0123456789abcdef".contains($0)}),

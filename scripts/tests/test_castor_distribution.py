@@ -213,8 +213,9 @@ class DistributionTests(unittest.TestCase):
             self.assertIn('inventory', entry)
             with zipfile.ZipFile(self.output/entry['asset']) as z:
                 names = set(z.namelist())
-            self.assertTrue({'parts.json', 'LICENSE', 'THIRD_PARTY_NOTICES.md',
-                             'licenses/a-LICENSE.txt', 'licenses/b-LICENSE.txt'} <= names)
+            self.assertTrue({'parts.json', 'licenses/a-LICENSE.txt', 'licenses/b-LICENSE.txt'} <= names)
+            # Castor's own MIT terms do not cover the models.
+            self.assertFalse({'LICENSE', 'THIRD_PARTY_NOTICES.md'} & names)
             self.assertNotIn('export.log', names)
             if platform.startswith('macos'):
                 self.assertIn('PartsRefiner.mlmodelc/weights/weight.bin', names)
@@ -222,6 +223,40 @@ class DistributionTests(unittest.TestCase):
             else:
                 self.assertEqual({n for n in names if n.startswith('Parts')},
                                  {'PartsBody.onnx', 'PartsHead.onnx', 'PartsRefiner.onnx'})
+
+    def test_3d_component_can_point_at_a_pinned_hugging_face_folder(self):
+        licenses = self.see_through_licenses('a-LICENSE.txt', 'b-LICENSE.txt')
+        original = release.SEETHROUGH_LICENSES
+        release.SEETHROUGH_LICENSES = licenses
+        model = self.see_through_model()
+        description = json.loads((model/'parts.json').read_text())
+        (model/'parts.json').write_text(json.dumps({**description, 'version': '2026.12.12-r2'}))
+        base = 'https://huggingface.co/Takenoko12345678/i-See-through/resolve/'+'0123456789abcdef'*2+'01234567/castor/'
+        try:
+            for bad in (base.replace('/castor/', '/'), base.replace('0123456789abcdef'*2+'01234567', 'main'),
+                        base.replace('Takenoko12345678', 'someone'), 'https://github.com/Methurcoder/Castor/releases/download/v2/'):
+                with self.assertRaisesRegex(ValueError, 'see-through-hosted'):
+                    release.prepare(self.output, 'v2', {'windows_x86_64': self.windows}, see_through=model, see_through_hosted=bad)
+            self.assertFalse(self.output.exists())
+            release.prepare(self.output, 'v2', {'macos_arm64': self.mac, 'windows_x86_64': self.windows},
+                            see_through=model, see_through_hosted=base)
+            again = self.base/'again'
+            release.prepare(again, 'v2', {'macos_arm64': self.mac, 'windows_x86_64': self.windows},
+                            see_through=model, see_through_hosted=base)
+        finally:
+            release.SEETHROUGH_LICENSES = original
+        hosted = self.output.with_name(self.output.name+'-huggingface')
+        components = json.loads((self.output/'castor-downloads.json').read_text())['components']['SeeThrough']
+        for platform, entry in components.items():
+            name = f'CastorSeeThrough-2026.12.12-r2-{platform}.zip'
+            self.assertEqual(entry['asset'], name)
+            self.assertEqual(entry['url'], base+name)
+            self.assertNotIn('inventory', entry)
+            # Not a Release asset: it goes to Hugging Face, byte for byte as listed.
+            self.assertFalse((self.output/name).exists())
+            self.assertEqual(hashlib.sha256((hosted/name).read_bytes()).hexdigest(), entry['sha256'])
+            self.assertEqual((hosted/name).read_bytes(), (again.with_name('again-huggingface')/name).read_bytes())
+        self.assertEqual(sorted(p.name for p in hosted.iterdir()), sorted(f'CastorSeeThrough-2026.12.12-r2-{p}.zip' for p in components))
 
     def test_3d_component_needs_the_reviewed_license_texts(self):
         licenses = self.see_through_licenses('a-LICENSE.txt')

@@ -269,8 +269,9 @@ def see_through_files(source, platform):
                     files.append((p, model+'.mlmodelc/'+p.relative_to(compiled).as_posix()))
         else:
             files.append((source/(model+'.onnx'), model+'.onnx'))
+    # Only the models' own terms: Castor's MIT LICENSE would read as if it
+    # covered the weights, which carry the Open RAIL terms instead.
     files.extend((p, 'licenses/'+p.name) for p in sorted(SEETHROUGH_LICENSES.glob('*.txt')))
-    files.extend((ROOT/name, name) for name in LICENSES)
     return files
 
 
@@ -323,9 +324,18 @@ def depth_files(source, platform):
     return files
 
 
+# The 3D models carry their own terms (Open RAIL), so Castor's Release does
+# not carry them: the manifest points at one pinned revision of their Hugging
+# Face repository. Setup accepts no other place (DesktopInstaller.hostedURL).
+HOSTED_SEETHROUGH = re.compile(r'https://huggingface\.co/Takenoko12345678/i-See-through/resolve/[0-9a-f]{40}/castor/')
+
+
 def prepare(output, version, apps, setups=None, neural_helpers=None, installers=None, previous=None, feelings=None,
-            see_through=None, depth=None):
+            see_through=None, depth=None, see_through_hosted=None):
     previous = previous.resolve() if previous else None
+    if see_through_hosted is not None and (not see_through or not HOSTED_SEETHROUGH.fullmatch(see_through_hosted)):
+        raise ValueError('--see-through-hosted needs --see-through and a https://huggingface.co/Takenoko12345678/'
+                         'i-See-through/resolve/<40-hex revision>/castor/ address.')
     if previous is not None and not (previous/'castor-downloads.json').is_file():
         raise ValueError('The previous release folder needs its castor-downloads.json.')
     setups = setups or {}
@@ -510,15 +520,27 @@ def prepare(output, version, apps, setups=None, neural_helpers=None, installers=
         if see_through:
             # The same part models for every platform being released; Core ML on Mac, ONNX on Windows.
             manifest.setdefault('components', {})['SeeThrough'] = {}
+            if see_through_hosted:
+                # Named by the models' own version and written beside the Release
+                # folder, to be uploaded to the Hugging Face folder the address names.
+                # The ZIPs are reproducible, so a later run gives the same bytes.
+                models = json.loads((see_through/'parts.json').read_text(encoding='utf-8')).get('version', '')
+                if not isinstance(models, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', models):
+                    raise ValueError('parts.json needs a simple version to name the hosted 3D packages.')
+                hosted = Path(temp)/'huggingface'
+                hosted.mkdir()
             for platform in apps:
-                name = f'CastorSeeThrough-{version}-{platform}.zip'
-                archive = stage/name
+                name = f'CastorSeeThrough-{models if see_through_hosted else version}-{platform}.zip'
+                archive = (hosted if see_through_hosted else stage)/name
                 with zipfile.ZipFile(archive, 'w') as z:
                     for source, relative in see_through_files(see_through, platform):
                         put(z, source, relative)
                 entry = {'asset': name, 'sha256': hashlib.sha256(archive.read_bytes()).hexdigest(), 'bytes': archive.stat().st_size}
+                if see_through_hosted:
+                    entry['url'] = see_through_hosted+name
                 manifest['components']['SeeThrough'][platform] = entry
-                add_update_files(stage, archive, entry, previous_inventory(previous, 'SeeThrough', platform))
+                if not see_through_hosted:
+                    add_update_files(stage, archive, entry, previous_inventory(previous, 'SeeThrough', platform))
         if depth:
             # A separate component, so the depth model can be replaced without the part models.
             manifest.setdefault('components', {})['Depth'] = {}
@@ -543,9 +565,18 @@ def prepare(output, version, apps, setups=None, neural_helpers=None, installers=
             for name in ('Castor-Download.command', 'Castor-Download.cmd', 'Castor-Download.ps1'):
                 put(z, ROOT/'download'/name, name)
         # Exclusive output reservation; never merge into an existing output.
+        hosted_output = output.with_name(output.name+'-huggingface')
+        if see_through_hosted and hosted_output.exists():
+            raise ValueError(f'{hosted_output} already exists.')
         output.mkdir()
         for p in stage.iterdir():
-            os.rename(p, output/p.name)
+            if not (see_through_hosted and p.name == 'huggingface'):
+                os.rename(p, output/p.name)
+        if see_through_hosted:
+            hosted_output.mkdir()
+            for p in (Path(temp)/'huggingface').iterdir():
+                os.rename(p, hosted_output/p.name)
+            print(f'3D packages for {see_through_hosted} are in {hosted_output}; upload them there unchanged.')
     print(f'Prepared {len(apps)} platform(s) in {output}')
     print('No Release, upload, authentication or visibility was changed.')
 
@@ -558,6 +589,10 @@ def main():
                         help='Feeling model folder (feelings.json, tokenizer.json, CastorFeelings.mlpackage/.mlmodelc and/or .onnx); adds the optional Feelings component')
     parser.add_argument('--see-through', type=Path,
                         help='3D component folder from export_coreml.py (parts.json, Parts*.mlmodelc and/or Parts*.onnx); adds the optional SeeThrough component')
+    parser.add_argument('--see-through-hosted', metavar='URL',
+                        help='With --see-through: the Hugging Face folder https://huggingface.co/Takenoko12345678/i-See-through/'
+                             'resolve/<revision>/castor/ the 3D packages are downloaded from; they are written to <output>-huggingface '
+                             'instead of the Release')
     parser.add_argument('--depth', type=Path,
                         help='Depth component folder from export_depth.py (depth.json, PartsDepth.mlmodelc and/or .onnx); adds the optional Depth component')
     parser.add_argument('--previous', type=Path,
@@ -576,7 +611,7 @@ def main():
                 {p: getattr(args,'setup_'+p) for p in PLATFORMS if getattr(args,'setup_'+p)},
                 {p: getattr(args,'neural_helper_'+p) for p in PLATFORMS if getattr(args,'neural_helper_'+p)},
                 {p: getattr(args,'installer_'+p) for p in PLATFORMS if getattr(args,'installer_'+p)},
-                args.previous, args.feelings, args.see_through, args.depth)
+                args.previous, args.feelings, args.see_through, args.depth, args.see_through_hosted)
     except (ValueError, OSError, KeyError, plistlib.InvalidFileException, subprocess.CalledProcessError) as error:
         parser.exit(1, f'error: {error}\n')
 

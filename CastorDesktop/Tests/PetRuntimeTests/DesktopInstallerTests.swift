@@ -788,6 +788,49 @@ private func macRelease(_ version:String,_ files:[String:Data],patch:[String]?=n
         #expect(throws:(any Error).self){try PackageZIP.validate(installerZIP(common+[name]),platform:platform,component:.seeThrough)}
     }
 }
+@Test func threeDComesFromOnePinnedHuggingFaceFile() async throws {
+    let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("CastorHelpers/SeeThrough")
+    defer {try? FileManager.default.removeItem(at:root.deletingLastPathComponent().deletingLastPathComponent())}
+    let zip=installerZIP(["parts.json","PartsBody.onnx"])
+    let asset="CastorSeeThrough-2026.12.12-r2-windows_x86_64.zip"
+    let revision=String(repeating:"0123456789abcdef",count:3).prefix(40)
+    let hosted="https://huggingface.co/Takenoko12345678/i-See-through/resolve/\(revision)/castor/\(asset)"
+    // The Release carries only the manifest; the 3D package is not one of its assets.
+    let release=DesktopRelease(tag_name:"v1.1.1",draft:false,prerelease:false,assets:[])
+    func manifest(_ url:String?,asset:String=asset,component:String="SeeThrough")->DesktopDownloadManifest {
+        DesktopDownloadManifest(schema:1,version:"v1.1.1",platforms:[:],components:[component:["windows_x86_64":
+            .init(asset:asset,sha256:PackageIntegrity.sha256(zip),bytes:Int64(zip.count),url:url)]])
+    }
+    let(_,url)=try manifest(hosted).package(platform:"windows_x86_64",release:release,component:.seeThrough)
+    #expect(url.absoluteString==hosted)
+    #expect(manifest(hosted).updateFiles(manifest(hosted).components!["SeeThrough"]!["windows_x86_64"]!,platform:"windows_x86_64",
+                                         release:release,component:.seeThrough)==nil)
+    let base="https://huggingface.co/Takenoko12345678/i-See-through/resolve/"
+    for bad in [base+"main/castor/\(asset)",                                   // a branch, not a revision
+                base+"\(revision)/\(asset)",                                   // outside the castor folder
+                base+"\(revision)/castor/other.zip",                            // not the named asset
+                "http://huggingface.co/Takenoko12345678/i-See-through/resolve/\(revision)/castor/\(asset)",
+                "https://huggingface.co.example/Takenoko12345678/i-See-through/resolve/\(revision)/castor/\(asset)",
+                "https://huggingface.co/someone/i-See-through/resolve/\(revision)/castor/\(asset)",
+                hosted+"?download=true",
+                "https://github.com/Methurcoder/Castor/releases/download/v1.1.1/\(asset)"] {
+        #expect(throws:(any Error).self){try manifest(bad).package(platform:"windows_x86_64",release:release,component:.seeThrough)}
+    }
+    // Only the 3D component may be hosted, and its name must still say what it is.
+    #expect(throws:(any Error).self){try manifest(hosted,component:"Feelings").package(platform:"windows_x86_64",release:release,component:.feelings)}
+    let wrong="CastorSeeThrough-r2-macos_arm64.zip"
+    #expect(throws:(any Error).self){try manifest(hosted.replacingOccurrences(of:asset,with:wrong),asset:wrong)
+        .package(platform:"windows_x86_64",release:release,component:.seeThrough)}
+    final class Fetched: @unchecked Sendable { let lock=NSLock(); var urls:[URL]=[] }
+    let fetched=Fetched()
+    let installed=try await DesktopInstaller.install(root:root,release:release,manifest:manifest(hosted),platform:"windows_x86_64",component:.seeThrough,
+        extract:{_,to in
+            try Data("{}".utf8).write(to:to.appendingPathComponent("parts.json"))
+            try Data("onnx".utf8).write(to:to.appendingPathComponent("PartsBody.onnx"))
+        },stamp:{_ in},download:{from,to in fetched.lock.lock();fetched.urls.append(from);fetched.lock.unlock();try zip.write(to:to)})
+    #expect(fetched.urls.map(\.absoluteString)==[hosted])
+    #expect(installed.folder=="CastorSeeThrough-v1.1.1-windows_x86_64")
+}
 @Test func threeDInstallsAsDataTheDecomposerFinds() async throws {
     let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("CastorHelpers/SeeThrough")
     defer {try? FileManager.default.removeItem(at:root.deletingLastPathComponent().deletingLastPathComponent())}

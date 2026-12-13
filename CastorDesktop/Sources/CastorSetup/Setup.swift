@@ -84,8 +84,8 @@ struct SetupLocalization: Sendable {
     }
     var seeThroughConfirmTitle: String { text("3D化を取得しますか？", "Download 3D?") }
     var seeThroughConfirmDetail: String {
-        text("部品モデル（約110MB）を取得します。モデルには CreativeML Open RAIL-M 系の利用制限があり、法律に反する用途、他人を傷つける用途、本人の同意なく実在の人物を描く用途などには使えません。条件の全文は同梱の licenses フォルダーにあります。処理はこのPCの中だけで行い、画像を外へ送りません。",
-             "This downloads the part models (about 110 MB). They carry the use restrictions of the CreativeML Open RAIL-M licenses: no unlawful use, no use to harm others, and no depicting real people without their consent, among others. The full terms are in the included licenses folder. Everything runs on this computer; no image leaves it.")
+        text("部品モデル（約110MB）を Hugging Face の i-See-through から取得します。モデルには CreativeML Open RAIL-M 系の利用制限があり、法律に反する用途、他人を傷つける用途、本人の同意なく実在の人物を描く用途などには使えません。条件の全文は同梱の licenses フォルダーにあります。処理はこのPCの中だけで行い、画像を外へ送りません。",
+             "This downloads the part models (about 110 MB) from i-See-through on Hugging Face. They carry the use restrictions of the CreativeML Open RAIL-M licenses: no unlawful use, no use to harm others, and no depicting real people without their consent, among others. The full terms are in the included licenses folder. Everything runs on this computer; no image leaves it.")
     }
     func seeThroughInstalled(_ version: String) -> String {
         text("3D化 \(version)を導入しました。Castorの作成画面の ③ で「See-through で部位に分ける」を選べます。",
