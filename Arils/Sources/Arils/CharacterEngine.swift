@@ -138,6 +138,12 @@ public final class CharacterEngine {
     private var surface = SurfaceInteraction()
     private var lastParameters: [ParameterID: Float] = [:]
     private let hitEvaluator: DeformationEvaluator3D
+    /// Dragging a visible spot pinches the cloth there (beta), and a
+    /// Shift-drag moves a movable window. Off, the default, a drag moves a
+    /// movable window and a stroke on the head pets it, as before.
+    public var pinchesOnDrag = false {
+        didSet { if !pinchesOnDrag { surface.end() } }
+    }
     public enum Expression: CaseIterable, Sendable {
         case automatic, smile, surprise, eyesClosed
     }
@@ -231,10 +237,12 @@ public final class CharacterEngine {
         view.onTap = { [weak self] in
             self?.onTap?()
         }
-        // A press on clothing pulls it instead of moving a movable window.
+        // A press on clothing pulls it instead of moving a movable window,
+        // only while pinching is on.
         if !pullAlpha.isEmpty {
             view.capturesPress = { [weak self] point in
-                self?.grip(at: point) != nil
+                guard let self, self.pinchesOnDrag else { return false }
+                return self.grip(at: point) != nil
             }
         }
         return view
@@ -415,11 +423,18 @@ public final class CharacterEngine {
     func handleDrag(_ event: AvatarDragEvent) {
         switch event.phase {
         case .began, .moved:
-            if event.phase == .began { surface.begin(grip(at: event.imagePoint)) }
-            surface.move(to: event.imagePoint)
-            // A padded head rectangle must never swallow a sleeve press.
-            // Strokes on the actual face still drive the petting layer.
-            isDragging = surface.held?.onHead == true
+            if pinchesOnDrag {
+                if event.phase == .began { surface.begin(grip(at: event.imagePoint)) }
+                surface.move(to: event.imagePoint)
+                // A padded head rectangle must never swallow a sleeve press.
+                // Strokes on the actual face still drive the petting layer.
+                isDragging = surface.held?.onHead == true
+            } else {
+                // Petting only counts on the head (generously padded).
+                let petZone = headRect.insetBy(dx: -headRect.width * 0.15, dy: -headRect.height * 0.15)
+                isDragging = petZone.contains(CGPoint(x: CGFloat(event.imagePoint.x),
+                                                      y: CGFloat(event.imagePoint.y)))
+            }
             dragImagePoint = event.imagePoint
             dragVelocity = event.velocity
             lastDragEventAt = CACurrentMediaTime()

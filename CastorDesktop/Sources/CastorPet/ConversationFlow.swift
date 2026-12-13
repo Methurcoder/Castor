@@ -44,6 +44,7 @@ enum WindowsConversationFlow {
                 S("desktop.settings.microphone", ["state": state(edited.microphoneEnabled)]),
                 (language == .japanese ? "Neural TTS（失敗時は標準音声）: ":"Neural TTS (system voice fallback): ")+state(edited.neuralTTSEnabled),
                 language == .japanese ? "音声認識の状態とマイク設定" : "Speech recognition status and microphone privacy",
+                S("desktop.settings.drag_pinch", ["state": state(edited.pinchOnDrag)]),
                 S("desktop.settings.save_close"), S("desktop.settings.discard_close")
             ]) else { return nil }
             switch item {
@@ -128,7 +129,8 @@ enum WindowsConversationFlow {
                         _ = try WindowsRiggingFlow.text(title: ja ? "音声認識の状態" : "Recognition status", value: WindowsVoiceFlow.recognitionStatus(language: language), readOnly: true)
                     } else { _ = "ms-settings:privacy-microphone".withCString { castor_open_url($0) } }
                 }
-            case 23: return edited
+            case 23: edited.pinchOnDrag.toggle()
+            case 24: return edited
             default: return nil
             }
         }

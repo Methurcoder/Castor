@@ -4,7 +4,8 @@
 //
 // Plays saved pets and offers an initial local PNG-to-pet creation flow:
 // it breathes, blinks and looks at the pointer; moving the pointer over its
-// head pets it. Drag to pull, Shift-drag to move it; right-click for the menu; hold Alt over it
+// head pets it. Drag to move it (with pinching on in Settings, drag to pull
+// the cloth and Shift-drag to move); right-click for the menu; hold Alt over it
 // to see through it and click what it covers.
 
 #if os(Windows)
@@ -358,7 +359,7 @@ private func petWindowProc(_ hwnd: HWND?, _ message: UINT, _ wParam: WPARAM, _ l
     case wmLButtonDown:
         // Shift reserves placement. Keep capture beyond the silhouette
         // so stretching a sleeve out into transparent space works.
-        if let window = PetWindow.shared, wParam & 0x0004 == 0 {
+        if let window = PetWindow.shared, window.preferences.pinchOnDrag, wParam & 0x0004 == 0 {
             let x = Float(Int16(truncatingIfNeeded: lParam))
             let y = Float(Int16(truncatingIfNeeded: lParam >> 16))
             if window.player.pointerPressed(at: SIMD2(x, y), canvasWidth: window.canvas.width,

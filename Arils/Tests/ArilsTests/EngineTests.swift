@@ -552,6 +552,7 @@ private func expectNeckAligned(
     let rig = AvatarRig(imageWidth: 200, imageHeight: 260, parts: [part], parameters: StandardParameters.all)
     let avatar = RiggedAvatar(rig: rig, textures: ["body": syntheticCharacterImage()])
     let engine = CharacterEngine(avatar: avatar)
+    engine.pinchesOnDrag = true
     let view = try #require(engine.makeView() as? AvatarMetalView)
     let renderer = try MetalAvatarRenderer(device: device, avatar: avatar, colorPixelFormat: .bgra8Unorm)
     let start = SIMD2<Float>(168, 195)
@@ -573,6 +574,37 @@ private func expectNeckAligned(
     #expect(view.surfaceProvider?() == nil)
     #expect(engine.grip(at: SIMD2(176, 195)) == nil)
     #expect(try CharacterEngine(archiveData: engine.archiveData()).avatar.rig == rig)
+}
+
+@Test @MainActor func aDragMovesThePetUntilPinchingIsTurnedOn() throws {
+    guard MTLCreateSystemDefaultDevice() != nil else { return }
+    let rect = CGRect(x: 0, y: 0, width: 200, height: 260)
+    let part = AvatarPart(id: "body", kind: .body, rect: rect, zOrder: 0,
+                          mesh: .grid(rect: rect, columns: 2, rows: 2))
+    let rig = AvatarRig(imageWidth: 200, imageHeight: 260, parts: [part], parameters: StandardParameters.all)
+    let engine = CharacterEngine(avatar: RiggedAvatar(rig: rig, textures: ["body": syntheticCharacterImage()]))
+    #expect(!engine.pinchesOnDrag)
+    let view = try #require(engine.makeView() as? AvatarMetalView)
+    let start = SIMD2<Float>(168, 195)
+    // Off: no press is kept from the window, and a drag pulls nothing.
+    #expect(view.capturesPress?(start) == false)
+    #expect(view.capturesPress?(SIMD2(100, 50)) == false)
+    view.onDrag?(.init(phase: .began, imagePoint: start))
+    view.onDrag?(.init(phase: .moved, imagePoint: start + SIMD2(50, 0)))
+    for i in 0...30 { _ = engine.parameters(at: Double(i) / 60) }
+    #expect(view.surfaceProvider?() == nil)
+    view.onDrag?(.init(phase: .ended, imagePoint: start))
+    // On: the same spot is held.
+    engine.pinchesOnDrag = true
+    #expect(view.capturesPress?(start) == true)
+    view.onDrag?(.init(phase: .began, imagePoint: start))
+    view.onDrag?(.init(phase: .moved, imagePoint: start + SIMD2(50, 0)))
+    for i in 31...61 { _ = engine.parameters(at: Double(i) / 60) }
+    #expect(view.surfaceProvider?() != nil)
+    // Turning it off mid-drag lets go.
+    engine.pinchesOnDrag = false
+    for i in 62...200 { _ = engine.parameters(at: Double(i) / 60) }
+    #expect(view.surfaceProvider?() == nil)
 }
 
 @Test @MainActor func surfaceExpressionPreservesSpeechAndReturnsToAutomatic() async throws {

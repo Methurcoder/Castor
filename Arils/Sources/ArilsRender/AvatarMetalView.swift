@@ -221,11 +221,13 @@ public final class AvatarMetalView: MTKView {
     }
 
     public override func mouseDown(with event: NSEvent) {
-        if event.modifierFlags.contains(.shift), let window, window.isMovableByWindowBackground {
+        let point = imagePoint(fromViewPoint: convert(event.locationInWindow, from: nil))
+        // Shift moves the window even from a spot that a drag would pinch.
+        if event.modifierFlags.contains(.shift), let window, window.isMovableByWindowBackground,
+           capturesPress?(point) == true {
             window.performDrag(with: event)
             return
         }
-        let point = imagePoint(fromViewPoint: convert(event.locationInWindow, from: nil))
         lastDragPoint = point
         lastDragTimestamp = event.timestamp
         dragTravel = 0

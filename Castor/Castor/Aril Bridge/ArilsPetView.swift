@@ -29,6 +29,8 @@ struct ArilsPetView: View {
     private var isWideHeadRangeEnabled = WideHeadRangeSettingsStore.defaultEnabled
     @AppStorage(NaturalFaceMotionSettingsStore.enabledKey)
     private var isNaturalFaceMotionEnabled = NaturalFaceMotionSettingsStore.defaultEnabled
+    @AppStorage(DragPinchSettingsStore.enabledKey)
+    private var isDragPinchEnabled = DragPinchSettingsStore.defaultEnabled
     private let voiceSync = Timer.publish(every: 1.0 / 30.0, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -77,6 +79,7 @@ struct ArilsPetView: View {
                 )
             )
             loaded.onTap = onTap
+            loaded.pinchesOnDrag = isDragPinchEnabled
             engine = loaded
         } catch {
             loadFailed = true
@@ -86,6 +89,7 @@ struct ArilsPetView: View {
     private func synchronizeEngine() {
         guard let engine else { return }
         engine.expression = expression
+        engine.pinchesOnDrag = isDragPinchEnabled
         engine.isSpeaking = voice.isSpeaking
         if voice.isSpeaking, let level = voice.speechPlaybackEnergy {
             engine.pushSpeechLevel(Float(level))
@@ -103,6 +107,14 @@ struct ArilsPetView: View {
 /// Wider head movement (beta): the head turns and tilts about twice as far
 /// toward what the pet looks at, and the body follows. Edges the image does
 /// not contain can show at the extremes.
+/// Dragging the pet pinches the cloth under the pointer (beta); Shift-drag
+/// moves the window. Off, a drag moves the window and a stroke on the head
+/// pets it, as in 1.1.0.
+enum DragPinchSettingsStore {
+    static let enabledKey = "Castor.Pet.DragPinch.v1"
+    static let defaultEnabled = false
+}
+
 enum WideHeadRangeSettingsStore {
     static let enabledKey = "Pomegranate.Pet.WideHeadRange.v1"
     static let defaultEnabled = false

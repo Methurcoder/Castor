@@ -69,3 +69,13 @@ import Testing
     let reloaded = try JSONDecoder().decode(DesktopPreferences.self, from: JSONEncoder().encode(preferences))
     #expect(!reloaded.naturalFaceMotion)
 }
+
+@Test func pinchingByDragStartsOffAndIsKept() throws {
+    // Settings saved before the beta keep dragging to move the pet.
+    let old = Data(#"{"widerHeadMovement": true}"#.utf8)
+    var preferences = try JSONDecoder().decode(DesktopPreferences.self, from: old)
+    #expect(!preferences.pinchOnDrag)
+    preferences.pinchOnDrag = true
+    let reloaded = try JSONDecoder().decode(DesktopPreferences.self, from: JSONEncoder().encode(preferences))
+    #expect(reloaded.pinchOnDrag)
+}

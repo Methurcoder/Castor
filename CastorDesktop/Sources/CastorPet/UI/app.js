@@ -544,7 +544,7 @@
       "page.general": "一般", "page.voice": "音声", "page.ai": "AI", "page.advanced": "詳細",
       save: "保存", revert: "元に戻す", saved: "設定を保存しました。", unsaved: "保存していない変更があります。",
       language: "表示言語", scale: "キャラクターの大きさ", opacity: "キャラクターの不透明度",
-      automaticTurn: "カーソルの方へ自動で向く", widerHeadMovement: "頭をより大きく動かす（ベータ）",
+      automaticTurn: "カーソルの方へ自動で向く", widerHeadMovement: "頭をより大きく動かす（ベータ）", pinchOnDrag: "ドラッグで服をつまむ（ベータ）。移動は Shift ＋ ドラッグ",
       naturalFaceMotion: "顔をより自然に動かす",
       "naturalFace.note": "頭の横の髪やリボンが根元から、首と肩のまわりも少しずつ一緒に動きます。絵によっては髪以外のもの（上げた腕など）も動くことがあります。",
       evasionEnabled: "カーソルから逃げる", evasionStyle: "逃げ方", buttonDodgeEnabled: "押そうとしたボタンの上からどく",
@@ -569,7 +569,7 @@
       "page.general": "General", "page.voice": "Voice", "page.ai": "AI", "page.advanced": "Advanced",
       save: "Save", revert: "Revert", saved: "Settings saved.", unsaved: "You have unsaved changes.",
       language: "Language", scale: "Character size", opacity: "Character opacity",
-      automaticTurn: "Turn toward the cursor", widerHeadMovement: "Wider head movement (beta)",
+      automaticTurn: "Turn toward the cursor", widerHeadMovement: "Wider head movement (beta)", pinchOnDrag: "Pinch clothes by dragging (beta); Shift-drag moves",
       naturalFaceMotion: "More natural face motion",
       "naturalFace.note": "Hair and ribbons beside the head move with it from the roots, and the neck and shoulders follow a little. In some pictures other things next to the head (such as raised arms) may move too.",
       evasionEnabled: "Run away from the cursor", evasionStyle: "Style", buttonDodgeEnabled: "Move off buttons you are about to press",
@@ -609,6 +609,7 @@
       { key: "petOpacity", type: "select", number: true, options: () => percent([1, 0.8, 0.6, 0.4, 0.2]), label: "opacity" },
       { key: "automaticTurn", type: "toggle" },
       { key: "widerHeadMovement", type: "toggle" },
+      { key: "pinchOnDrag", type: "toggle" },
       { key: "naturalFaceMotion", type: "toggle" },
       { note: "naturalFace.note", when: () => read("naturalFaceMotion") },
       { key: "evasionEnabled", type: "toggle" },
@@ -833,7 +834,7 @@
 
   // ---- Preview mock ----------------------------------------------------------
   let mockStore = {
-    displayLanguage: "ja", scale: 1, petOpacity: 1, automaticTurn: true, widerHeadMovement: false, naturalFaceMotion2: true,
+    displayLanguage: "ja", scale: 1, petOpacity: 1, automaticTurn: true, widerHeadMovement: false, pinchOnDrag: false, naturalFaceMotion2: true,
     evasionEnabled: false, evasionStyle: "calm", buttonDodgeEnabled: false, microphoneEnabled: false, microphoneSetupCompleted: true,
     systemTTSEnabled: false, systemVoice: "", neuralTTSEnabled: false, neuralEndpoint: "http://127.0.0.1:8000/v1/audio/speech",
     neuralModel: "mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit", neuralVoice: "Ryan", neuralInstruction: "Speak gently.",

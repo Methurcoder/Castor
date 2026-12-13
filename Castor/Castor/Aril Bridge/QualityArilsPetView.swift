@@ -22,6 +22,8 @@ struct QualityArilsPetView: View {
     private var isWideHeadRangeEnabled = WideHeadRangeSettingsStore.defaultEnabled
     @AppStorage(NaturalFaceMotionSettingsStore.enabledKey)
     private var isNaturalFaceMotionEnabled = NaturalFaceMotionSettingsStore.defaultEnabled
+    @AppStorage(DragPinchSettingsStore.enabledKey)
+    private var isDragPinchEnabled = DragPinchSettingsStore.defaultEnabled
     private let voiceSync = Timer.publish(every: 1.0 / 30.0, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -80,6 +82,8 @@ struct QualityArilsPetView: View {
         guard let engine else { return }
         engine.front.expression = expression
         engine.side.expression = expression
+        engine.front.pinchesOnDrag = isDragPinchEnabled
+        engine.side.pinchesOnDrag = isDragPinchEnabled
         engine.isSpeaking = voice.isSpeaking
         if voice.isSpeaking, let level = voice.speechPlaybackEnergy {
             engine.pushSpeechLevel(Float(level))

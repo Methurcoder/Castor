@@ -24,6 +24,9 @@ public struct DesktopPreferences: Codable, Equatable, Sendable {
     public var ollamaModel = ""
     public var personality = "穏やかで少し不器用なデスクトップの相棒。日本語で短く自然に会話する。"
     public var widerHeadMovement = false
+    /// Dragging the pet pinches the cloth under the pointer (beta) and a
+    /// Shift-drag moves it. Off, a drag moves the pet as before.
+    public var pinchOnDrag = false
     /// Hair beside the head, the neck and the shoulders follow the head
     /// (applied to the pet as it loads). On by default; stored under a new key
     /// so an "off" saved while it was a beta does not carry over.
@@ -74,6 +77,7 @@ public struct DesktopPreferences: Codable, Equatable, Sendable {
         personality = try values.decodeIfPresent(String.self, forKey: .personality) ?? personality
         widerHeadMovement = try values.decodeIfPresent(Bool.self, forKey: .widerHeadMovement) ?? widerHeadMovement
         naturalFaceMotion = try values.decodeIfPresent(Bool.self, forKey: .naturalFaceMotion) ?? naturalFaceMotion
+        pinchOnDrag = try values.decodeIfPresent(Bool.self, forKey: .pinchOnDrag) ?? pinchOnDrag
         evasionEnabled = try values.decodeIfPresent(Bool.self, forKey: .evasionEnabled) ?? evasionEnabled
         evasionStyle = try values.decodeIfPresent(EvasionStyle.self, forKey: .evasionStyle) ?? evasionStyle
         automaticTurn = try values.decodeIfPresent(Bool.self, forKey: .automaticTurn) ?? automaticTurn
@@ -99,6 +103,7 @@ public struct DesktopPreferences: Codable, Equatable, Sendable {
         case selectedBrain, externalBrain, automaticRouting, codexEndpoint, claudeEndpoint, workspacePath
         case evasionEnabled, evasionStyle
         case naturalFaceMotion = "naturalFaceMotion2"
+        case pinchOnDrag
         case provider, lmStudioEndpoint, ollamaEndpoint, lmStudioModel, ollamaModel, personality,
              widerHeadMovement, automaticTurn, petOpacity, scale, positionX, positionY, systemTTSEnabled, systemVoice
     }
@@ -124,6 +129,7 @@ public struct DesktopPreferences: Codable, Equatable, Sendable {
         try c.encode(personality, forKey: .personality)
         try c.encode(widerHeadMovement, forKey: .widerHeadMovement); try c.encode(automaticTurn, forKey: .automaticTurn)
         try c.encode(naturalFaceMotion, forKey: .naturalFaceMotion)
+        try c.encode(pinchOnDrag, forKey: .pinchOnDrag)
         try c.encode(petOpacity, forKey: .petOpacity); try c.encode(scale, forKey: .scale)
         try c.encodeIfPresent(positionX, forKey: .positionX); try c.encodeIfPresent(positionY, forKey: .positionY)
         try c.encode(systemTTSEnabled, forKey: .systemTTSEnabled); try c.encode(systemVoice, forKey: .systemVoice)

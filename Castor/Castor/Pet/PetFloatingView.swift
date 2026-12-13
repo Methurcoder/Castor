@@ -16,6 +16,8 @@ struct PetFloatingView: View {
     private let connection = CherryConnection()
     @State private var voice: PetVoiceConversation
     @State private var expression = CharacterEngine.Expression.automatic
+    @AppStorage(DragPinchSettingsStore.enabledKey)
+    private var isDragPinchEnabled = DragPinchSettingsStore.defaultEnabled
     @State private var isPetTouched = false
     @State private var isReaderExpanded = false
     @State private var messageDraft = ""
@@ -61,7 +63,9 @@ struct PetFloatingView: View {
                     Text(displayLanguage == .japanese ? "目を閉じる" : "Eyes closed").tag(CharacterEngine.Expression.eyesClosed)
                 }
                 .pickerStyle(.menu)
-                Text(displayLanguage == .japanese ? "移動は Shift ＋ ドラッグ" : "Shift-drag to move")
+                if isDragPinchEnabled {
+                    Text(displayLanguage == .japanese ? "移動は Shift ＋ ドラッグ" : "Shift-drag to move")
+                }
                 Divider()
             }
             Button {
