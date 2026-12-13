@@ -82,8 +82,8 @@ struct QualityArilsPetView: View {
         guard let engine else { return }
         engine.front.expression = expression
         engine.side.expression = expression
-        engine.front.pinchesOnDrag = isDragPinchEnabled
-        engine.side.pinchesOnDrag = isDragPinchEnabled
+        engine.front.pinchesOnDrag = DragPinchSettingsStore.effective(isDragPinchEnabled)
+        engine.side.pinchesOnDrag = DragPinchSettingsStore.effective(isDragPinchEnabled)
         engine.isSpeaking = voice.isSpeaking
         if voice.isSpeaking, let level = voice.speechPlaybackEnergy {
             engine.pushSpeechLevel(Float(level))

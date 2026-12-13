@@ -24,7 +24,10 @@ enum WindowsConversationFlow {
                 case .claudeCode: return "Claude Code"
                 }
             }
-            guard let item = try WindowsRiggingFlow.option(title: S("desktop.settings.title"), items: [
+            // Pinching by drag is listed only while it is offered.
+            let pinchItems = DesktopPreferences.offersPinchOnDrag ? [S("desktop.settings.drag_pinch", ["state": state(edited.pinchOnDrag)])] : []
+            let saveItem = 23 + pinchItems.count
+            var items: [String] = [
                 S("desktop.settings.provider", ["provider": edited.provider == .lmStudio ? "LM Studio" : "Ollama"]),
                 S("desktop.settings.endpoint", ["endpoint": edited.endpoint]),
                 S("desktop.settings.model", ["model": edited.model]), S("desktop.settings.personality"),
@@ -43,10 +46,11 @@ enum WindowsConversationFlow {
                 S("desktop.settings.button_dodge", ["state": state(edited.buttonDodgeEnabled)]),
                 S("desktop.settings.microphone", ["state": state(edited.microphoneEnabled)]),
                 (language == .japanese ? "Neural TTS（失敗時は標準音声）: ":"Neural TTS (system voice fallback): ")+state(edited.neuralTTSEnabled),
-                language == .japanese ? "音声認識の状態とマイク設定" : "Speech recognition status and microphone privacy",
-                S("desktop.settings.drag_pinch", ["state": state(edited.pinchOnDrag)]),
-                S("desktop.settings.save_close"), S("desktop.settings.discard_close")
-            ]) else { return nil }
+                language == .japanese ? "音声認識の状態とマイク設定" : "Speech recognition status and microphone privacy"
+            ]
+            items += pinchItems
+            items += [S("desktop.settings.save_close"), S("desktop.settings.discard_close")]
+            guard let item = try WindowsRiggingFlow.option(title: S("desktop.settings.title"), items: items) else { return nil }
             switch item {
             case 0:
                 guard let provider = try WindowsRiggingFlow.option(title: S("desktop.settings.provider.title"), items: ["LM Studio", "Ollama"]) else { continue }
@@ -129,8 +133,8 @@ enum WindowsConversationFlow {
                         _ = try WindowsRiggingFlow.text(title: ja ? "音声認識の状態" : "Recognition status", value: WindowsVoiceFlow.recognitionStatus(language: language), readOnly: true)
                     } else { _ = "ms-settings:privacy-microphone".withCString { castor_open_url($0) } }
                 }
-            case 23: edited.pinchOnDrag.toggle()
-            case 24: return edited
+            case 23 where DesktopPreferences.offersPinchOnDrag: edited.pinchOnDrag.toggle()
+            case saveItem: return edited
             default: return nil
             }
         }

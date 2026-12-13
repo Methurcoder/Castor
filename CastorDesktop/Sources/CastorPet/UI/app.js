@@ -609,7 +609,7 @@
       { key: "petOpacity", type: "select", number: true, options: () => percent([1, 0.8, 0.6, 0.4, 0.2]), label: "opacity" },
       { key: "automaticTurn", type: "toggle" },
       { key: "widerHeadMovement", type: "toggle" },
-      { key: "pinchOnDrag", type: "toggle" },
+      { key: "pinchOnDrag", type: "toggle", when: () => false }, // not offered yet: grabbing is not reliable enough
       { key: "naturalFaceMotion", type: "toggle" },
       { note: "naturalFace.note", when: () => read("naturalFaceMotion") },
       { key: "evasionEnabled", type: "toggle" },

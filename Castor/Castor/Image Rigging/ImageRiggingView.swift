@@ -221,8 +221,8 @@ struct ImageRiggingView: View {
                     VStack(spacing: 8) {
                         QualityAvatarView(engine: qualityEngine)
                             .onChange(of: isDragPinchEnabled) {
-                                qualityEngine.front.pinchesOnDrag = isDragPinchEnabled
-                                qualityEngine.side.pinchesOnDrag = isDragPinchEnabled
+                                qualityEngine.front.pinchesOnDrag = DragPinchSettingsStore.effective(isDragPinchEnabled)
+                                qualityEngine.side.pinchesOnDrag = DragPinchSettingsStore.effective(isDragPinchEnabled)
                             }
                         HStack(spacing: 8) {
                             Toggle(L("Auto"), isOn: $isQualityAutoTurnOn)
@@ -274,7 +274,7 @@ struct ImageRiggingView: View {
                     // stack (image + overlay + renderer) is fully replaced.
                     AvatarView(engine: arilsEngine)
                         .padding(16)
-                        .onChange(of: isDragPinchEnabled) { arilsEngine.pinchesOnDrag = isDragPinchEnabled }
+                        .onChange(of: isDragPinchEnabled) { arilsEngine.pinchesOnDrag = DragPinchSettingsStore.effective(isDragPinchEnabled) }
                 } else if let image, let document, isManualRiggingEnabled {
                     ZStack {
                         Image(nsImage: image)

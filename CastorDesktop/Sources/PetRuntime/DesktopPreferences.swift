@@ -24,9 +24,14 @@ public struct DesktopPreferences: Codable, Equatable, Sendable {
     public var ollamaModel = ""
     public var personality = "穏やかで少し不器用なデスクトップの相棒。日本語で短く自然に会話する。"
     public var widerHeadMovement = false
-    /// Dragging the pet pinches the cloth under the pointer (beta) and a
-    /// Shift-drag moves it. Off, a drag moves the pet as before.
+    /// Dragging the pet pinches the cloth under the pointer and a Shift-drag
+    /// moves it. Off, a drag moves the pet as before.
     public var pinchOnDrag = false
+    /// Not offered yet: where a click takes hold is not reliable enough.
+    /// Settings hides the switch and a stored "on" is ignored.
+    public static let offersPinchOnDrag = false
+    /// Whether a drag pinches now: only when the feature is offered and on.
+    public var pinchesOnDrag: Bool { Self.offersPinchOnDrag && pinchOnDrag }
     /// Hair beside the head, the neck and the shoulders follow the head
     /// (applied to the pet as it loads). On by default; stored under a new key
     /// so an "off" saved while it was a beta does not carry over.

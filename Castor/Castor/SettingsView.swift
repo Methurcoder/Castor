@@ -221,20 +221,22 @@ struct CastorSettingsView: View {
                 Text(S("settings.natural_face.help"))
             }
 
-            Section {
-                Toggle(isOn: $isDragPinchEnabled) {
-                    HStack(spacing: 7) {
-                        Text(S("settings.drag_pinch.label"))
-                        Text("BETA")
-                            .font(.caption2.monospaced().weight(.bold))
-                            .foregroundStyle(.orange)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(.orange.opacity(0.12), in: Capsule())
+            if DragPinchSettingsStore.isOffered {
+                Section {
+                    Toggle(isOn: $isDragPinchEnabled) {
+                        HStack(spacing: 7) {
+                            Text(S("settings.drag_pinch.label"))
+                            Text("BETA")
+                                .font(.caption2.monospaced().weight(.bold))
+                                .foregroundStyle(.orange)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(.orange.opacity(0.12), in: Capsule())
+                        }
                     }
+                } footer: {
+                    Text(S("settings.drag_pinch.help"))
                 }
-            } footer: {
-                Text(S("settings.drag_pinch.help"))
             }
         }
         .formStyle(.grouped)

@@ -293,6 +293,9 @@ Windows `%LOCALAPPDATA%\Programs\Castor\CastorHelpers\SeeThrough`。開発中は
 
 ### ドラッグでつまむ（12/13、標準と Quality）
 
+- **v1.1.1 では出さない（12/13 判断）。** クリックでつかむ位置の精度を確かめきれていないため、設定の切り替えを隠し、
+  保存された「オン」も無視して、つまむ操作は常にオフにする。切り替えは Mac が `DragPinchSettingsStore.isOffered`、
+  Windows が `DesktopPreferences.offersPinchOnDrag`（どちらも `false`）。コードと保存キーは残してあり、`true` にすれば下の仕様に戻る。
 - 設定の「ドラッグで服をつまむ（ベータ）」で入り切りする。既定はオフで、オフのときは v1.1.0 と同じく、
   ドラッグでウィンドウを移動し、頭をドラッグするとなでる。保存先は Mac が `Castor.Pet.DragPinch.v1`、
   Windows が設定の `pinchOnDrag`（HTML の設定画面と、番号で選ぶ設定の両方に出す）。Mac の作成画面のプレビューも同じ設定に従う。

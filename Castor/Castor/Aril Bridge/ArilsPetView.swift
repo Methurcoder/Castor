@@ -79,7 +79,7 @@ struct ArilsPetView: View {
                 )
             )
             loaded.onTap = onTap
-            loaded.pinchesOnDrag = isDragPinchEnabled
+            loaded.pinchesOnDrag = DragPinchSettingsStore.effective(isDragPinchEnabled)
             engine = loaded
         } catch {
             loadFailed = true
@@ -89,7 +89,7 @@ struct ArilsPetView: View {
     private func synchronizeEngine() {
         guard let engine else { return }
         engine.expression = expression
-        engine.pinchesOnDrag = isDragPinchEnabled
+        engine.pinchesOnDrag = DragPinchSettingsStore.effective(isDragPinchEnabled)
         engine.isSpeaking = voice.isSpeaking
         if voice.isSpeaking, let level = voice.speechPlaybackEnergy {
             engine.pushSpeechLevel(Float(level))
@@ -107,15 +107,21 @@ struct ArilsPetView: View {
 /// Wider head movement (beta): the head turns and tilts about twice as far
 /// toward what the pet looks at, and the body follows. Edges the image does
 /// not contain can show at the extremes.
-/// Dragging the pet pinches the cloth under the pointer (beta); Shift-drag
-/// moves the window. Off, a drag moves the window and a stroke on the head
-/// pets it, as in 1.1.0.
+/// Dragging the pet pinches the cloth under the pointer; Shift-drag moves
+/// the window. Off, a drag moves the window and a stroke on the head pets
+/// it, as in 1.1.0.
 enum DragPinchSettingsStore {
     static let enabledKey = "Castor.Pet.DragPinch.v1"
     static let defaultEnabled = false
+    /// Not offered yet: where a click takes hold is not reliable enough.
+    /// Settings hides the switch and a stored "on" is ignored, so pinching
+    /// stays off for everyone until this is turned back on.
+    static let isOffered = false
+
+    static func effective(_ stored: Bool) -> Bool { isOffered && stored }
 
     static var isEnabled: Bool {
-        UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? defaultEnabled
+        effective(UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? defaultEnabled)
     }
 }
 

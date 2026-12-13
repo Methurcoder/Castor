@@ -63,7 +63,7 @@ struct PetFloatingView: View {
                     Text(displayLanguage == .japanese ? "目を閉じる" : "Eyes closed").tag(CharacterEngine.Expression.eyesClosed)
                 }
                 .pickerStyle(.menu)
-                if isDragPinchEnabled {
+                if DragPinchSettingsStore.effective(isDragPinchEnabled) {
                     Text(displayLanguage == .japanese ? "移動は Shift ＋ ドラッグ" : "Shift-drag to move")
                 }
                 Divider()
