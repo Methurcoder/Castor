@@ -6,6 +6,7 @@
 #include <objbase.h>
 #include <shlobj.h>
 #include <shobjidl.h>
+#include <cwchar>
 #include <string>
 #include <vector>
 
@@ -48,8 +49,18 @@ int castor_expand_zip(const char *archive,const char *destination,int (*cancelle
     std::wstring expression=L"$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';Expand-Archive -LiteralPath "+literal(zip)+L" -DestinationPath "+literal(folder);
     std::wstring command=quote_arg(executable)+L" -NoProfile -NonInteractive -Command "+quote_arg(expression);
     std::vector<WCHAR> buffer(command.begin(),command.end());buffer.push_back(0);
+    // Our environment without PSModulePath. Started from PowerShell 7, Setup
+    // inherits one that lists 7's modules first, and Windows PowerShell 5.1
+    // then loads an Expand-Archive it cannot run. Without it, 5.1 builds its own.
+    LPWCH inherited=GetEnvironmentStringsW();if(!inherited)return -1;
+    std::vector<WCHAR> environment;
+    for(LPWCH entry=inherited;*entry;entry+=wcslen(entry)+1)
+        if(_wcsnicmp(entry,L"PSModulePath=",13)!=0)environment.insert(environment.end(),entry,entry+wcslen(entry)+1);
+    FreeEnvironmentStringsW(inherited);
+    if(environment.empty())environment.push_back(0);
+    environment.push_back(0);
     STARTUPINFOW start={};start.cb=sizeof(start);PROCESS_INFORMATION process={};
-    if(!CreateProcessW(executable.c_str(),buffer.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&start,&process))return -1;
+    if(!CreateProcessW(executable.c_str(),buffer.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW|CREATE_UNICODE_ENVIRONMENT,environment.data(),nullptr,&start,&process))return -1;
     int result=1;
     while(WaitForSingleObject(process.hProcess,100)==WAIT_TIMEOUT) {
         if(cancelled&&cancelled(context)){TerminateProcess(process.hProcess,1);WaitForSingleObject(process.hProcess,INFINITE);result=0;break;}

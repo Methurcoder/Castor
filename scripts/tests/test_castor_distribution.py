@@ -417,7 +417,9 @@ class DistributionTests(unittest.TestCase):
 
     def native_extraction_diagnosis(self,archive,environment):
         """Setup reports only that PowerShell's Expand-Archive failed. Run it
-        again the same way, and Setup once with a plain path, to show why."""
+        again the same way (without PSModulePath, as Setup does), and Setup
+        once with a plain path, to show why."""
+        probe_environment={key:value for key,value in environment.items() if key.upper()!='PSMODULEPATH'}
         system=Path(os.environ.get('SystemRoot',r'C:\Windows'))
         powershell=system/'System32/WindowsPowerShell/v1.0/powershell.exe'
         literal=lambda path:"'"+str(path).replace("'","''")+"'"
@@ -431,7 +433,7 @@ class DistributionTests(unittest.TestCase):
                     "Get-Command Expand-Archive|ForEach-Object {'Expand-Archive from '+$_.Source+' '+$_.Version};"
                     "$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';"
                     f"Expand-Archive -LiteralPath {literal(source)} -DestinationPath {literal(folder)}")
-            probe=subprocess.run([str(powershell),'-NoProfile','-NonInteractive','-Command',script],capture_output=True,timeout=60,env=environment)
+            probe=subprocess.run([str(powershell),'-NoProfile','-NonInteractive','-Command',script],capture_output=True,timeout=60,env=probe_environment)
             report.append(f"PowerShell Expand-Archive with {label}: exit {probe.returncode}\n{(probe.stdout+probe.stderr).decode('utf-8','replace').strip()}")
         return '\n'+'\n'.join(report)
 
@@ -449,6 +451,12 @@ class DistributionTests(unittest.TestCase):
                 environment.pop(key,None)
         system=Path(os.environ.get('SystemRoot',r'C:\Windows'))
         environment['PATH']=os.pathsep.join([str(system/'System32'),str(system/'System32/WindowsPowerShell/v1.0')])
+        # As when Setup is started from PowerShell 7: 7's modules come first in
+        # PSModulePath, and Windows PowerShell 5.1 cannot run their Expand-Archive.
+        # (Python on Windows keeps environment names in upper case.)
+        seven=Path(os.environ.get('ProgramFiles',r'C:\Program Files'))/'PowerShell/7/Modules'
+        if seven.is_dir():
+            environment['PSMODULEPATH']=os.pathsep.join(filter(None,[str(seven),environment.get('PSMODULEPATH')]))
         # Bytes, not text: Setup writes UTF-8, which the runner's code page (cp1252) cannot decode.
         result=subprocess.run([os.environ['CASTOR_SETUP_EXE'],'--check-extract',str(archive),str(destination)],capture_output=True,timeout=30,env=environment)
         output=(result.stdout+result.stderr).decode('utf-8','replace')
