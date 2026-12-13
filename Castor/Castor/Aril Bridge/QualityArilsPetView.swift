@@ -13,6 +13,7 @@ struct QualityArilsPetView: View {
     let voice: PetVoiceConversation
     let trilobite: TrilobiteEngine?
     let isWindowVisible: Bool
+    let expression: CharacterEngine.Expression
     let onTap: () -> Void
 
     @State private var engine: QualityCharacterEngine?
@@ -77,6 +78,8 @@ struct QualityArilsPetView: View {
 
     private func synchronizeEngine() {
         guard let engine else { return }
+        engine.front.expression = expression
+        engine.side.expression = expression
         engine.isSpeaking = voice.isSpeaking
         if voice.isSpeaking, let level = voice.speechPlaybackEnergy {
             engine.pushSpeechLevel(Float(level))

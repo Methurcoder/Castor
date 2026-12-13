@@ -8,6 +8,7 @@ import simd
 
 import ArilsCore
 
+/// Legacy parameter-driven clips only. Live pointer input uses SurfaceGrip.
 /// A press that took hold of a piece of clothing (a hem, an arm), and how a
 /// drag from there pulls it: the cloth comes toward the viewer the further
 /// the hand moves, gathering toward the held spot, which leans after the
@@ -65,7 +66,8 @@ public struct ClothGrip: Sendable, Equatable {
             guard free > 0.15 else { continue }
             // Near a fixed edge the spot barely moves, so the hand still has
             // to travel a fair way there.
-            let reach = simd_max(pinch.reach * max(free, 0.35), SIMD2(1, 1))
+            let scaled = pinch.reach * max(free, 0.35)
+            let reach = SIMD2(max(1, scaled.x), max(1, scaled.y))
             let held = SIMD2((point.x - Float(part.rect.minX)) / Float(part.rect.width),
                              (point.y - Float(part.rect.minY)) / Float(part.rect.height))
             return ClothGrip(partID: part.id, grab: pinch.heldX, grabY: pinch.heldY, pull: pinch.pull,

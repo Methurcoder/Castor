@@ -135,12 +135,17 @@ public final class CharacterEngine {
     private var dragImagePoint: SIMD2<Float>?
     private var dragVelocity = SIMD2<Float>.zero
     private var lastDragEventAt: Double = -.greatestFiniteMagnitude
-    /// Clothing held by a press (characters made with the parts), and where the hand is.
-    private var clothGrip: ClothGrip?
-    private var clothPoint: SIMD2<Float>?
+    private var surface = SurfaceInteraction()
+    private var lastParameters: [ParameterID: Float] = [:]
+    private let hitEvaluator: DeformationEvaluator3D
+    public enum Expression: CaseIterable, Sendable {
+        case automatic, smile, surprise, eyesClosed
+    }
+    public var expression: Expression = .automatic
+    private var expressionMix = SIMD3<Float>.zero
+    private var expressionTime: Double?
 
-    // Cached rig geometry for input mapping.
-    /// The pullable parts' alpha at rest (8 bits a pixel, the texture's size).
+    // One byte per texel for contact testing, in the renderer's orientation.
     private let pullAlpha: [String: (width: Int, height: Int, alpha: [UInt8])]
     private let imageSize: SIMD2<Float>
     private let headRect: CGRect
@@ -154,6 +159,7 @@ public final class CharacterEngine {
         self.configuration = configuration
         self.imageSize = SIMD2(Float(avatar.rig.imageWidth), Float(avatar.rig.imageHeight))
         self.pullAlpha = Self.pullAlpha(avatar)
+        self.hitEvaluator = DeformationEvaluator3D(rig: avatar.rig)
         self.headRect = avatar.rig.firstPart(ofKind: .head)?.rect
             ?? CGRect(
                 x: 0, y: 0,
@@ -215,6 +221,7 @@ public final class CharacterEngine {
         view.parameterProvider = { [weak self] time in
             self?.parameters(at: time) ?? [:]
         }
+        view.surfaceProvider = { [weak self] in self?.surface.pose }
         view.onHoverChanged = { [weak self] point in
             self?.hoverImagePoint = point
         }
@@ -242,7 +249,33 @@ public final class CharacterEngine {
         if let viewAngleXOverride, viewAngleXOverride.isFinite {
             values[.angleX] = poseLimits.clampedYaw(viewAngleXOverride)
         }
+        surface.update(at: time)
+        surface.pose?.applyPosture(to: &values)
+        applyExpression(at: time, to: &values)
+        lastParameters = values
         return values
+    }
+
+    // Fade between expressions without freezing blink or taking the mouth
+    // away from live speech. Automatic has no persistent parameter overrides.
+    private func applyExpression(at time: Double, to values: inout [ParameterID: Float]) {
+        guard time.isFinite else { return }
+        let dt = Float(min(0.25, max(0, time - (expressionTime ?? time - 1/60))))
+        expressionTime = time
+        let target = SIMD3<Float>(expression == .smile ? 1 : 0, expression == .surprise ? 1 : 0,
+                                  expression == .eyesClosed ? 1 : 0)
+        expressionMix += (target - expressionMix) * (1 - exp(-dt * 16))
+        guard expressionMix.sum() > 0.0001 else { expressionMix = .zero; return }
+        let smile = expressionMix.x, surprise = expressionMix.y
+        for id in [ParameterID.eyeLeftOpen, .eyeRightOpen] {
+            let scale = (1 - expressionMix.z) * (1 - 0.48 * smile + 0.20 * surprise)
+            values[id] = min(1.2, max(0, (values[id] ?? 1) * scale))
+        }
+        if !isSpeaking {
+            let base = max(0, 1 - smile - surprise)
+            values[.mouthForm] = (values[.mouthForm] ?? 0) * base + smile - surprise
+            values[.mouthOpen] = (values[.mouthOpen] ?? 0) * base + 0.24 * smile + 0.70 * surprise
+        }
     }
 
     /// Makes the character sneeze on the next frame (they also sneeze
@@ -324,8 +357,7 @@ public final class CharacterEngine {
             faceTrackingBlend: storedFaceTrackingBlend,
             behavior: behavior,
             hesitation: hesitation.flatMap { $0.isFinite ? $0 : nil },
-            listenerVoiceLevel: listenerVoiceLevel.flatMap { $0.isFinite ? $0 : nil },
-            tug: currentTug()
+            listenerVoiceLevel: listenerVoiceLevel.flatMap { $0.isFinite ? $0 : nil }
         )
     }
 
@@ -380,79 +412,57 @@ public final class CharacterEngine {
         return simd_clamp(target, SIMD2(-1, -1), SIMD2(1, 1))
     }
 
-    private func handleDrag(_ event: AvatarDragEvent) {
-        if event.phase == .began {
-            clothGrip = pettingZoneContains(event.imagePoint) ? nil : grip(at: event.imagePoint)
-            clothPoint = clothGrip == nil ? nil : event.imagePoint
-        }
-        if clothGrip != nil {
-            if event.phase == .ended {
-                clothGrip = nil
-                clothPoint = nil
-            } else {
-                clothPoint = event.imagePoint
-            }
-            return
-        }
+    func handleDrag(_ event: AvatarDragEvent) {
         switch event.phase {
         case .began, .moved:
-            // Petting only counts on the head (generously padded).
-            let petZone = headRect.insetBy(dx: -headRect.width * 0.15, dy: -headRect.height * 0.15)
-            let inside = petZone.contains(CGPoint(
-                x: CGFloat(event.imagePoint.x),
-                y: CGFloat(event.imagePoint.y)
-            ))
-            isDragging = inside
+            if event.phase == .began { surface.begin(grip(at: event.imagePoint)) }
+            surface.move(to: event.imagePoint)
+            // A padded head rectangle must never swallow a sleeve press.
+            // Strokes on the actual face still drive the petting layer.
+            isDragging = surface.held?.onHead == true
             dragImagePoint = event.imagePoint
             dragVelocity = event.velocity
             lastDragEventAt = CACurrentMediaTime()
         case .ended:
+            surface.end()
             isDragging = false
             dragImagePoint = nil
             dragVelocity = .zero
         }
     }
 
-    private func pettingZoneContains(_ point: SIMD2<Float>) -> Bool {
-        headRect.insetBy(dx: -headRect.width * 0.15, dy: -headRect.height * 0.15)
-            .contains(CGPoint(x: CGFloat(point.x), y: CGFloat(point.y)))
-    }
-
-    /// The hem or arm a press at `point` (picture pixels) takes hold of.
-    private func grip(at point: SIMD2<Float>) -> ClothGrip? {
+    func grip(at point: SIMD2<Float>) -> SurfaceGrip? {
         guard !pullAlpha.isEmpty else { return nil }
-        return ClothGrip.grab(rig: avatar.rig, at: point) { [pullAlpha] part, point in
-            guard let plane = pullAlpha[part.id], part.rect.width > 0, part.rect.height > 0 else { return false }
-            let x = Int((point.x - Float(part.rect.minX)) * Float(plane.width) / Float(part.rect.width))
-            let y = Int((point.y - Float(part.rect.minY)) * Float(plane.height) / Float(part.rect.height))
-            guard x >= 0, y >= 0, x < plane.width, y < plane.height else { return false }
-            return plane.alpha[y * plane.width + x] > 128
+        let vertices = hitEvaluator.evaluate(parameters: lastParameters)
+        return SurfaceGrip.hit(rig: avatar.rig, vertices: vertices, parameters: lastParameters,
+                               pose: surface.pose, at: point) { [pullAlpha] id, uv in
+            guard let plane = pullAlpha[id] else { return 0 }
+            // Same half-texel sampling, clamped sides and transparent
+            // vertical gutters as the Metal fragment shader.
+            let x = min(Float(plane.width - 1), max(0, uv.x * Float(plane.width) - 0.5))
+            let y = uv.y * Float(plane.height) - 0.5
+            guard y > -1, y < Float(plane.height) else { return 0 }
+            let i = Int(x), j = Int(floor(y))
+            let tx = x - Float(i), ty = y - Float(j)
+            func row(_ r: Int) -> Float {
+                guard r >= 0, r < plane.height else { return 0 }
+                let a = Float(plane.alpha[r * plane.width + i])
+                let b = Float(plane.alpha[r * plane.width + min(i + 1, plane.width - 1)])
+                return a + (b - a) * tx
+            }
+            return (row(j) * (1 - ty) + row(j + 1) * ty) / 255
         }
     }
 
     private static func pullAlpha(_ avatar: RiggedAvatar) -> [String: (width: Int, height: Int, alpha: [UInt8])] {
         var result: [String: (width: Int, height: Int, alpha: [UInt8])] = [:]
         for part in avatar.rig.parts {
-            guard ClothGrip.isPullable(part), let image = avatar.textures[part.id], image.width > 0, image.height > 0 else { continue }
-            var alpha = [UInt8](repeating: 0, count: image.width * image.height)
-            let drawn = alpha.withUnsafeMutableBytes { buffer -> Bool in
-                guard let context = CGContext(data: buffer.baseAddress, width: image.width, height: image.height,
-                                              bitsPerComponent: 8, bytesPerRow: image.width, space: CGColorSpaceCreateDeviceGray(),
-                                              bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue) else { return false }
-                // Drawn upright, the buffer's first row is the picture's top.
-                context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-                return true
-            }
-            if drawn { result[part.id] = (image.width, image.height, alpha) }
+            guard let image = avatar.textures[part.id], let bitmap = Bitmap(image: image) else { continue }
+            var alpha = [UInt8](repeating: 0, count: bitmap.width * bitmap.height)
+            for i in alpha.indices { alpha[i] = bitmap.pixels[i * 4 + 3] }
+            result[part.id] = (bitmap.width, bitmap.height, alpha)
         }
         return result
-    }
-
-    private func currentTug() -> TugInput? {
-        guard let clothGrip, let clothPoint else { return nil }
-        return TugInput(grab: clothGrip.grab, grabY: clothGrip.grabY, pull: clothGrip.pull,
-                        pullX: clothGrip.pullX, pullY: clothGrip.pullY,
-                        grabValue: clothGrip.grabValue, offset: clothGrip.offset(at: clothPoint))
     }
 
     private func currentPetting(at time: Double) -> PettingInput? {

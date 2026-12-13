@@ -1,4 +1,5 @@
 import AppKit
+import Arils
 import SwiftUI
 import CastorCore
 
@@ -14,6 +15,7 @@ struct PetFloatingView: View {
     private let cachedImage: NSImage?
     private let connection = CherryConnection()
     @State private var voice: PetVoiceConversation
+    @State private var expression = CharacterEngine.Expression.automatic
     @State private var isPetTouched = false
     @State private var isReaderExpanded = false
     @State private var messageDraft = ""
@@ -51,6 +53,17 @@ struct PetFloatingView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.clear)
         .contextMenu {
+            if asset.arilsArchiveData != nil || asset.qualityArchiveData != nil {
+                Picker(displayLanguage == .japanese ? "表情" : "Expression", selection: $expression) {
+                    Text(displayLanguage == .japanese ? "自動" : "Auto").tag(CharacterEngine.Expression.automatic)
+                    Text(displayLanguage == .japanese ? "にっこり" : "Smile").tag(CharacterEngine.Expression.smile)
+                    Text(displayLanguage == .japanese ? "びっくり" : "Surprise").tag(CharacterEngine.Expression.surprise)
+                    Text(displayLanguage == .japanese ? "目を閉じる" : "Eyes closed").tag(CharacterEngine.Expression.eyesClosed)
+                }
+                .pickerStyle(.menu)
+                Text(displayLanguage == .japanese ? "移動は Shift ＋ ドラッグ" : "Shift-drag to move")
+                Divider()
+            }
             Button {
                 PetGIFShareWindow.shared.show(asset: asset)
             } label: {
@@ -112,6 +125,7 @@ struct PetFloatingView: View {
                             voice: voice,
                             trilobite: trilobite,
                             isWindowVisible: isWindowVisible,
+                            expression: expression,
                             onTap: {
                                 NSApp.activate(ignoringOtherApps: true)
                                 voice.toggle()
@@ -126,6 +140,7 @@ struct PetFloatingView: View {
                             voice: voice,
                             trilobite: trilobite,
                             isWindowVisible: isWindowVisible,
+                            expression: expression,
                             onTap: {
                                 NSApp.activate(ignoringOtherApps: true)
                                 voice.toggle()

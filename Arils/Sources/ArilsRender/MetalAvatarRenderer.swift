@@ -42,6 +42,7 @@ public final class MetalAvatarRenderer: AvatarRendering {
         let indexBuffer: MTLBuffer
         let indexCount: Int
         let vertexCount: Int
+        let indices: [UInt32]
         let uvs: [SIMD2<Float>]
         let texture: MTLTexture
         let opacity: Float
@@ -164,6 +165,7 @@ public final class MetalAvatarRenderer: AvatarRendering {
                 indexBuffer: indexBuffer,
                 indexCount: part.mesh.indices.count,
                 vertexCount: vertexCount,
+                indices: part.mesh.indices,
                 uvs: part.mesh.uvs,
                 texture: texture,
                 opacity: part.opacity,
@@ -222,13 +224,19 @@ public final class MetalAvatarRenderer: AvatarRendering {
         drawable: CAMetalDrawable,
         drawableSize: CGSize
     ) {
-        _ = submit(parameters: parameters, renderPassDescriptor: renderPassDescriptor,
+        draw(parameters: parameters, surface: nil, renderPassDescriptor: renderPassDescriptor,
+             drawable: drawable, drawableSize: drawableSize)
+    }
+
+    public func draw(parameters: [ParameterID: Float], surface: SurfacePose?,
+                     renderPassDescriptor: MTLRenderPassDescriptor, drawable: CAMetalDrawable, drawableSize: CGSize) {
+        _ = submit(parameters: parameters, surface: surface, renderPassDescriptor: renderPassDescriptor,
                    drawable: drawable, drawableSize: drawableSize)
     }
 
     /// Renders just the avatar into a readable texture using the same deformation,
     /// projection and depth/alpha passes as the live view. Never captures the screen.
-    public func renderImage(parameters: [ParameterID: Float], size: CGSize) throws -> CGImage {
+    public func renderImage(parameters: [ParameterID: Float], size: CGSize, surface: SurfacePose? = nil) throws -> CGImage {
         guard colorPixelFormat == .bgra8Unorm,
               size.width.isFinite, size.height.isFinite,
               size.width >= 1, size.height >= 1, size.width <= 4096, size.height <= 4096 else {
@@ -257,7 +265,7 @@ public final class MetalAvatarRenderer: AvatarRendering {
         pass.depthAttachment.loadAction = .clear
         pass.depthAttachment.storeAction = .dontCare
         pass.depthAttachment.clearDepth = 1
-        guard let command = submit(parameters: parameters, renderPassDescriptor: pass,
+        guard let command = submit(parameters: parameters, surface: surface, renderPassDescriptor: pass,
                                    drawable: nil, drawableSize: CGSize(width: width, height: height)) else {
             throw RendererError.imageExportFailed
         }
@@ -294,7 +302,7 @@ public final class MetalAvatarRenderer: AvatarRendering {
     }
 
     private func submit(
-        parameters: [ParameterID: Float],
+        parameters: [ParameterID: Float], surface: SurfacePose?,
         renderPassDescriptor: MTLRenderPassDescriptor,
         drawable: CAMetalDrawable?,
         drawableSize: CGSize
@@ -313,9 +321,24 @@ public final class MetalAvatarRenderer: AvatarRendering {
             }
         }
 
-        // Upload deformed geometry.
+        // Only an active pull needs extra geometry. Command buffers retain
+        // these transient buffers until both alpha passes have completed.
+        let patch = surface.flatMap { SurfacePatch(pose: $0, vertices: deformed, projection: projection) }
+        var refined = [String: (vertices: MTLBuffer, indices: MTLBuffer, count: Int)]()
         for part in parts {
             guard let vertices = deformed[part.partID], vertices.count == part.vertexCount else {
+                continue
+            }
+            if let mesh = patch?.deform(vertices, partID: part.partID, uvs: part.uvs, indices: part.indices),
+               let vertexBuffer = device.makeBuffer(length: mesh.positions.count * MemoryLayout<GPUVertex>.stride,
+                                                    options: .storageModeShared),
+               let indexBuffer = device.makeBuffer(bytes: mesh.indices, length: mesh.indices.count * MemoryLayout<UInt32>.stride,
+                                                   options: .storageModeShared) {
+                let destination = vertexBuffer.contents().assumingMemoryBound(to: GPUVertex.self)
+                for i in mesh.positions.indices {
+                    destination[i] = GPUVertex(position: SIMD4(mesh.positions[i], mesh.light[i]), uv: mesh.uvs[i])
+                }
+                refined[part.partID] = (vertexBuffer, indexBuffer, mesh.indices.count)
                 continue
             }
             let destination = part.vertexBuffers[bufferIndex].contents()
@@ -371,15 +394,16 @@ public final class MetalAvatarRenderer: AvatarRendering {
             )
             encoder.setRenderPipelineState(pipeline)
             encoder.setDepthStencilState(depth)
-            encoder.setVertexBuffer(part.vertexBuffers[bufferIndex], offset: 0, index: 0)
+            let mesh = refined[part.partID]
+            encoder.setVertexBuffer(mesh?.vertices ?? part.vertexBuffers[bufferIndex], offset: 0, index: 0)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
             encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
             encoder.setFragmentTexture(part.texture, index: 0)
             encoder.drawIndexedPrimitives(
                 type: .triangle,
-                indexCount: part.indexCount,
+                indexCount: mesh?.count ?? part.indexCount,
                 indexType: .uint32,
-                indexBuffer: part.indexBuffer,
+                indexBuffer: mesh?.indices ?? part.indexBuffer,
                 indexBufferOffset: 0
             )
         }

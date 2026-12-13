@@ -20,6 +20,12 @@ public struct AvatarDragEvent: Sendable, Equatable {
     public var imagePoint: SIMD2<Float>
     /// Velocity in image pixels per second.
     public var velocity: SIMD2<Float>
+
+    public init(phase: Phase, imagePoint: SIMD2<Float>, velocity: SIMD2<Float> = .zero) {
+        self.phase = phase
+        self.imagePoint = imagePoint
+        self.velocity = velocity
+    }
 }
 
 /// The AppKit host view: owns the Metal renderer, tracks the mouse, and pulls
@@ -32,6 +38,7 @@ public final class AvatarMetalView: MTKView {
     /// Called once per frame with the current media time; returns the resolved
     /// parameters to render.
     public var parameterProvider: ((Double) -> [ParameterID: Float])?
+    public var surfaceProvider: (() -> SurfacePose?)?
     /// Hover position in source-image pixels, nil when the pointer leaves.
     public var onHoverChanged: ((SIMD2<Float>?) -> Void)?
     /// Press-drag strokes (petting input).
@@ -104,6 +111,7 @@ public final class AvatarMetalView: MTKView {
         let parameters = parameterProvider?(CACurrentMediaTime()) ?? [:]
         renderer.draw(
             parameters: parameters,
+            surface: surfaceProvider?(),
             renderPassDescriptor: descriptor,
             drawable: drawable,
             drawableSize: drawableSize
@@ -114,6 +122,7 @@ public final class AvatarMetalView: MTKView {
     // MARK: - Power: pause rendering while the window is invisible
 
     public override func viewDidMoveToWindow() {
+        if window == nil { cancelDrag() }
         super.viewDidMoveToWindow()
         if let observer = occlusionObserver {
             NotificationCenter.default.removeObserver(observer)
@@ -205,7 +214,17 @@ public final class AvatarMetalView: MTKView {
         onHoverChanged?(nil)
     }
 
+    private func cancelDrag() {
+        guard let point = lastDragPoint else { return }
+        lastDragPoint = nil
+        onDrag?(AvatarDragEvent(phase: .ended, imagePoint: point, velocity: .zero))
+    }
+
     public override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.shift), let window, window.isMovableByWindowBackground {
+            window.performDrag(with: event)
+            return
+        }
         let point = imagePoint(fromViewPoint: convert(event.locationInWindow, from: nil))
         lastDragPoint = point
         lastDragTimestamp = event.timestamp
@@ -214,6 +233,7 @@ public final class AvatarMetalView: MTKView {
     }
 
     public override func mouseDragged(with event: NSEvent) {
+        guard lastDragPoint != nil else { return }
         let point = imagePoint(fromViewPoint: convert(event.locationInWindow, from: nil))
         let dt = Float(event.timestamp - lastDragTimestamp)
         let velocity: SIMD2<Float>
@@ -233,6 +253,7 @@ public final class AvatarMetalView: MTKView {
     }
 
     public override func mouseUp(with event: NSEvent) {
+        guard lastDragPoint != nil else { return }
         let point = imagePoint(fromViewPoint: convert(event.locationInWindow, from: nil))
         lastDragPoint = nil
         onDrag?(AvatarDragEvent(phase: .ended, imagePoint: point, velocity: .zero))

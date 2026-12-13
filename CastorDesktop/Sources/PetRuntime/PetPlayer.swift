@@ -45,11 +45,8 @@ public final class PetPlayer {
     private var pettingVelocity = SIMD2<Float>(repeating: 0)
     private var pettingPosition: SIMD2<Float>?
     private var pettingUpdatedAt: Double = -.infinity
-    /// Clothing held by a press, and where the hand is now (picture pixels).
-    private var grip: ClothGrip?
-    private var gripPoint: SIMD2<Float>?
-    /// The pullable parts' pictures at full size, for what a press lands on.
-    private let pullTextures: [String: PetTexture]
+    private var surface = SurfaceInteraction()
+    private var lastParameters: [ParameterID: Float] = [:]
     private let pngs: [String: Data]
 
     /// Values that replace the motion output, e.g. a fixed head pose for
@@ -81,10 +78,6 @@ public final class PetPlayer {
         evaluator = DeformationEvaluator3D(rig: rig)
         projection = RenderProjectionContract(imageWidth: rig.imageWidth, imageHeight: rig.imageHeight)
         drawOrder = rig.partsInDrawOrder
-        let pullable = rig.parts.filter(ClothGrip.isPullable)
-        var pullTextures: [String: PetTexture] = [:]
-        for part in pullable { pullTextures[part.id] = archive.texturePNGs[part.id].flatMap(PetTexture.init(png:)) }
-        self.pullTextures = pullTextures
         headRect = rig.firstPart(ofKind: .head)?.rect
             ?? CGRect(x: 0, y: 0, width: rig.imageWidth, height: rig.imageHeight / 3)
     }
@@ -120,8 +113,8 @@ public final class PetPlayer {
         }
         let (scale, offset) = placement(canvasWidth: canvasWidth, canvasHeight: canvasHeight)
         let image = (canvasPoint - offset) / max(scale, 1e-6)
-        if grip != nil { gripPoint = image }
-        if grip == nil, let lastPointer, let lastPointerTime, time > lastPointerTime {
+        surface.move(to: image)
+        if surface.held?.onHead != false, let lastPointer, let lastPointerTime, time > lastPointerTime {
             let velocity = (image - lastPointer) / Float(time - lastPointerTime)
             let petZone = headRect.insetBy(dx: -headRect.width * 0.15, dy: -headRect.height * 0.15)
             if petZone.contains(CGPoint(x: CGFloat(image.x), y: CGFloat(image.y))), simd_length(velocity) > 20 {
@@ -138,40 +131,32 @@ public final class PetPlayer {
         lastPointerTime = time
     }
 
-    /// A press at `canvasPoint`: takes hold of the hem or an arm when it lands
-    /// on one. Returns whether it did; the host then keeps the press for
-    /// pulling instead of moving the window. Drags go to `pointerMoved`.
+    /// Test against the current pose and the same texture samples as the renderer.
+    private func contact(at point: SIMD2<Float>, width: Int, height: Int) -> SurfaceGrip? {
+        let image = imagePoint(point, canvasWidth: width, canvasHeight: height)
+        prepareTextures(scale: placement(canvasWidth: width, canvasHeight: height).scale)
+        return SurfaceGrip.hit(rig: rig, vertices: evaluator.evaluate(parameters: lastParameters),
+                               parameters: lastParameters, pose: surface.pose, at: image) { id, uv in
+            guard let texture = textures[id] else { return 0 }
+            return texture.sample(uv.x * Float(texture.width) - 0.5, uv.y * Float(texture.height) - 0.5).w
+        }
+    }
+
     @discardableResult
     public func pointerPressed(at canvasPoint: SIMD2<Float>, canvasWidth: Int, canvasHeight: Int) -> Bool {
-        let image = imagePoint(canvasPoint, canvasWidth: canvasWidth, canvasHeight: canvasHeight)
-        grip = ClothGrip.grab(rig: rig, at: image, covers: covers)
-        gripPoint = grip == nil ? nil : image
-        return grip != nil
+        surface.begin(contact(at: canvasPoint, width: canvasWidth, height: canvasHeight))
+        return surface.held != nil
     }
 
-    /// Whether a press at `canvasPoint` would take hold of clothing.
     public func canGrab(at canvasPoint: SIMD2<Float>, canvasWidth: Int, canvasHeight: Int) -> Bool {
-        ClothGrip.grab(rig: rig, at: imagePoint(canvasPoint, canvasWidth: canvasWidth, canvasHeight: canvasHeight),
-                       covers: covers) != nil
+        contact(at: canvasPoint, width: canvasWidth, height: canvasHeight) != nil
     }
 
-    /// The press ended: held clothing springs back.
-    public func pointerReleased() {
-        grip = nil
-        gripPoint = nil
-    }
+    public func pointerReleased() { surface.end() }
 
     private func imagePoint(_ canvasPoint: SIMD2<Float>, canvasWidth: Int, canvasHeight: Int) -> SIMD2<Float> {
         let (scale, offset) = placement(canvasWidth: canvasWidth, canvasHeight: canvasHeight)
         return (canvasPoint - offset) / max(scale, 1e-6)
-    }
-
-    private func covers(_ part: AvatarPart, _ point: SIMD2<Float>) -> Bool {
-        guard let texture = pullTextures[part.id], part.rect.width > 0, part.rect.height > 0 else { return false }
-        let x = Int((point.x - Float(part.rect.minX)) * Float(texture.width) / Float(part.rect.width))
-        let y = Int((point.y - Float(part.rect.minY)) * Float(texture.height) / Float(part.rect.height))
-        guard x >= 0, y >= 0, x < texture.width, y < texture.height else { return false }
-        return texture.pixels[(y * texture.width + x) * 4 + 3] > 0.5
     }
 
     public var currentGazeTarget: SIMD2<Float>? {
@@ -194,11 +179,6 @@ public final class PetPlayer {
         let staleness = Float(max(0, time - pettingUpdatedAt))
         if let pettingPosition, staleness < 0.35 {
             inputs.petting = PettingInput(position: pettingPosition, velocity: pettingVelocity * exp(-staleness * 8))
-        }
-        if let grip, let gripPoint {
-            inputs.tug = TugInput(grab: grip.grab, grabY: grip.grabY, pull: grip.pull,
-                                  pullX: grip.pullX, pullY: grip.pullY,
-                                  grabValue: grip.grabValue, offset: grip.offset(at: gripPoint))
         }
         return inputs
     }
@@ -224,8 +204,13 @@ public final class PetPlayer {
         prepareTextures(scale: scale)
         var parameters = controller.update(at: time, inputs: inputs(at: time))
         if let yaw = viewAngleXOverride, yaw.isFinite { parameters[.angleX] = poseLimits.clampedYaw(yaw) }
+        surface.update(at: time)
+        surface.pose?.applyPosture(to: &parameters)
         parameters.merge(parameterOverrides) { _, override in override }
+        lastParameters = parameters
         let vertices = evaluator.evaluate(parameters: parameters)
+        let patch = surface.pose.flatMap { SurfacePatch(pose: $0, vertices: vertices, projection: projection) }
+        var refined = [String: SurfacePatch.Mesh]()
 
         let count = canvas.width * canvas.height * 4
         if accumulation.count != count { accumulation = [Float](repeating: 0, count: count) }
@@ -239,7 +224,10 @@ public final class PetPlayer {
         // Project once; the opaque and feather passes use exactly the same vertices.
         let drawableParts = drawOrder.filter { textures[$0.id] != nil }
         let projected: [String: [SIMD3<Float>]] = Dictionary(drawableParts.enumerated().compactMap { index, part in
-            guard let points = vertices[part.id] else { return nil }
+            guard let original = vertices[part.id] else { return nil }
+            let mesh = patch?.deform(original, partID: part.id, uvs: part.mesh.uvs, indices: part.mesh.indices)
+            if let mesh { refined[part.id] = mesh }
+            let points = mesh?.positions ?? original
             return (part.id, points.map { vertex in
                 let p = projection.project(vertex, zBias: projection.zBias(forDrawOrderIndex: index))
                 let xy = SIMD2(p.x, p.y) * scale + offset
@@ -249,7 +237,7 @@ public final class PetPlayer {
         for pass in passes {
             for part in drawableParts {
                 guard let texture = textures[part.id], let screen = projected[part.id] else { continue }
-                rasterize(part: part, screen: screen, texture: texture,
+                rasterize(part: part, refined: refined[part.id], screen: screen, texture: texture,
                           opacity: BlinkFade.opacity(base: part.opacity, parameter: BlinkFade.parameter(for: part),
                                                      parameters: parameters),
                           width: canvas.width, height: canvas.height, pass: pass)
@@ -282,9 +270,10 @@ public final class PetPlayer {
 
     private enum RasterPass { case flat, opaque, feather }
 
-    private func rasterize(part: AvatarPart, screen: [SIMD3<Float>], texture: PetTexture, opacity: Float,
+    private func rasterize(part: AvatarPart, refined: SurfacePatch.Mesh?, screen: [SIMD3<Float>], texture: PetTexture, opacity: Float,
                            width: Int, height: Int, pass: RasterPass) {
-        let mesh = part.mesh
+        let indices = refined?.indices ?? part.mesh.indices
+        let uvs = refined?.uvs ?? part.mesh.uvs
         let textureSize = SIMD2(Float(texture.width), Float(texture.height))
         func edge(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ p: SIMD3<Float>) -> Float {
             (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
@@ -295,10 +284,10 @@ public final class PetPlayer {
             e > 1e-6 || (abs(e) <= 1e-6 && (b.y < a.y || (b.y == a.y && b.x > a.x)))
         }
         var t = 0
-        while t + 2 < mesh.indices.count {
-            let i0 = Int(mesh.indices[t]); var i1 = Int(mesh.indices[t + 1]); var i2 = Int(mesh.indices[t + 2])
+        while t + 2 < indices.count {
+            let i0 = Int(indices[t]); var i1 = Int(indices[t + 1]); var i2 = Int(indices[t + 2])
             t += 3
-            guard [i0, i1, i2].allSatisfy({ $0 < screen.count && $0 < mesh.uvs.count }) else { continue }
+            guard [i0, i1, i2].allSatisfy({ $0 < screen.count && $0 < uvs.count }) else { continue }
             let p0 = screen[i0]; var p1 = screen[i1]; var p2 = screen[i2]
             var area = edge(p0, p1, p2)
             guard [p0.x, p0.y, p0.z, p1.x, p1.y, p1.z, p2.x, p2.y, p2.z].allSatisfy(\.isFinite), abs(area) > 1e-6 else { continue }
@@ -309,14 +298,20 @@ public final class PetPlayer {
             let minY = Int(max(0, min(Float(height), min(p0.y, p1.y, p2.y).rounded(.down))))
             let maxY = Int(max(-1, min(Float(height - 1), max(p0.y, p1.y, p2.y).rounded(.up))))
             guard minX <= maxX, minY <= maxY else { continue }
-            let uv0 = mesh.uvs[i0] * textureSize, uv1 = mesh.uvs[i1] * textureSize, uv2 = mesh.uvs[i2] * textureSize
+            let uv0 = uvs[i0] * textureSize, uv1 = uvs[i1] * textureSize, uv2 = uvs[i2] * textureSize
             for y in minY...maxY { for x in minX...maxX {
                 let point = SIMD3(Float(x) + 0.5, Float(y) + 0.5, 0)
                 let e0 = edge(p1, p2, point), e1 = edge(p2, p0, point), e2 = edge(p0, p1, point)
                 guard covered(e0, p1, p2), covered(e1, p2, p0), covered(e2, p0, p1) else { continue }
                 let w0 = e0 / area, w1 = e1 / area, w2 = e2 / area
                 let uv = uv0 * w0 + uv1 * w1 + uv2 * w2
-                let color = texture.sample(uv.x - 0.5, uv.y - 0.5) * opacity
+                var color = texture.sample(uv.x - 0.5, uv.y - 0.5) * opacity
+                if let light = refined?.light {
+                    let gain = light[i0] * w0 + light[i1] * w1 + light[i2] * w2
+                    color.x = min(color.w, color.x * gain)
+                    color.y = min(color.w, color.y * gain)
+                    color.z = min(color.w, color.z * gain)
+                }
                 switch pass {
                 case .flat: guard color.w > 0 else { continue }
                 case .opaque: guard color.w >= RenderProjectionContract.opaqueAlphaThreshold else { continue }

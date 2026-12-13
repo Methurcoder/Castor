@@ -64,18 +64,21 @@ public final class PetPlayback {
         side?.pointerMoved(to: point, canvasWidth: canvasWidth, canvasHeight: canvasHeight, time: time)
     }
 
-    /// A press on the pet: true when it took hold of clothing (characters made
-    /// with the parts), so the host keeps the press for pulling instead of
-    /// moving the window. The drag arrives through `pointerMoved`.
+    /// Both registered views receive the same canvas-space gesture.
     @discardableResult
     public func pointerPressed(at point: SIMD2<Float>, canvasWidth: Int, canvasHeight: Int) -> Bool {
-        guard manual == nil, side == nil else { return false }
-        return front.pointerPressed(at: point, canvasWidth: canvasWidth, canvasHeight: canvasHeight)
+        guard manual == nil else { return false }
+        register(width: canvasWidth, height: canvasHeight)
+        let a = front.pointerPressed(at: point, canvasWidth: canvasWidth, canvasHeight: canvasHeight)
+        let b = side?.pointerPressed(at: point, canvasWidth: canvasWidth, canvasHeight: canvasHeight) ?? false
+        let captured = (sideBlend < 0.999 && a) || (sideBlend > 0.001 && b)
+        if !captured { pointerReleased() }
+        return captured
     }
 
-    /// The press ended: held clothing springs back.
     public func pointerReleased() {
         front.pointerReleased()
+        side?.pointerReleased()
     }
 
     public func render(into canvas: inout PetCanvas, time: Double, opacity: Float = 1) {

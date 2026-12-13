@@ -1,4 +1,5 @@
 import CoreGraphics
+import Metal
 import Foundation
 import simd
 import Testing
@@ -541,4 +542,58 @@ private func expectNeckAligned(
     #expect(following.avatar.rig != built.avatar.rig)
     let saved = try CharacterEngine(archiveData: following.archiveData())
     #expect(saved.avatar.rig == built.avatar.rig)
+}
+
+@Test @MainActor func surfaceGestureReachesMetalOnAnArchiveWithoutClothingChannels() throws {
+    guard let device = MTLCreateSystemDefaultDevice() else { return }
+    let rect = CGRect(x: 0, y: 0, width: 200, height: 260)
+    let part = AvatarPart(id: "body", kind: .body, rect: rect, zOrder: 0,
+                          mesh: .grid(rect: rect, columns: 2, rows: 2))
+    let rig = AvatarRig(imageWidth: 200, imageHeight: 260, parts: [part], parameters: StandardParameters.all)
+    let avatar = RiggedAvatar(rig: rig, textures: ["body": syntheticCharacterImage()])
+    let engine = CharacterEngine(avatar: avatar)
+    let view = try #require(engine.makeView() as? AvatarMetalView)
+    let renderer = try MetalAvatarRenderer(device: device, avatar: avatar, colorPixelFormat: .bgra8Unorm)
+    let start = SIMD2<Float>(168, 195)
+    #expect(view.capturesPress?(start) == true)
+    #expect(view.capturesPress?(SIMD2(6, 100)) == false)
+    #expect(view.capturesPress?(SIMD2(100, 50)) == true)
+    let baseline = try #require(Bitmap(image: renderer.renderImage(parameters: [:], size: rect.size)))
+    view.onDrag?(.init(phase: .began, imagePoint: start))
+    view.onDrag?(.init(phase: .moved, imagePoint: start + SIMD2(50, 0)))
+    for i in 0...30 { _ = engine.parameters(at: Double(i) / 60) }
+    let pose = try #require(view.surfaceProvider?() ?? nil)
+    let pulled = try #require(Bitmap(image: renderer.renderImage(parameters: [:], size: rect.size, surface: pose)))
+    let outside = (195 * 200 + 176) * 4 + 3
+    #expect(baseline.pixels[outside] == 0)
+    #expect(pulled.pixels[outside] > 240)
+    #expect(engine.grip(at: SIMD2(176, 195)) != nil)
+    view.onDrag?(.init(phase: .ended, imagePoint: start))
+    for i in 31...165 { _ = engine.parameters(at: Double(i) / 60) }
+    #expect(view.surfaceProvider?() == nil)
+    #expect(engine.grip(at: SIMD2(176, 195)) == nil)
+    #expect(try CharacterEngine(archiveData: engine.archiveData()).avatar.rig == rig)
+}
+
+@Test @MainActor func surfaceExpressionPreservesSpeechAndReturnsToAutomatic() async throws {
+    let engine = try await CharacterEngine.make(image: syntheticCharacterImage())
+    engine.expression = .surprise
+    for i in 0..<30 { _ = engine.parameters(at: Double(i) / 60) }
+    let surprise = engine.parameters(at: 0.5)
+    #expect((surprise[.mouthOpen] ?? 0) > 0.65)
+    #expect((surprise[.mouthForm] ?? 0) < -0.9)
+    engine.expression = .smile
+    for i in 31..<60 { _ = engine.parameters(at: Double(i) / 60) }
+    #expect((engine.parameters(at: 1)[.mouthForm] ?? 0) > 0.9)
+    engine.isSpeaking = true
+    engine.pushSpeechLevel(0)
+    for i in 61..<100 { _ = engine.parameters(at: Double(i) / 60) }
+    #expect((engine.parameters(at: 1.7)[.mouthForm] ?? 0) < 0.9)
+    engine.isSpeaking = false
+    engine.expression = .eyesClosed
+    for i in 103..<151 { _ = engine.parameters(at: Double(i) / 60) }
+    #expect((engine.parameters(at: 2.55)[.eyeLeftOpen] ?? 1) < 0.01)
+    engine.expression = .automatic
+    for i in 154..<200 { _ = engine.parameters(at: Double(i) / 60) }
+    #expect((engine.parameters(at: 3.4)[.eyeLeftOpen] ?? 0) > 0.5)
 }

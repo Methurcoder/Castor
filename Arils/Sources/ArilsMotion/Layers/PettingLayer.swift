@@ -44,9 +44,11 @@ public final class PettingLayer: MotionLayer {
             strokeWarmth = min(1, strokeWarmth + (0.6 + speed * 0.5) * dt)
             hairImpulse = Interpolation.clamp(petting.velocity.x * 0.4, -1.5...1.5)
 
-            squashTarget = Interpolation.clamp(0.3 + 0.4 * min(1, speed * 0.6), 0...0.85)
+            // A fast stroke should turn the head, not flatten the skull.
+            // The standard head binding scales height by -9% per unit.
+            squashTarget = 0.07 + 0.17 * min(1, speed * 0.6)
             // Lean into the hand: stroke position steers the tilt.
-            tiltTarget = Interpolation.clamp(petting.position.x * 7 + petting.velocity.x * 1.1, -10...10)
+            tiltTarget = Interpolation.clamp(petting.position.x * 4 + petting.velocity.x * 0.55, -5...5)
             sinkTarget = -0.3 * strokeWarmth
         } else {
             hairImpulse = 0

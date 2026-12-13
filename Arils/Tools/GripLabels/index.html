@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Castor  ·  つまみ判定のラベル付け</title>
+<style>
+*{box-sizing:border-box} :root{color-scheme:dark;--line:#343543;--fg:#f4f5ff;--sub:#b4b7ce;--blue:#b3b5ff}
+body{margin:0;color:var(--fg);font:14px/1.65 -apple-system,BlinkMacSystemFont,"Hiragino Sans",sans-serif;background:#101117}
+button,select,input{font:inherit;border:1px solid var(--line);border-radius:9px;padding:9px 12px;background:#252633;color:inherit;min-width:0}
+button,select{cursor:pointer} button:hover:not(:disabled){border-color:var(--blue)} button:disabled{opacity:.42;cursor:default}
+:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
+.primary{background:var(--blue);color:#191a37;font-weight:650} header,.row,.bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{padding:18px 26px;border-bottom:1px solid var(--line)} b{font-size:19px;letter-spacing:-.4px}
+header strong{border-left:1px solid #515069;padding-left:16px;margin-left:6px} .grow{flex:1} small,.muted{color:var(--sub);font-size:12px}
+main{display:grid;grid-template-columns:minmax(0,1fr) 310px;gap:20px;padding:20px 26px;max-width:1550px;margin:auto}
+.workspace{display:flex;flex-direction:column;min-width:0}
+.panel,.well{border:1px solid var(--line);border-radius:16px;overflow:hidden;background:#191a24}
+.panel{padding:20px} .well{position:relative;display:grid;place-items:center;min-height:440px;height:calc(100vh - 225px);background:radial-gradient(ellipse at center,#282940,#181922 80%)}
+.well.over{outline:2px solid var(--blue)} .well.ready{background-color:#222331;background-image:linear-gradient(45deg,#292a39 25%,transparent 25%,transparent 75%,#292a39 75%),linear-gradient(45deg,#292a39 25%,transparent 25%,transparent 75%,#292a39 75%);background-position:0 0,12px 12px;background-size:24px 24px}
+#stage{position:absolute;inset:0;overflow:auto;display:flex}
+#photo{position:relative;flex:none;margin:auto;cursor:crosshair;touch-action:manipulation}
+#photo img{display:block;width:100%;height:100%;user-select:none;pointer-events:none}
+#empty{text-align:center;padding:20px;position:relative;pointer-events:none}
+#empty button{pointer-events:auto} #empty svg{color:var(--blue)} h1{font-size:21px;margin:14px 0 4px}p{margin:5px 0 16px}
+.bar{padding:12px 2px;font-size:12px}.bar button{padding:5px 11px} #name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:56%}
+h2{font-size:13px;font-weight:600;margin:0 0 12px} .mode{display:flex;align-items:center;gap:12px;width:100%;margin:8px 0;padding:12px;background:#1e202b;text-align:left}
+.mode[aria-pressed=true]{border-color:var(--accent);background:#2a2b3b} .mode em{font-style:normal;flex:1}.mode output{font-variant-numeric:tabular-nums;font-weight:600;color:var(--accent)} kbd{font-size:11px;color:var(--sub);border:1px solid #48495b;border-radius:5px;padding:0 5px}
+[data-label=free]{--accent:#63e2c5}[data-label=fixed]{--accent:#ffad88}[data-label=unsure]{--accent:#d5c0ff}
+i,.mark{border-radius:50%;background:var(--accent);color:#171828;font:bold 14px/17px monospace;width:17px;height:17px;text-align:center;font-style:normal}
+.mark{position:absolute;transform:translate(-50%,-50%);box-shadow:0 0 0 1.5px white,0 0 0 3px #151528b8;pointer-events:none}
+#photo.hide .mark,[hidden]{display:none!important} hr{border:0;border-top:1px solid var(--line);margin:18px 0}
+label{display:block;color:var(--sub);font-size:12px;margin:12px 0} label select,label input{display:block;width:100%;margin-top:6px;font-size:14px;color:var(--fg)}
+#state{margin-top:4px;color:var(--blue);overflow-wrap:anywhere} #state.warn{color:#ffc189} #help{min-height:3.2em}
+@media(max-width:880px){main{padding:12px;grid-template-columns:1fr;gap:12px}header{padding:12px}.well{height:53vh;min-height:280px}.panel{padding:15px}.mode{padding:9px}}
+</style>
+<header><b>Castor</b><strong>つまみ判定のラベル付け</strong><span class="grow"></span><small>ローカル専用</small>
+<button id="open">画像を開く</button><button id="resume" disabled>続きから</button><button id="save" class="primary" disabled>JSON を保存</button></header>
+<input hidden id="pick" type="file" accept="image/png">
+<input hidden id="json" type="file" accept=".json,application/json">
+<main>
+<section class="workspace">
+<div id="well" class="well">
+<div id="stage"><div id="photo" hidden></div></div>
+<div id="empty">
+<svg width="66" height="66" viewBox="0 0 66 66" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><rect x="9" y="9" width="48" height="48" rx="12"/><path d="M10 45 24 31 37 44 44 37 56 49"/><circle cx="42" cy="23" r="5"/></svg>
+<h1>元のイラストをドロップ</h1><p class="muted">静止 PNG 1枚、最大 12 MB・1,200万画素<br>画像は端末内で開き、外部へ送りません。</p>
+<button class="primary" id="browse">PNG を選ぶ</button></div></div>
+<div class="bar"><span id="name">画像なし</span><span class="grow"></span>
+<button id="hide" disabled>点を隠す</button><button id="minus" disabled aria-label="縮小">−</button>
+<button id="zoom" disabled>全体</button><button id="plus" disabled aria-label="拡大">＋</button></div>
+<div id="state" role="status">ゆるい袖と隣の手首など、違いが分かる2点を選んでみましょう。</div>
+</section>
+<aside class="panel"><h2>ここだけ引いたら、伸びていい？</h2>
+<button class="mode" data-label="free" aria-pressed="true"><i>+</i><em>伸ばせる</em><output>0</output><kbd>1</kbd></button>
+<button class="mode" data-label="fixed" aria-pressed="false"><i>−</i><em>固定する</em><output>0</output><kbd>2</kbd></button>
+<button class="mode" data-label="unsure" aria-pressed="false"><i>?</i><em>保留</em><output>0</output><kbd>3</kbd></button>
+<p id="help" class="muted"></p>
+<label>部位メモ（任意）<select id="region">
+<option value="other">指定なし</option><option value="torso">胴・腰</option><option value="limb">腕・手・脚</option>
+<option value="sleeve">袖</option><option value="hem">裾</option><option value="hair">髪</option><option value="face">顔・首</option>
+<option value="detail">リボン・小物</option><option value="overlap">重なり・境界</option></select></label>
+<div class="row"><button id="undo" disabled>元に戻す</button><button id="redo" disabled>やり直す</button></div>
+<hr>
+<label>キャラ ID<input id="group" disabled autocomplete="off" maxlength="64" placeholder="例　castor-019"></label>
+<small>同じキャラの別ポーズにも同じ ID を使います。画像とパスは JSON に含みません。</small>
+<label>データの用途<select id="split" disabled><option value="unassigned">あとで決める</option><option value="train">学習</option><option value="dev">調整</option><option value="test">最終評価</option></select></label>
+<hr><small>クリックで1点。右クリックで近くの点を削除。再開時は元絵を開き、「続きから」で保存済み JSON を選びます。</small>
+</aside></main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const rules={
+ free:["+", "身体から浮いた袖、ひらひらした裾、リボンの先など。"],
+ fixed:["−", "肌、手足、ベルト、身体に沿った布。姿勢や関節の動きは残します。"],
+ unsure:["?", "境界や重なりで判断できない点。学習と採点から外します。"]
+};
+const schema="castor-grip-points-v1", limit=2000;
+let image=null, label="free", points=[], edits=[], future=[], zoom=1, dirty=false, busy=false;
+function status(message,warn=false){$("state").textContent=message;$("state").classList.toggle("warn",warn)}
+function refresh(){
+ const ready=!!image&&!busy;
+ for(const id of ["resume","group","split","hide","minus","plus","zoom"]) $(id).disabled=!ready;
+ $("open").disabled=$("browse").disabled=busy;
+ $("save").disabled=!ready||!points.length;
+ $("undo").disabled=!ready||!edits.length;
+ $("redo").disabled=!ready||!future.length;
+ for(const b of document.querySelectorAll(".mode")){
+    b.setAttribute("aria-pressed",String(b.dataset.label===label));
+    b.querySelector("output").textContent=points.filter(p=>p.label===b.dataset.label).length;
+ }
+ $("help").textContent=rules[label][1];
+ $("hide").textContent=$("photo").classList.contains("hide")?"点を表示":"点を隠す";
+}
+function paint(){
+ const photo=$("photo");
+ photo.querySelectorAll(".mark").forEach(m=>m.remove());
+ if(image)for(const p of points){
+    const m=document.createElement("span");m.className="mark";m.dataset.label=p.label;
+    m.textContent=rules[p.label][0];m.style.left=(p.x+.5)*100/image.width+"%";
+    m.style.top=(p.y+.5)*100/image.height+"%";photo.append(m);
+ }
+ refresh();
+}
+function fit(level=zoom){
+ if(!image)return;
+ const stage=$("stage"),photo=$("photo");
+ const x=(stage.scrollLeft+stage.clientWidth/2)/Math.max(stage.clientWidth,photo.offsetWidth);
+ const y=(stage.scrollTop+stage.clientHeight/2)/Math.max(stage.clientHeight,photo.offsetHeight);
+ zoom=Math.max(1,Math.min(8,level));
+ const scale=Math.min(stage.clientWidth/image.width,stage.clientHeight/image.height)*zoom;
+ photo.style.width=(image.width*scale)+"px";photo.style.height=(image.height*scale)+"px";
+ stage.scrollLeft=x*photo.offsetWidth-stage.clientWidth/2;
+ stage.scrollTop=y*photo.offsetHeight-stage.clientHeight/2;
+ $("zoom").textContent=zoom===1?"全体":zoom+"×";
+}
+const discard=()=>!dirty||confirm("保存していない変更を破棄しますか？");
+async function readImage(file){
+ if(!file||busy||!discard())return;
+ busy=true;refresh();
+ let url;
+ try{
+    if(file.size>12000000||file.size<33)throw Error("12 MB 以下の静止 PNG を選んでください。");
+    const data=await file.arrayBuffer(),v=new DataView(data);
+    if(v.getUint32(0)!==0x89504e47||v.getUint32(4)!==0x0d0a1a0a||v.getUint32(12)!==0x49484452)throw Error("PNG の元絵を選んでください。");
+    const width=v.getUint32(16),height=v.getUint32(20);
+    if(!width||!height||width*height>12000000||Math.max(width,height)>8192)throw Error("上限は長辺 8192 px、1,200万画素です。");
+    for(let i=8;i+12<=file.size;i+=12+v.getUint32(i)){
+       const tag=v.getUint32(i+4);
+       if(tag===0x6163544c||tag===0x65584966)throw Error("座標を揃えるためアニメーションや EXIF 付き PNG は対象外です。");
+       if(tag===0x49454e44)break;
+    }
+    if(!globalThis.crypto?.subtle)throw Error("画像照合機能が使えません。別のブラウザで開いてください。");
+    const digest=await crypto.subtle.digest("SHA-256",data);
+    const sha256=Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,"0")).join("");
+    const img=new Image();img.draggable=false;img.alt="ラベル付け中の元絵";
+    url=URL.createObjectURL(file);img.src=url;await img.decode();
+    if(img.naturalWidth!==width||img.naturalHeight!==height)throw Error("画像の寸法が元データと一致しません。");
+    image={sha256,width,height};points=[];edits=[];future=[];dirty=false;
+    $("name").textContent=file.name+"  ·  "+width+" × "+height;
+    $("group").value="";$("split").value="unassigned";$("region").value="other";label="free";
+    $("photo").replaceChildren(img);$("photo").hidden=false;$("photo").classList.remove("hide");
+    $("empty").hidden=true;$("well").classList.add("ready");fit(1);paint();
+    status("点を置くか、「続きから」でこの絵の JSON を読み込めます。");
+ }catch(e){status(e.message,true)}
+ finally{if(url)URL.revokeObjectURL(url);busy=false;refresh()}
+}
+const validGroup=s=>typeof s==="string"&&/^[a-zA-Z0-9_-]{1,64}$/.test(s);
+const choice=(id,v)=>Array.from($(id).options).some(o=>o.value===v);
+async function resume(file){
+ if(!image||!file||busy||!discard())return;
+ busy=true;refresh();
+ try{
+    if(file.size>500000)throw Error("JSON が大きすぎます。");
+    const doc=JSON.parse(await file.text());
+    if(doc?.schema!==schema||!doc.image||Object.keys(image).some(k=>doc.image[k]!==image[k]))
+        throw Error("元絵か形式が違います。保存時と同じ PNG を選んでください。");
+    if(!validGroup(doc.group)||!choice("split",doc.split)||!Array.isArray(doc.points)||doc.points.length>limit)
+        throw Error("キャラ ID、用途、点数を確認してください。");
+    const seen=new Set();
+    const data=doc.points.map(({x,y,label,region})=>{
+        const key=x+","+y;
+        if(!Number.isInteger(x)||!Number.isInteger(y)||x<0||x>=image.width||y<0||y>=image.height||
+           !Object.keys(rules).includes(label)||!choice("region",region)||seen.has(key))throw Error("不正な座標やラベル、重複点があります。");
+        seen.add(key);return {x,y,label,region};
+    });
+    points=data;edits=[];future=[];dirty=false;
+    $("group").value=doc.group;$("split").value=doc.split;$("photo").classList.remove("hide");
+    paint();status(points.length+" 点を読み込みました。");
+ }catch(e){status(e.message,true)}
+ finally{busy=false;refresh()}
+}
+function save(){
+ const group=$("group").value.trim();
+ if(!validGroup(group)){status("キャラ ID は半角英数字、ハイフン、下線で1〜64文字です。",true);$("group").focus();return}
+ const data={schema,image,group,split:$("split").value,points};
+ const a=document.createElement("a");
+ const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));
+ a.href=url;a.download=group+"-"+image.sha256.slice(0,12)+".grip.json";
+ document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
+ dirty=false;status("保存をリクエストしました。ファイルが保存されたことを確認してください。");
+}
+function edit(op,reverse=false){
+ const prev=reverse?op.next:op.prev,next=reverse?op.prev:op.next;
+ points.splice(op.index,prev?1:0,...(next?[next]:[]));
+ dirty=true;$("photo").classList.remove("hide");paint();
+ status(points.length+" 点  ·  未保存");
+}
+function historyStep(from,to,reverse){
+ if(!from.length||busy)return;
+ const op=from.pop();to.push(op);edit(op,reverse);
+}
+function mark(e,erase){
+ e.preventDefault();
+ if(!image||busy||$("photo").classList.contains("hide"))return;
+ const r=$("photo").getBoundingClientRect();
+ const x=Math.floor((e.clientX-r.left)*image.width/r.width);
+ const y=Math.floor((e.clientY-r.top)*image.height/r.height);
+ if(x<0||x>=image.width||y<0||y>=image.height)return;
+ let i=points.findIndex(p=>p.x===x&&p.y===y);
+ if(erase&&i<0){
+    let best=14;
+    points.forEach((p,j)=>{
+       const d=Math.hypot((p.x-x)*r.width/image.width,(p.y-y)*r.height/image.height);
+       if(d<best){i=j;best=d}
+    });
+    if(i<0)return;
+ }
+ if(i<0&&points.length>=limit){status("1枚の上限は "+limit+" 点です。",true);return}
+ const op={index:i<0?points.length:i,prev:points[i],next:erase?null:{x,y,label,region:$("region").value}};
+ edits.push(op);future=[];edit(op);
+}
+$("photo").onclick=e=>mark(e,false);
+$("photo").oncontextmenu=e=>mark(e,true);
+$("undo").onclick=()=>historyStep(edits,future,true);
+$("redo").onclick=()=>historyStep(future,edits,false);
+$("plus").onclick=()=>fit(zoom*2);$("minus").onclick=()=>fit(zoom/2);$("zoom").onclick=()=>fit(1);
+$("hide").onclick=()=>{$("photo").classList.toggle("hide");refresh();status($("photo").classList.contains("hide")?"非表示中は編集できません。":"点を表示しています。")};
+$("open").onclick=$("browse").onclick=()=>$("pick").click();
+$("resume").onclick=()=>$("json").click();
+$("pick").onchange=e=>{readImage(e.target.files[0]);e.target.value=""};
+$("json").onchange=e=>{resume(e.target.files[0]);e.target.value=""};
+$("save").onclick=save;
+$("split").onchange=$("group").oninput=()=>{dirty=true;status("未保存の変更があります。")};
+document.querySelectorAll(".mode").forEach(b=>b.onclick=()=>{label=b.dataset.label;refresh()});
+window.addEventListener("resize",()=>fit());
+window.addEventListener("beforeunload",e=>{if(dirty){e.preventDefault();e.returnValue=""}});
+window.addEventListener("keydown",e=>{
+ if(e.target.matches("input, select")||busy||e.altKey)return;
+ if(e.metaKey||e.ctrlKey){
+    if(e.key.toLowerCase()==="z"){e.preventDefault();$(e.shiftKey?"redo":"undo").click()}
+    if(e.key.toLowerCase()==="s"){e.preventDefault();$("save").click()}
+ }else if(["1","2","3"].includes(e.key)){document.querySelectorAll(".mode")[Number(e.key)-1].click()}
+});
+window.ondragover=e=>{e.preventDefault();$("well").classList.add("over")};
+window.ondragleave=()=>$("well").classList.remove("over");
+window.ondrop=e=>{
+ e.preventDefault();$("well").classList.remove("over");
+ const files=e.dataTransfer.files;
+ if(files.length!==1){status("1枚ずつ選んでください。",true);return}
+ if(files[0].name.endsWith(".json")){if(image)resume(files[0]);else status("先に元の PNG を開いてください。",true)}
+ else readImage(files[0]);
+};
+refresh();
+</script>
+</html>

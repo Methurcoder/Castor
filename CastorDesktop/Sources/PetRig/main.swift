@@ -20,13 +20,15 @@ if args.count >= 4 && args[1] == "--tug" {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let player = PetPlayer(archive: archive)
         let width = archive.rig.imageWidth, height = archive.rig.imageHeight
-        // `--at X,Y` presses the hem at that canvas point instead, and leaves the arms.
+        // --at X,Y works on the visible surface, including old single-body rigs.
         let at: SIMD2<Float>? = args.firstIndex(of: "--at").flatMap { i in
             guard i + 1 < args.count else { return nil }
             let xy = args[i + 1].split(separator: ",").compactMap { Float($0) }
             return xy.count == 2 ? SIMD2(xy[0], xy[1]) : nil
         }
-        let pieces = archive.rig.parts.filter { (at == nil ? ["hemParts", "armLeftParts", "armRightParts"] : ["hemParts"]).contains($0.id) }
+        let pieces = at == nil
+            ? archive.rig.parts.filter { ["hemParts", "armLeftParts", "armRightParts"].contains($0.id) }
+            : Array(archive.rig.parts.prefix(1))
         guard !pieces.isEmpty else { print("error: no clothing layers"); exit(1) }
         var frame = 0, t = 0.0
         func render() throws {
@@ -59,7 +61,7 @@ if args.count >= 4 && args[1] == "--tug" {
                 }
             }
             guard let start = press else { continue }
-            let pull = Float(piece.rect.width) * 0.25
+            let pull = at == nil ? Float(piece.rect.width) * 0.25 : Float(height) * 0.09
             for _ in 0..<6 { player.pointerMoved(to: start, canvasWidth: width, canvasHeight: height, time: t); try render() }
             guard player.pointerPressed(at: start, canvasWidth: width, canvasHeight: height) else {
                 print("\(piece.id): the press did not take hold"); continue
@@ -73,7 +75,7 @@ if args.count >= 4 && args[1] == "--tug" {
             for _ in 0..<30 { player.pointerMoved(to: start + SIMD2(pull * 0.5, pull), canvasWidth: width, canvasHeight: height, time: t); try render() }
             print("\(piece.id): pressed at \(Int(start.x)),\(Int(start.y)); frames up to \(frame - 1)")
         }
-        exit(0)
+        exit(frame > 6 ? 0 : 1)
     } catch { print("error: \(error.localizedDescription)"); exit(1) }
 }
 // --pet ARCHIVE.arils OUTDIR: the pointer rests beside the head, strokes across it, then leaves;

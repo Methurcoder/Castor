@@ -31,7 +31,7 @@ private struct Drawn {
     }
 
     /// Shirt to the waist, shorts below it, legs under the shorts, an arm hanging on each side.
-    static func dressed() -> Drawn {
+    static func dressed(sleeveOverShirt: Bool = false) -> Drawn {
         var colours = plainColours
         colours["legwear"] = (235, 195, 180); colours["bottomwear"] = (30, 30, 40); colours["handwear"] = (200, 30, 40)
         return Drawn(order: ["back hair", "legwear", "bottomwear", "topwear", "neck", "handwear", "face", "front hair"],
@@ -40,7 +40,9 @@ private struct Drawn {
             case "topwear": (32..<64).contains(x) && (60..<92).contains(y)
             case "bottomwear": (28..<68).contains(x) && (88..<112).contains(y)
             case "legwear": (42..<54).contains(x) && (96..<128).contains(y)
-            case "handwear": ((22..<32).contains(x) || (64..<74).contains(x)) && (62..<104).contains(y)
+            case "handwear":
+                (sleeveOverShirt && (54..<64).contains(x) && (71..<88).contains(y))
+                    || (((22..<32).contains(x) || (64..<74).contains(x)) && (62..<104).contains(y))
             default: plainCovers(tag, x, y)
             }
         }
@@ -331,4 +333,40 @@ private func pinch(_ part: AvatarPart) -> ClothPinch? {
     var arms = [Float](repeating: 0, count: w * h)
     for y in 10..<60 { for x in 5..<15 { arms[y * w + x] = 1 }; for x in 85..<95 { arms[y * w + x] = 1 } }
     #expect(CanvasPlanes.keepingMainRegions(arms, width: w, height: h) == arms)
+}
+
+@Test func surfacePressIncludesSeamsCuffsLegsAndWaistOnSplitClothing() throws {
+    // The model can label part of a shirt as the arm in front of it.
+    let (build, _) = try Drawn.dressed(sleeveOverShirt: true).applied()
+    let vertices = DeformationEvaluator3D(rig: build.rig).evaluate(parameters: [:])
+    func press(_ x: Float, _ y: Float) -> SurfaceGrip? {
+        SurfaceGrip.hit(rig: build.rig, vertices: vertices, parameters: [:], pose: nil, at: SIMD2(x, y)) { id, uv in
+            guard let layer = build.layers[id] else { return 0 }
+            let i = min(layer.width - 1, max(0, Int(uv.x * Float(layer.width))))
+            let j = min(layer.height - 1, max(0, Int(uv.y * Float(layer.height))))
+            return layer.alpha(x: i, y: j)
+        }
+    }
+    #expect(press(4, 5) == nil)
+    #expect(press(34, 108)?.partID == PartParallax.hemID)
+    #expect(press(68, 83)?.partID == PartParallax.armRightID)
+    #expect(press(57, 79)?.partID == PartParallax.armRightID)
+    for point in [SIMD2<Float>(70, 102), SIMD2(48, 108), SIMD2(48, 120), SIMD2(48, 89), SIMD2(48, 76),
+                  SIMD2(57, 79), SIMD2(68, 83), SIMD2(34, 108)] {
+        let contact = try #require(press(point.x, point.y))
+        var motion = SurfaceInteraction()
+        motion.begin(contact)
+        motion.move(to: point + SIMD2(18, 1))
+        motion.update(at: 0)
+        let pose = try #require(motion.pose)
+        var values: [ParameterID: Float] = [:]
+        pose.applyPosture(to: &values)
+        #expect((values[.bodyAngleZ] ?? 0) > 0)
+        if point.x == 68 || point.x == 34 {
+            #expect(pose.depth > 0)
+        } else {
+            #expect(pose.depth == 0)
+            #expect(pose.drape == .zero)
+        }
+    }
 }

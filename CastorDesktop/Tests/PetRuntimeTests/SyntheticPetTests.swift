@@ -55,3 +55,25 @@ func syntheticArchive() throws -> AvatarArchive {
     let data = try JSONEncoder().encode(Saved(arilsArchiveData: Data([0, 1, 2])))
     #expect(throws: (any Error).self) { try PetSource.load(data: data) }
 }
+
+@Test func surfacePullUsesCurrentPixelsAndReturnsToExactRest() throws {
+    var archive = try syntheticArchive()
+    archive.rig.parts[0].kind = .body
+    let player = PetPlayer(archive: archive)
+    player.parameterOverrides = [.angleX: 20]
+    var canvas = PetCanvas(width: 200, height: 240)
+    player.render(into: &canvas, time: 0)
+    let rest = canvas.bgra
+    // The posed right edge is x=156, beyond the rest extent x=140.
+    let press = SIMD2<Float>(154, 112)
+    #expect(!player.canGrab(at: SIMD2(10, 110), canvasWidth: 200, canvasHeight: 240))
+    #expect(player.pointerPressed(at: press, canvasWidth: 200, canvasHeight: 240))
+    player.pointerMoved(to: press + SIMD2(40, 0), canvasWidth: 200, canvasHeight: 240, time: 0.01)
+    for i in 1...10 { player.render(into: &canvas, time: Double(i) * 0.05) }
+    #expect(canvas.bgra != rest)
+    let index = (112 * 200 + 158) * 4 + 3
+    #expect(canvas.bgra[index] > rest[index])
+    player.pointerReleased()
+    for i in 11...47 { player.render(into: &canvas, time: Double(i) * 0.05) }
+    #expect(canvas.bgra == rest)
+}

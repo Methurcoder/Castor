@@ -4,7 +4,7 @@
 //
 // Plays saved pets and offers an initial local PNG-to-pet creation flow:
 // it breathes, blinks and looks at the pointer; moving the pointer over its
-// head pets it. Drag to move it; right-click for the menu; hold Alt over it
+// head pets it. Drag to pull, Shift-drag to move it; right-click for the menu; hold Alt over it
 // to see through it and click what it covers.
 
 #if os(Windows)
@@ -27,6 +27,9 @@ private let wmDestroy: UINT = 0x0002
 private let wmCommand: UINT = 0x0111
 private let wmTimer: UINT = 0x0113
 private let wmLButtonDown: UINT = 0x0201
+private let wmLButtonUp: UINT = 0x0202
+private let wmCaptureChanged: UINT = 0x0215
+private let wmCancelMode: UINT = 0x001F
 private let wmRButtonUp: UINT = 0x0205
 private let wmNCLButtonDown: UINT = 0x00A1
 private let htCaption: WPARAM = 2
@@ -98,6 +101,7 @@ private final class PetWindow {
     var bitmap: HBITMAP?
     var bits: UnsafeMutableRawPointer?
     var isSeeingThrough = false
+    var pulling = false
     let startTicks = GetTickCount64()
 
     init(player: PetPlayback, asset: PetAsset, preferences: DesktopPreferences, width: Int, height: Int) {
@@ -170,7 +174,7 @@ private final class PetWindow {
         var frame = RECT()
         _ = GetCursorPos(&cursor)
         _ = GetWindowRect(hwnd, &frame)
-        if preferences.evasionEnabled || preferences.buttonDodgeEnabled {
+        if !pulling && (preferences.evasionEnabled || preferences.buttonDodgeEnabled) {
             if time - lastMetadataTick >= 0.5 {
                 lastMetadataTick = time
                 var records = [CastorWindowMetadata](repeating: CastorWindowMetadata(), count: 512)
@@ -352,10 +356,29 @@ private func petWindowProc(_ hwnd: HWND?, _ message: UINT, _ wParam: WPARAM, _ l
         PetWindow.shared?.tick()
         return 0
     case wmLButtonDown:
-        // Drag anywhere on the pet to move it.
+        // Shift reserves placement. Keep capture beyond the silhouette
+        // so stretching a sleeve out into transparent space works.
+        if let window = PetWindow.shared, wParam & 0x0004 == 0 {
+            let x = Float(Int16(truncatingIfNeeded: lParam))
+            let y = Float(Int16(truncatingIfNeeded: lParam >> 16))
+            if window.player.pointerPressed(at: SIMD2(x, y), canvasWidth: window.canvas.width,
+                                            canvasHeight: window.canvas.height) {
+                window.pulling = true
+                _ = SetCapture(hwnd)
+                return 0
+            }
+        }
         _ = ReleaseCapture()
         _ = SendMessageW(hwnd, wmNCLButtonDown, htCaption, 0)
         return 0
+    case wmLButtonUp, wmCaptureChanged, wmCancelMode:
+        if let window = PetWindow.shared, window.pulling {
+            window.pulling = false
+            window.player.pointerReleased()
+            if message != wmCaptureChanged { _ = ReleaseCapture() }
+            return 0
+        }
+        return DefWindowProcW(hwnd, message, wParam, lParam)
     case wmRButtonUp:
         PetWindow.shared?.showMenu()
         return 0
