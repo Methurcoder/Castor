@@ -43,6 +43,7 @@ AGENTS.md
 temporary.md
 HANDOFF_CODEX.md
 X_PROMOTION_PLAN.md
+*.private.md
 .claude/
 dist/
 layer-eval-report/
