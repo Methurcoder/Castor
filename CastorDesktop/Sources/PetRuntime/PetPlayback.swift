@@ -41,6 +41,7 @@ public final class PetPlayback {
         guard case let .quality(quality) = asset else { return 0 }
         let turn = viewTurn.isFinite ? min(max(viewTurn, -1), 1) : 0
         if presentationMode == .threeD {
+            // 3D holds at the depth rig's yaw limit; the profile image is not shown.
             return QualityHybridTurnModel.profileBlend(viewTurn: turn, sideDirection: quality.sideDirection,
                                                        validatedPoseLimits: front.poseLimits)
         }
@@ -91,6 +92,7 @@ public final class PetPlayback {
         let dt = lastTime.map { Float(min(max(time - $0, 0), 0.1)) } ?? (1 / 30)
         lastTime = time
         if automaticTurn {
+            turnModel.holdsAtThreeDLimit = presentationMode == .threeD
             let target = front.currentGazeTarget ?? side.currentGazeTarget
             viewTurn = turnModel.step(gazeX: target?.x, sideDirection: quality.sideDirection, deltaTime: dt)
             viewPitch = turnModel.stepPitch(gazeY: target?.y, deltaTime: dt)

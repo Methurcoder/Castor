@@ -70,18 +70,22 @@ struct CastorSettingsView: View {
         .tint(CastorBrand.accent)
         .onAppear {
             trilobite.refreshAuthorizationState()
-            if audioInputSettings == nil {
-                audioInputSettings = AudioInputSettings()
+            // Device discovery runs off the main thread so the window opens
+            // without waiting for CoreAudio / AVCapture enumeration.
+            if let audioInputSettings {
+                audioInputSettings.refresh()
             } else {
-                audioInputSettings?.refresh()
+                Task { audioInputSettings = await AudioInputSettings.load() }
             }
             if neuralSpeechSettings == nil {
                 neuralSpeechSettings = NeuralSpeechSettings()
             } else {
                 neuralSpeechSettings?.refresh()
             }
-            agentPreferences = CastorAgentPreferenceStore.current
+            let current = CastorAgentPreferenceStore.current
+            if current != agentPreferences { agentPreferences = current }
         }
+        .onDisappear { AgentLauncher.shared.stopPolling() }
         .onChange(of: agentPreferences) {
             CastorAgentPreferenceStore.current = agentPreferences
         }

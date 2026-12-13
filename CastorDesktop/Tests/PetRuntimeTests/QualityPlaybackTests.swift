@@ -90,7 +90,7 @@ private func center(_ canvas: PetCanvas) -> [UInt8] {
     player.render(into: &canvas, time: 0)
     #expect(center(canvas) == [0, 0, 255, 255])
     let left = PetPlayback(asset: .quality(try qualityFixture(direction: .left)))
-    left.automaticTurn = false; left.viewTurn = -1
+    left.automaticTurn = false; left.presentationMode = .twoD; left.viewTurn = -1
     left.render(into: &canvas, time: 0)
     #expect(center(canvas) == [255, 0, 0, 255])
 }
@@ -115,7 +115,9 @@ private func center(_ canvas: PetCanvas) -> [UInt8] {
         player.pointerMoved(to: SIMD2(20, 10), canvasWidth: 20, canvasHeight: 20, time: t)
         player.render(into: &canvas, time: t)
     }
-    #expect(player.viewTurn > 0.99 && player.sideBlend == 1)
+    // 3D holds at the depth rig's yaw limit and never swaps to the profile.
+    let limit = QualityHybridTurnModel.threeDTurnLimit(positive: true, validatedPoseLimits: player.front.poseLimits)
+    #expect(abs(player.viewTurn - limit) < 0.01 && player.sideBlend == 0)
     for step in 120..<240 {
         let t = Double(step) / 30
         player.pointerMoved(to: nil, canvasWidth: 20, canvasHeight: 20, time: t)
@@ -135,13 +137,14 @@ private func center(_ canvas: PetCanvas) -> [UInt8] {
     player.automaticTurn = false; player.viewTurn = 0.2; player.viewPitch = 1
     var canvas = PetCanvas(width: 20, height: 20)
     player.render(into: &canvas, time: 0)
-    #expect(player.sideBlend > 0)
+    #expect(player.sideBlend == 0)
     #expect(player.front.viewAngleXOverride == 10)
-    #expect(player.front.viewAngleYOverride == 6 * (1 - player.sideBlend))
+    #expect(player.front.viewAngleYOverride == 6)
     #expect(player.side?.viewAngleYOverride == 0)
     player.viewTurn = 1
     player.render(into: &canvas, time: 0)
-    #expect(player.front.viewAngleYOverride == 0)
+    #expect(player.front.viewAngleXOverride == 10)
+    #expect(player.front.viewAngleYOverride == 6)
 }
 
 @Test func depthWinsOverPainterOrderAndTransparentTexelsNeverOcclude() throws {

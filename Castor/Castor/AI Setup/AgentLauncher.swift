@@ -109,11 +109,19 @@ final class AgentLauncher {
     }
 
     func refreshStatus() {
-        guard let statusFile, let data = try? Data(contentsOf: statusFile) else {
-            status = nil
-            return
+        let next: AgentLauncherStatus?
+        if let statusFile, let data = try? Data(contentsOf: statusFile) {
+            next = AgentLauncherStatus.decode(data)
+        } else {
+            next = nil
         }
-        status = AgentLauncherStatus.decode(data)
+        // Only publish real changes; an equal write still redraws every row that reads it.
+        if next != status { status = next }
+    }
+
+    func stopPolling() {
+        pollTimer?.invalidate()
+        pollTimer = nil
     }
 
     /// Polls the status file while the helper is getting ready, then slows down.

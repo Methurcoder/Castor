@@ -120,21 +120,30 @@ final class TrilobiteEngine {
     }
 
     func refreshAuthorizationState() {
+        let before = (snapshot.cameraPermission, snapshot.microphonePermission,
+                      snapshot.cameraEnabled, snapshot.microphoneEnabled)
         refreshPermissions()
-        if snapshot.cameraPermission != .granted {
+        if snapshot.cameraPermission != .granted, snapshot.cameraEnabled {
             snapshot.cameraEnabled = false
             clearFace()
         }
-        if snapshot.microphonePermission != .granted {
+        if snapshot.microphonePermission != .granted, snapshot.microphoneEnabled {
             snapshot.microphoneEnabled = false
             updateAudioLevel(0)
         }
+        let after = (snapshot.cameraPermission, snapshot.microphonePermission,
+                     snapshot.cameraEnabled, snapshot.microphoneEnabled)
+        // Opening Settings calls this. Rebuilding the capture session when
+        // nothing changed restarted the camera and microphone every time.
+        guard before != after else { return }
         configureSession()
     }
 
     private func refreshPermissions() {
-        snapshot.cameraPermission = permissionState(for: AVCaptureDevice.authorizationStatus(for: .video))
-        snapshot.microphonePermission = permissionState(for: AVCaptureDevice.authorizationStatus(for: .audio))
+        let camera = permissionState(for: AVCaptureDevice.authorizationStatus(for: .video))
+        let microphone = permissionState(for: AVCaptureDevice.authorizationStatus(for: .audio))
+        if snapshot.cameraPermission != camera { snapshot.cameraPermission = camera }
+        if snapshot.microphonePermission != microphone { snapshot.microphonePermission = microphone }
     }
 
     private func requestCameraPermission() {

@@ -363,10 +363,13 @@ final class NeuralSpeechSettings {
         let generation = readinessGeneration
         let ready = (try? await NeuralSpeechTransport().isModelReady(model: NeuralSpeechClient.qwenEnglishModel)) == true
         guard generation == readinessGeneration, !Task.isCancelled else { return }
+        let next: Bool
         if isStoppingQwen {
             if !ready { isStoppingQwen = false }
-            isQwenReady = false
-        } else { isQwenReady = ready }
+            next = false
+        } else { next = ready }
+        // Writing an unchanged value would still redraw the Voice tab every poll.
+        if isQwenReady != next { isQwenReady = next }
     }
 
     /// Model acquisition is explicitly requested in Voice, never by opening Settings.

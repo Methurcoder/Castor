@@ -105,8 +105,12 @@ final class AudioInputSettings {
         }
     }
 
-    init() {
-        devices = AudioInputDeviceStore.availableDevices()
+    convenience init() {
+        self.init(devices: AudioInputDeviceStore.availableDevices())
+    }
+
+    private init(devices: [AudioInputDevice]) {
+        self.devices = devices
         selectedDeviceUID = AudioInputDeviceStore.selectedDeviceUID
         if !selectedDeviceUID.isEmpty {
             AudioInputDeviceStore.selectedDeviceUID = selectedDeviceUID
@@ -118,10 +122,24 @@ final class AudioInputSettings {
             ?? "System default"
     }
 
+    /// Enumerates devices on a background thread, then builds the settings
+    /// on the main actor. Opening Settings never waits for the enumeration.
+    static func load() async -> AudioInputSettings {
+        let devices = await Task.detached(priority: .userInitiated) {
+            AudioInputDeviceStore.availableDevices()
+        }.value
+        return AudioInputSettings(devices: devices)
+    }
+
     func refresh() {
-        devices = AudioInputDeviceStore.availableDevices()
-        if !devices.contains(where: { $0.id == selectedDeviceUID }) {
-            selectedDeviceUID = AudioInputDeviceStore.selectedDeviceUID
+        Task {
+            let found = await Task.detached(priority: .utility) {
+                AudioInputDeviceStore.availableDevices()
+            }.value
+            if found != devices { devices = found }
+            if !devices.contains(where: { $0.id == selectedDeviceUID }) {
+                selectedDeviceUID = AudioInputDeviceStore.selectedDeviceUID
+            }
         }
     }
 }

@@ -88,6 +88,11 @@ struct ImageRiggingView: View {
     @State private var seeThroughStatus: SeeThroughHelperStatus = .unknown
     /// The 3D component (parts in process) is installed: See-through needs no helper.
     @State private var usesInstalledParts = false
+    @State private var seeThroughWatchTask: Task<Void, Never>?
+    @State private var seeThroughLoadingSince = Date()
+    /// Set while a See-through build waits for the helper to finish loading.
+    @State private var heaterStartedAt: Date?
+    @State private var heaterWaitTask: Task<Void, Never>?
     @State private var repairNote: String?
     @State private var buildStartedAt: Date?
     @State private var buildFinishedAt: Date?
@@ -118,6 +123,10 @@ struct ImageRiggingView: View {
         .onAppear {
             if image == nil, let initialImage { importImageData(initialImage,imageName:"AI setup reference") }
             refreshSeeThroughStatus()
+        }
+        .onDisappear {
+            seeThroughWatchTask?.cancel()
+            heaterWaitTask?.cancel()
         }
         .sheet(isPresented: $isPostureSheetPresented) {
             ArilsAISetupView(palette: palette, postureImage: image) { corrected in
@@ -328,7 +337,20 @@ struct ImageRiggingView: View {
             }
             .frame(minWidth: 520, minHeight: 520)
             .overlay {
-                if let buildStartedAt {
+                if let heaterStartedAt {
+                    BoilingHeaterView(
+                        palette: palette,
+                        japanese: isJapanese,
+                        startedAt: heaterStartedAt,
+                        cancel: cancelHeaterWait
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(
+                        (palette.background.first ?? .black).opacity(0.96),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
+                    .transition(.opacity)
+                } else if let buildStartedAt {
                     CupNoodleProgressView(
                         palette: palette,
                         japanese: isJapanese,
@@ -1491,6 +1513,13 @@ extension ImageRiggingView {
         seeThroughStatus == .ready && (usesInstalledParts || SeeThroughRequirements.meetsRequirements)
     }
 
+    /// See-through can be chosen while its helper is still loading; the build
+    /// then waits behind the boiling pot.
+    fileprivate var isSeeThroughChoosable: Bool {
+        if usesInstalledParts { return seeThroughStatus == .ready }
+        return SeeThroughRequirements.meetsRequirements && (seeThroughStatus == .ready || seeThroughStatus == .loading)
+    }
+
     fileprivate func refreshSeeThroughStatus() {
         usesInstalledParts = PartRepairModel.isInstalled
         if usesInstalledParts {
@@ -1502,14 +1531,27 @@ extension ImageRiggingView {
             return
         }
         seeThroughStatus = .checking
-        Task { @MainActor in
-            do {
-                _ = try await SeeThroughInpainting.makeClient().availability()
-                seeThroughStatus = .ready
-            } catch {
-                seeThroughStatus = .unavailable
+        seeThroughWatchTask?.cancel()
+        seeThroughWatchTask = Task { @MainActor in
+            // Follow a loading helper until it is ready or gone.
+            while !Task.isCancelled {
+                let status = await SeeThroughInpainting.status()
+                guard !Task.isCancelled else { return }
+                if status != seeThroughStatus {
+                    if status == .loading { seeThroughLoadingSince = Date() }
+                    seeThroughStatus = status
+                }
+                guard status == .loading else { return }
+                try? await Task.sleep(for: .seconds(1.5))
             }
         }
+    }
+
+    fileprivate func cancelHeaterWait() {
+        heaterWaitTask?.cancel()
+        heaterWaitTask = nil
+        withAnimation(.easeOut(duration: 0.2)) { heaterStartedAt = nil }
+        statusText = "Build was cancelled."
     }
 
     fileprivate func beginBuildProgress(estimate: TimeInterval, detail: String) {
@@ -1549,12 +1591,36 @@ extension ImageRiggingView {
 
     fileprivate func startBuild() {
         guard let faceLayout = arilsFaceLayout else { return }
+        if hiddenRepair == .seeThrough, SeeThroughRequirements.meetsRequirements, seeThroughStatus == .loading {
+            // Boil first, then build with See-through once the helper is ready.
+            withAnimation(.easeOut(duration: 0.2)) { heaterStartedAt = Date() }
+            heaterWaitTask?.cancel()
+            heaterWaitTask = Task { @MainActor in
+                while !Task.isCancelled {
+                    let status = await SeeThroughInpainting.status()
+                    guard !Task.isCancelled else { return }
+                    if status != seeThroughStatus { seeThroughStatus = status }
+                    if status != .loading { break }
+                    try? await Task.sleep(for: .seconds(1.5))
+                }
+                guard !Task.isCancelled else { return }
+                heaterWaitTask = nil
+                withAnimation(.easeOut(duration: 0.2)) { heaterStartedAt = nil }
+                // Ready → See-through; anything else → the standard repair,
+                // which `isSeeThroughSelected` picks on its own.
+                buildConfirmedArilsPreview(selecting: arilsSelectedCandidate, faceLayout: faceLayout)
+            }
+            return
+        }
         buildConfirmedArilsPreview(selecting: arilsSelectedCandidate, faceLayout: faceLayout)
     }
 
     fileprivate func resetCreation() {
         buildTask?.cancel()
         buildTask = nil
+        heaterWaitTask?.cancel()
+        heaterWaitTask = nil
+        heaterStartedAt = nil
         endBuildProgress()
         arilsImageGeneration = UUID()
         qualitySideImageGeneration = UUID()
@@ -1708,8 +1774,12 @@ extension ImageRiggingView {
                          title: usesInstalledParts ? T("See-through で部位に分ける", "Split into parts with See-through")
                                                    : T("See-through で描き足す", "Fill in with See-through"),
                          detail: seeThroughDetail,
-                         enabled: isSeeThroughReady,
+                         enabled: isSeeThroughChoosable,
                          beta: true)
+            if hiddenRepair == .seeThrough, seeThroughStatus == .loading, heaterStartedAt == nil {
+                BoilingHeaterView(palette: palette, japanese: isJapanese,
+                                  startedAt: seeThroughLoadingSince, compact: true)
+            }
             if seeThroughStatus == .unavailable {
                 Button(T("See-through をもう一度確認", "Check See-through again")) { refreshSeeThroughStatus() }
                     .buttonStyle(.link)
@@ -1738,6 +1808,9 @@ extension ImageRiggingView {
             return T("補助ツールを確認しています…", "Checking the helper…")
         case .unavailable:
             return T("See-through の補助ツールが起動していません。", "The See-through helper is not running.")
+        case .loading:
+            return T("補助ツールが読み込み中です。選んでおくと、読み込みが終わってから作成します。",
+                     "The helper is loading. If you choose it, creation starts when loading finishes.")
         case .ready:
             let minutes = max(1, Int((CreationTimeEstimate.seconds(for: .seeThrough) / 60).rounded()))
             return T("後ろ髪や首を描き足します。約\(minutes)分かかります。", "Draws the hidden hair and neck. Takes about \(minutes) min.")
@@ -1756,7 +1829,8 @@ extension ImageRiggingView {
             turnOption(.quality2D, title: T("横顔に切り替え", "Switch to the side face"),
                        detail: T("正面と横顔をなめらかに入れ替えます。", "Blends smoothly between front and side."))
             turnOption(.quality3D, title: T("奥行きで回す", "Turn with depth"),
-                       detail: T("奥行きをつけて回し、横顔につなげます。", "Turns with depth into the side face."))
+                       detail: T("奥行きをつけて回します。回しきったところで止まり、横顔には切り替えません。",
+                                 "Turns with depth and stops at its limit, without switching to the side face."))
             primaryButton(T("デスクトップに出す", "Show on desktop"), systemImage: "sparkles") { savePet() }
                 .disabled(!canSavePet)
             HStack {
@@ -1902,7 +1976,7 @@ extension ImageRiggingView {
     }
 
     private func repairOption(_ value: HiddenRegionRepair, title: String, detail: String, enabled: Bool, beta: Bool = false) -> some View {
-        let effective: HiddenRegionRepair = isSeeThroughSelected ? .seeThrough : .standard
+        let effective: HiddenRegionRepair = hiddenRepair == .seeThrough && isSeeThroughChoosable ? .seeThrough : .standard
         return choiceRow(title: title, detail: detail, selected: effective == value, beta: beta) {
             hiddenRepair = value
             HiddenRegionRepairSettingsStore.current = value

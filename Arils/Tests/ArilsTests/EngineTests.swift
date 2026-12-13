@@ -398,21 +398,15 @@ private func expectNeckAligned(
     quality.viewTurn = -1
     #expect(quality.sideBlend == 0) // no silent mirroring on the unsupported side
     quality.viewTurn = 1
-    #expect(quality.sideBlend == 1)
+    #expect(quality.sideBlend == 0) // 3D holds at the yaw limit; no profile swap
     #expect(quality.front.viewAngleXOverride == limits.maximumYawDegrees)
     quality.viewTurn = 0
     quality.viewPitch = 1
     #expect(quality.front.viewAngleYOverride == limits.maximumPitchDegrees)
     #expect(quality.side.viewAngleYOverride == 0)
-    quality.viewTurn = 0.6
-    #expect(
-        abs(
-            (quality.front.viewAngleYOverride ?? -1)
-                - limits.maximumPitchDegrees * (1 - quality.sideBlend)
-        ) < 0.001
-    )
     quality.viewTurn = 1
-    #expect(quality.front.viewAngleYOverride == 0)
+    // Pitch stays available at the far turn because the front never fades out.
+    #expect(quality.front.viewAngleYOverride == limits.maximumPitchDegrees)
     quality.viewTurn = -0.35
     #expect(quality.sideBlend == 0)
     #expect(quality.front.viewAngleXOverride == limits.minimumYawDegrees)
@@ -441,6 +435,13 @@ private func expectNeckAligned(
     #expect(!views[1].isRenderingEnabled)
     #expect(quality.renderActivitySnapshot().activeRendererCount <= 1)
 
+    // 3D holds at the yaw limit, so the profile view stays paused even at a full turn.
+    quality.viewTurn = 1
+    #expect(views[0].isRenderingEnabled)
+    #expect(!views[1].isRenderingEnabled)
+
+    // The classic 2D presentation still crossfades.
+    quality.hybrid3DEnabled = false
     quality.viewTurn = 0.6
     #expect(views[0].isRenderingEnabled)
     #expect(views[1].isRenderingEnabled)
@@ -500,35 +501,27 @@ private func expectNeckAligned(
     #expect(quality.front.viewAngleXOverride == nil)
 }
 
-@Test func qualityHybridKeepsSmallTurnsOnTheDepthRigBeforeCrossfading() {
-    #expect(QualityHybridTurnModel.profileBlend(viewTurn: 0.3, sideDirection: .right) == 0)
-    let middle = QualityHybridTurnModel.profileBlend(viewTurn: 0.6, sideDirection: .right)
-    #expect(middle > 0 && middle < 1)
-    #expect(QualityHybridTurnModel.profileBlend(viewTurn: 0.9, sideDirection: .right) == 1)
-    #expect(QualityHybridTurnModel.profileBlend(viewTurn: -0.9, sideDirection: .right) == 0)
+@Test func qualityHybridNeverCrossfadesToTheProfile() {
+    for turn: Float in [0, 0.3, 0.6, 0.9, 1, -0.9] {
+        #expect(QualityHybridTurnModel.profileBlend(viewTurn: turn, sideDirection: .right) == 0)
+    }
 }
 
-@Test func qualityHybridStartsCrossfadeAtThePersistedYawLimit() {
+@Test func qualityTurnHoldsAtThePersistedYawLimitIn3D() {
     let limits = ValidatedPoseLimits(
         minimumYawDegrees: -20,
         maximumYawDegrees: 10,
         minimumPitchDegrees: -6,
         maximumPitchDegrees: 6
     )
-    #expect(
-        QualityHybridTurnModel.profileBlend(
-            viewTurn: 0.17,
-            sideDirection: .right,
-            validatedPoseLimits: limits
-        ) == 0
-    )
-    #expect(
-        QualityHybridTurnModel.profileBlend(
-            viewTurn: 0.2,
-            sideDirection: .right,
-            validatedPoseLimits: limits
-        ) > 0
-    )
+    let limit = QualityHybridTurnModel.threeDTurnLimit(positive: true, validatedPoseLimits: limits)
+    var model = QualityTurnModel(poseLimits: limits)
+    model.holdsAtThreeDLimit = true
+    for _ in 0..<600 { model.step(gazeX: 1, sideDirection: .right, deltaTime: 1.0 / 30) }
+    #expect(abs(model.value - limit) < 0.001)
+    var classic = QualityTurnModel(poseLimits: limits)
+    for _ in 0..<600 { classic.step(gazeX: 1, sideDirection: .right, deltaTime: 1.0 / 30) }
+    #expect(classic.value > 0.99)
 }
 
 @Test @MainActor func metalRendererCompilesDepthAndFeatherPipelines() async throws {

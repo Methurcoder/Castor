@@ -146,10 +146,39 @@ enum SeeThroughRequirements {
 /// (image + mask in, same-size image out) on its own port.
 enum SeeThroughInpainting {
     static let endpoint = URL(string: "http://127.0.0.1:8124/v1/inpaint")!
+    static let preloadEndpoint = URL(string: "http://127.0.0.1:8124/v1/preload")!
 
     static func makeClient() -> LaMaInpaintingClient {
         // One decomposition takes about 2.5–4 minutes on an 8 GB Mac.
         LaMaInpaintingClient(endpoint: endpoint, timeout: 600)
+    }
+
+    /// Reads the helper's `GET /` status. "loading" is the model being read
+    /// (or prepared for this Mac the first time); "idle" asks it to start.
+    static func status() async -> SeeThroughHelperStatus {
+        guard let reported = try? await makeClient().availability() else { return .unavailable }
+        switch reported {
+        case "ready":
+            return .ready
+        case "loading":
+            return .loading
+        case "idle":
+            await requestPreload()
+            return .loading
+        default:
+            return .unavailable
+        }
+    }
+
+    /// Asks a running helper to start reading the model. Loopback only.
+    static func requestPreload() async {
+        guard LaMaInpaintingClient.isAllowedEndpoint(preloadEndpoint) else { return }
+        var request = URLRequest(url: preloadEndpoint)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 5
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data("{}".utf8)
+        _ = try? await URLSession.shared.data(for: request)
     }
 }
 
@@ -423,6 +452,197 @@ struct CupNoodleProgressView: View {
 enum SeeThroughHelperStatus: Equatable {
     case unknown
     case checking
+    /// The helper is running and reading the model. Shown as a boiling pot.
+    case loading
     case ready
     case unavailable
+}
+
+// MARK: - Boiling water heater (See-through loading)
+
+/// Shown while the See-through helper reads its model: an electric hot-water
+/// pot that heats up and then boils. Ink only, like the cup noodle, and with
+/// no time estimate because loading time is not known in advance.
+struct BoilingHeaterView: View {
+    let palette: CastorPalette
+    let japanese: Bool
+    let startedAt: Date
+    var compact = false
+    var cancel: (() -> Void)?
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { context in
+            let elapsed = max(0, context.date.timeIntervalSince(startedAt))
+            let canvas = Canvas { graphics, size in
+                let scale = size.width / 220
+                graphics.scaleBy(x: scale, y: scale)
+                draw(in: &graphics, t: reduceMotion ? 6 : elapsed)
+            }
+            .accessibilityHidden(true)
+
+            if compact {
+                HStack(spacing: 10) {
+                    canvas.frame(width: 72, height: 74)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(headline(elapsed: elapsed))
+                            .font(.callout.weight(.semibold))
+                        Text(japanese ? "See-through を読み込んでいます。沸いたら使えます。"
+                                      : "Loading See-through. It can be used once it boils.")
+                            .font(.caption)
+                            .foregroundStyle(palette.secondaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .foregroundStyle(palette.primaryText)
+                }
+                .accessibilityElement(children: .combine)
+            } else {
+                VStack(spacing: 14) {
+                    canvas.frame(width: 220, height: 224)
+                    VStack(spacing: 4) {
+                        Text(headline(elapsed: elapsed))
+                            .font(.title3.weight(.semibold))
+                        Text(japanese
+                             ? "See-through を読み込んでいます。はじめてのときは、このMac用の準備に数分かかります。沸いたら作成を始めます。"
+                             : "Loading See-through. The first time, preparing it for this Mac takes a few minutes. Creation starts once it boils.")
+                            .font(.callout)
+                            .foregroundStyle(palette.secondaryText)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: 360)
+                    }
+                    .foregroundStyle(palette.primaryText)
+                    if let cancel {
+                        Button(japanese ? "取り消す" : "Cancel", action: cancel)
+                            .buttonStyle(.bordered)
+                    }
+                }
+                .padding(24)
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    private func headline(elapsed: TimeInterval) -> String {
+        let seconds = Int(elapsed)
+        let clock = seconds >= 60 ? "\(seconds / 60):" + String(format: "%02d", seconds % 60) : "\(seconds)s"
+        if elapsed < Self.heatUp {
+            return japanese ? "お湯を沸かしています… \(clock)" : "Heating the water… \(clock)"
+        }
+        return japanese ? "ぐつぐつ… \(clock)" : "Boiling… \(clock)"
+    }
+
+    /// Seconds until the water reaches a full boil.
+    static let heatUp: TimeInterval = 6
+
+    private static func fract(_ value: Double) -> Double { value - floor(value) }
+
+    private func draw(in g: inout GraphicsContext, t: TimeInterval) {
+        let ink = palette.primaryText
+        let faint = palette.primaryText.opacity(0.32)
+        let line = StrokeStyle(lineWidth: 2.4, lineCap: .round, lineJoin: .round)
+        let thin = StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round)
+        // Leave room above the spout for the steam.
+        g.translateBy(x: 0, y: 10)
+        // 0 → 1 while heating, then stays boiling.
+        let heat = min(1, t / Self.heatUp)
+        let boiling = heat >= 1
+        let cx: CGFloat = 110
+        // A boiling pot trembles a little; the lid rattles more.
+        let shake = boiling ? CGFloat(sin(t * 47) * 0.7) : 0
+        let rattle = boiling ? CGFloat(max(0, sin(t * 23)) * 2.2) : 0
+
+        // Body
+        let body = CGRect(x: cx - 46 + shake, y: 78, width: 92, height: 120)
+        g.stroke(Path(roundedRect: body, cornerRadius: 20), with: .color(ink), style: line)
+        // Base and feet
+        var base = Path()
+        base.move(to: CGPoint(x: cx - 52, y: 203))
+        base.addLine(to: CGPoint(x: cx + 52, y: 203))
+        g.stroke(base, with: .color(ink), style: line)
+        for foot in [-36.0, 36.0] {
+            var f = Path()
+            f.move(to: CGPoint(x: cx + foot - 6, y: 198))
+            f.addLine(to: CGPoint(x: cx + foot - 8, y: 204))
+            g.stroke(f, with: .color(ink), style: thin)
+        }
+
+        // Lid with a push button, and a carrying handle over it.
+        let lidY: CGFloat = 64 - rattle
+        let lid = CGRect(x: cx - 50 + shake, y: lidY, width: 100, height: 16)
+        g.stroke(Path(roundedRect: lid, cornerRadius: 8), with: .color(ink), style: line)
+        let button = CGRect(x: cx - 12 + shake, y: lidY - 7, width: 24, height: 8)
+        g.fill(Path(roundedRect: button, cornerRadius: 3), with: .color(ink))
+        var handle = Path()
+        handle.move(to: CGPoint(x: cx - 40 + shake, y: lidY + 2))
+        handle.addCurve(to: CGPoint(x: cx + 40 + shake, y: lidY + 2),
+                        control1: CGPoint(x: cx - 38 + shake, y: lidY - 34),
+                        control2: CGPoint(x: cx + 38 + shake, y: lidY - 34))
+        g.stroke(handle, with: .color(ink), style: thin)
+
+        // Spout at the front left of the lid; steam comes out of it.
+        let spoutTip = CGPoint(x: cx - 66 + shake, y: lidY + 4)
+        var spout = Path()
+        spout.move(to: CGPoint(x: cx - 48 + shake, y: lidY + 4))
+        spout.addLine(to: spoutTip)
+        spout.addLine(to: CGPoint(x: cx - 48 + shake, y: lidY + 13))
+        g.stroke(spout, with: .color(ink), style: line)
+
+        // Water window with the level, which wobbles and rises a little as it heats.
+        let window = CGRect(x: cx - 24 + shake, y: 98, width: 48, height: 76)
+        g.stroke(Path(roundedRect: window, cornerRadius: 10), with: .color(ink), style: thin)
+        let wobble = CGFloat(sin(t * (4 + 10 * heat)) * (1 + 2.2 * heat))
+        let levelY = window.minY + 20 - CGFloat(heat) * 4
+        var water = Path()
+        water.move(to: CGPoint(x: window.minX + 3, y: levelY + wobble))
+        water.addQuadCurve(to: CGPoint(x: window.maxX - 3, y: levelY - wobble),
+                           control: CGPoint(x: window.midX, y: levelY - wobble * 2))
+        water.addLine(to: CGPoint(x: window.maxX - 3, y: window.maxY - 6))
+        water.addQuadCurve(to: CGPoint(x: window.minX + 3, y: window.maxY - 6),
+                           control: CGPoint(x: window.midX, y: window.maxY - 2))
+        water.closeSubpath()
+        g.fill(water, with: .color(faint))
+        // Bubbles rise from the bottom; more and faster as it heats.
+        let bubbleCount = Int(2 + 10 * heat)
+        for i in 0..<bubbleCount {
+            let seed = Double(i) * 0.6180339
+            let speed = 0.5 + Self.fract(seed * 3.7) * 0.6 + heat * 0.9
+            let phase = Self.fract(t * speed + seed)
+            let x = window.minX + 8 + CGFloat(Self.fract(seed * 7.1)) * (window.width - 16)
+                + CGFloat(sin((t + seed) * 6)) * 1.5
+            let bottom = window.maxY - 8
+            let y = bottom - CGFloat(phase) * (bottom - levelY - 2)
+            let r = 1.6 + CGFloat(Self.fract(seed * 5.3)) * 2.2 * CGFloat(0.5 + heat)
+            g.stroke(Path(ellipseIn: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)),
+                     with: .color(ink), style: StrokeStyle(lineWidth: 1.2))
+        }
+
+        // Lamp: blinks while heating, stays lit once boiling.
+        let lampOn = boiling || Self.fract(t * 1.2) < 0.5
+        let lamp = Path(ellipseIn: CGRect(x: cx - 4 + shake, y: 182, width: 8, height: 8))
+        if lampOn { g.fill(lamp, with: .color(ink)) } else { g.stroke(lamp, with: .color(ink), style: thin) }
+
+        // Steam from the spout: thin wisps while heating, full puffs when boiling.
+        let puffCount = boiling ? 4 : (heat > 0.4 ? 2 : 0)
+        for i in 0..<puffCount {
+            let phase = Self.fract(t * 0.55 + Double(i) / Double(max(puffCount, 1)))
+            let rise = CGFloat(phase) * 44
+            let drift = CGFloat(phase) * -18 + CGFloat(sin((t + Double(i)) * 3)) * 3
+            let center = CGPoint(x: spoutTip.x - 4 + drift, y: spoutTip.y - 8 - rise)
+            let radius = CGFloat(4 + phase * (boiling ? 10 : 5))
+            let opacity = (1 - phase) * (boiling ? 0.9 : 0.5)
+            g.stroke(Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius * 0.7,
+                                            width: radius * 2, height: radius * 1.4)),
+                     with: .color(ink.opacity(opacity)), style: thin)
+        }
+
+        if boiling {
+            let text = Text(japanese ? "ぐつぐつ" : "bubble")
+                .font(.system(size: 14, weight: .bold))
+                .foregroundColor(ink)
+            let hop = CGFloat(abs(sin(t * 5))) * 3
+            g.draw(text, at: CGPoint(x: cx + 70, y: 40 - hop))
+        }
+    }
 }

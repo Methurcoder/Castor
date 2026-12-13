@@ -67,11 +67,13 @@ public final class QualityCharacterEngine {
         }
     }
     /// Chooses the Quality presentation without rebuilding the archive.
-    /// `true`: depth-rig small turns then profile crossfade. `false`: classic
-    /// front/profile 2D crossfade with the frontal depth rotation held at 0.
+    /// `true`: the depth rig turns the head up to its yaw limit and holds there
+    /// (no profile crossfade). `false`: classic front/profile 2D crossfade with
+    /// the frontal depth rotation held at 0.
     public var hybrid3DEnabled = true {
         didSet {
             archive.preferredPresentationMode = hybrid3DEnabled ? .threeD : .twoD
+            turnModel.holdsAtThreeDLimit = hybrid3DEnabled
             updateViews()
         }
     }
@@ -141,6 +143,7 @@ public final class QualityCharacterEngine {
         self.side = CharacterEngine(avatar: try archive.side.makeAvatar(), configuration: sideConfiguration)
         self.turnModel.poseLimits = self.front.poseLimits
         self.hybrid3DEnabled = archive.preferredPresentationMode == .threeD
+        self.turnModel.holdsAtThreeDLimit = self.hybrid3DEnabled
         wireTapHandlers()
         updateViews()
         updateTurnTask()
@@ -332,9 +335,9 @@ public final class QualityCharacterEngine {
     }
 
     private func updateViews() {
-        // The depth rig owns the shared supported yaw range. Beyond 0.35
-        // progress it stays at the limit while the supported profile image
-        // fades in. Archive-build underpaint uses this same limit.
+        // The depth rig owns the shared supported yaw range and holds at its
+        // limit; the profile image is not shown in 3D presentation.
+        // Archive-build underpaint uses this same limit.
         if hybrid3DEnabled {
             let requestedYaw = viewTurn / 0.35 * SupportedHeadPose.maximumYawDegrees
             front.viewAngleXOverride = front.poseLimits.clampedYaw(requestedYaw)
