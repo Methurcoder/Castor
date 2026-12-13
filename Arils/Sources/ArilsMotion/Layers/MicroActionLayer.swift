@@ -219,9 +219,9 @@ public final class MicroActionLayer: MotionLayer {
             // Counter-lean first (anticipation), then the new posture, then back.
             let anticipation = Shape.bump(elapsed, duration: 0.35)
             let settle = Shape.plateau(elapsed - 0.25, attack: 0.6, hold: max(0, action.duration - 1.6), release: 0.7)
-            values.add(.bodyAngleX, (-0.35 * anticipation + 1.6 * settle) * d * a)
-            values.add(.bodyAngleZ, 0.6 * settle * d * a)
-            values.add(.angleZ, -0.8 * settle * d * a) // head stays level-ish
+            values.add(.bodyAngleX, (-0.35 * anticipation + 1.8 * settle) * d * a)
+            values.add(.bodyAngleZ, 1.4 * settle * d * a)
+            values.add(.angleZ, -2.6 * settle * d * a) // expressive counter-tilt
             values.add(.bodyY, -0.03 * settle * a)
 
         case .sigh:
@@ -232,6 +232,7 @@ public final class MicroActionLayer: MotionLayer {
             values.add(.angleY, (1.5 * inhale - 3 * exhale) * a)
             values.add(.eyeLeftOpen, -0.3 * exhale * a)
             values.add(.eyeRightOpen, -0.3 * exhale * a)
+            values.add(.eyebrowY, (0.18 * inhale - 0.2 * exhale) * a)
             values.add(.mouthOpen, 0.08 * exhale * a)
 
         case .yawn:
@@ -240,6 +241,7 @@ public final class MicroActionLayer: MotionLayer {
             values.add(.mouthForm, -0.3 * wide * a)
             values.add(.eyeLeftOpen, -0.9 * wide * a)
             values.add(.eyeRightOpen, -0.9 * wide * a)
+            values.add(.eyebrowY, 0.35 * wide * a)
             values.add(.angleY, 7 * wide * a)
             values.add(.breath, 0.6 * wide * a)
             values.add(.shoulderY, 0.2 * wide * a)
@@ -267,8 +269,9 @@ public final class MicroActionLayer: MotionLayer {
             }
             values.add(.eyeLeftOpen, -0.75 * droop + 0.15 * jolt)
             values.add(.eyeRightOpen, -0.75 * droop + 0.15 * jolt)
+            values.add(.eyebrowY, -0.2 * droop + 0.4 * jolt)
             values.add(.angleY, -9 * Interpolation.smoothstep(0.2, 1, droop) + 4 * jolt)
-            values.add(.angleZ, 4 * d * Interpolation.smoothstep(0.3, 1, droop))
+            values.add(.angleZ, 8.5 * d * Interpolation.smoothstep(0.3, 1, droop))
             values.add(.bodyY, -0.04 * droop + 0.05 * jolt)
         }
     }

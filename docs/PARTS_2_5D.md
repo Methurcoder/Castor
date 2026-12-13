@@ -317,6 +317,11 @@ Windows `%LOCALAPPDATA%\Programs\Castor\CastorHelpers\SeeThrough`。開発中は
 - 検査は `SurfacePullTests`、`EngineTests`、`PartParallaxTests`、`SyntheticPetTests`。
   実データの再現には `pet-rig --tug ARCHIVE.arils OUTDIR --at X,Y` が使える。
   Windows の入力は `CastorPet` から接続したが、Windows 実機での動作は未確認。
+- 12/13 夜の録画（`画面収録 2026-12-13 19.44.33.mov`）で「引っ張れる場所が少なすぎる」「もっと首を傾げたい」「See-through の隠れた部分を活かして動かせる場所を増やしたい」と報告を受け、以下を拡張した（保存形式の互換性は維持）:
+  - **引っ張れる範囲と手応え（`SurfaceGrip`）**: See-through の分離済みレイヤー（`hemParts`、`armLeftParts` / `armRightParts`、`hairBackParts`、前髪の横髪・毛先、新設の装飾レイヤー）に対して旧1枚絵用の胴・脚ガードを外し、内側ドラッグの追従量と後ろ髪の柔らかさ（`softness` 0.46 → 0.92）を引き上げた。既存の保存済み See-through キャラでも袖口・上側スカート・髪がすぐ引っ張れる。頭頂中央はなでなで＆首傾げのまま残し、横髪・前髪先は髪として引ける。
+  - **首傾げと表情・体の動き（`ArilsMotion`・`SurfacePose`・`CharacterEngine`）**: 視線・なでなで・待機・傾聴/思考/驚き・頭ドラッグ時の `angleZ`（首傾げ）と `angleX` / `angleY` を人間の自然な範囲へ広げた。腕は肩の支点から呼吸・驚き・ドラッグで自然に回転する（外向き最大 15°・内向き 6°、手先をつまんでも指をゴム伸ばしせず肩から引く）。
+  - **See-through ならではの層と下層（`PartParallax`・`PoseSweepValidation`）**: 頭の後ろの首・服（`restBacking`）への 2% クリップを外して首傾げ・上下の破綻を減らし、検証範囲を `PoseSweepPlan.seeThroughHead`（yaw ±26°・pitch ±12°）へ広げた。スカートの自由度は長いリボンに潰されないよう腰基準で算出し、不透明なスカート下の隠れた脚（See-through `legwear`）は引いて見せられるようにした（透けた脚・露出した脚は保護）。さらに `eyebrowParts`（眉）・`neckwearParts`（首飾り・リボン）・`wingsParts`（翼）・`tailParts`（しっぽ）・`objectsParts`（垂れ飾り・小物）を独立レイヤーと揺れチャンネル（`hemSway` / `neckwearSway` / `wingSway` / `tailSway` / `objectsSway`）として追加。
+  - 開発検査: Arils 324件・CastorDesktop 93件の単体テスト通過、Mac arm64 Debug ビルド成功（`CODE_SIGNING_ALLOWED=NO`）。実機 GUI・実モデルでの再作成と見た目確認、Windows 実機は未確認。
 
 ### 初期の服パーツ専用試作（12/12〜13、以下は変更前の仕様）
 

@@ -23,11 +23,17 @@ import simd
 public enum PartParallax {
     public static let hairFrontID = "hairFrontParts"
     public static let hairBackID = "hairBackParts"
-    /// Clothing the pointer can pull: the hem (skirt, shorts, trousers) and
-    /// each arm with its sleeve (viewer's left and right, as `armLeftSway`).
+    /// Clothing and accessories the pointer can pull and See-through can move:
+    /// hem (skirt, shorts, trousers), each arm/sleeve, neckwear (ribbon/tie/scarf),
+    /// wings, tail, hanging objects/charms, eyebrows and earwear.
     public static let hemID = "hemParts"
     public static let armLeftID = "armLeftParts"
     public static let armRightID = "armRightParts"
+    public static let neckwearID = "neckwearParts"
+    public static let wingsID = "wingsParts"
+    public static let tailID = "tailParts"
+    public static let objectsID = "objectsParts"
+    public static let eyebrowID = "eyebrowParts"
 
     public struct Settings: Sendable, Equatable {
         /// Shift at a full turn and one unit of depth, as a fraction of the canvas width.
@@ -59,10 +65,11 @@ public enum PartParallax {
     ]
     static let frontTags: Set<String> = ["front hair", "headwear"]
     static let backTags: Set<String> = ["back hair"]
-    /// Parts the standard head layer has cut out and repaired (they blink or open).
-    static let featureTags: Set<String> = ["eyewhite", "irides", "eyelash", "mouth"]
-    /// Parts that become clothing layers the pointer can pull.
-    static let pulledTags: [String] = ["bottomwear", "handwear"]
+    static let eyebrowTags: Set<String> = ["eyebrow"]
+    /// Parts the standard head layer has cut out and repaired (they blink, open or lift).
+    static let featureTags: Set<String> = ["eyewhite", "irides", "eyelash", "mouth", "eyebrow"]
+    /// Parts that become body-attached clothing/accessory layers the pointer can pull.
+    static let pulledTags: [String] = ["bottomwear", "handwear", "neckwear", "wings", "tail", "objects"]
     /// Canvas pixels a pulled piece reaches past its own edge.
     static let pulledEdge = 2
 
@@ -78,7 +85,7 @@ public enum PartParallax {
     /// parts do not fit it (the standard build should then be kept).
     public static func apply(to build: RigLayerBuild, source: Bitmap, parts: PartLayers, depth: PartDepthMap,
                              drawOrder: [String], settings: Settings = Settings(),
-                             poseSweep: PoseSweepPlan = .supportedHead) -> (build: RigLayerBuild, summary: Summary)? {
+                             poseSweep: PoseSweepPlan = .seeThroughHead) -> (build: RigLayerBuild, summary: Summary)? {
         guard parts.mapping.sourceWidth == source.width, parts.mapping.sourceHeight == source.height,
               build.rig.imageWidth == source.width, build.rig.imageHeight == source.height,
               let head = build.rig.firstPart(ofKind: .head), let bodyID = head.parentID,
@@ -100,8 +107,22 @@ public enum PartParallax {
                                                   ownership: kind == .body ? ownership : nil)
         }
 
-        // 2. The hair layers.
+        // 2. The hair layers (and See-through eyebrow layer behind front hair).
         var added: [String] = []
+        if let (rect, texture) = canvas.layer(.eyebrow, source: source) {
+            let mesh = gridMesh(rect, columns: 8)
+            let travel = min(Float(head.rect.height) * 0.038, max(2, Float(rect.height) * 0.45))
+            rig.parts.append(AvatarPart(
+                id: eyebrowID, kind: .accessory, parentID: head.id, rect: rect, pivot: SIMD2(0.5, 0.5),
+                zOrder: 35, mesh: mesh,
+                deformations: [.translate(parameter: .eyebrowY, gainX: 0, gainY: -travel / Float(max(1, rect.height)))]))
+            if !rig.parameters.contains(where: { $0.id == .eyebrowY }),
+               let desc = StandardParameters.descriptor(for: .eyebrowY) {
+                rig.parameters.append(desc)
+            }
+            layers[eyebrowID] = texture
+            added.append(eyebrowID)
+        }
         if let (rect, texture) = canvas.layer(.front, source: source) {
             let mesh = gridMesh(rect)
             rig.parts.append(AvatarPart(
@@ -144,7 +165,7 @@ public enum PartParallax {
             }
         }
 
-        // 3. Clothing the pointer can pull, cut from the body like the hair.
+        // 3. Clothing & accessories the pointer can pull, cut from the body like the hair.
         added += addPulledClothes(rig: &rig, layers: &layers, canvas: canvas, source: source,
                                   bodyID: bodyID, head: head.rect)
 
@@ -174,7 +195,7 @@ public enum PartParallax {
             let part = rig.parts[index]
             let isBack = part.id == hairBackID
             guard layers[part.id] != nil, isBack || onHead(part.id) else { continue }
-            let group: Group = part.id == hairFrontID ? .front : isBack ? .back : .rest
+            let group: Group = part.id == hairFrontID ? .front : isBack ? .back : part.id == eyebrowID ? .eyebrow : .rest
             let reach = cellReach(part)
             let shifts = part.mesh.vertices.enumerated().map { i, vertex -> Float in
                 let (z, weight) = canvas.depth(group, sourcePoint: vertex, reach: reach)
@@ -200,9 +221,14 @@ public enum PartParallax {
                 Summary(addedParts: added, pivotDepth: pivot, largestShift: largest))
     }
 
-    /// Largest sideways swing of the hair tips, as a fraction of the head's width.
-    static let frontSwing: Float = 0.045
-    static let backSwing: Float = 0.11
+    /// Largest sideways swing of the hair and secondary layers, as a fraction of the head's width.
+    static let frontSwing: Float = 0.048
+    static let backSwing: Float = 0.12
+    static let hemSwing: Float = 0.065
+    static let neckwearSwing: Float = 0.055
+    static let wingSwing: Float = 0.05
+    static let tailSwing: Float = 0.085
+    static let objectsSwing: Float = 0.06
     /// The hair physics for the part layers: the back hair a slow, loose
     /// pendulum, the fringe a little quicker; both driven harder by the head.
     static let heavyHair: [SwayChannel] = [
@@ -232,8 +258,9 @@ public enum PartParallax {
     static let armSpread: Float = 0.16
     static let armGather = SIMD2<Float>(0.5, 0.4)
 
-    /// The hem and arm layers, their pull keyforms, and the body without them.
-    /// Nothing changes when the parts show no clothing worth a layer.
+    /// The hem, arms, neckwear, wings, tail and dangling objects layers, their
+    /// pull/sway/rotation bindings, and the body without them (backed by
+    /// See-through's inpainted layers underneath).
     static func addPulledClothes(rig: inout AvatarRig, layers: inout [String: Bitmap], canvas: CanvasPlanes,
                                  source: Bitmap, bodyID: String, head: CGRect) -> [String] {
         guard let bodyIndex = rig.parts.firstIndex(where: { $0.id == bodyID }),
@@ -242,6 +269,16 @@ public enum PartParallax {
         let centre = Float(head.midX)
         var added: [String] = []
         var cut: Set<String> = []
+        func ensureParameter(_ id: ParameterID) {
+            guard !rig.parameters.contains(where: { $0.id == id }),
+                  let descriptor = StandardParameters.descriptor(for: id) else { return }
+            rig.parameters.append(descriptor)
+        }
+        func ensureSway(_ channel: SwayChannel) {
+            ensureParameter(channel.output)
+            guard !rig.physics.channels.contains(where: { $0.output == channel.output }) else { return }
+            rig.physics.channels.append(channel)
+        }
         func add(_ part: AvatarPart, _ texture: Bitmap) {
             rig.parts.append(part)
             layers[part.id] = texture
@@ -255,51 +292,66 @@ public enum PartParallax {
             let mesh = gridMesh(rect, columns: 24)
             let width = Float(rect.width), height = Float(max(1, rect.height))
             let spread = hemSpread * width
-            let cell = SIMD2(width / Float(max(1, mesh.columns)), height / Float(max(1, mesh.rows)))
-            // How much each vertex hangs free: of the waist, and of the legs.
-            // The parts often give the skirt the legs that show below it or in
-            // front of a sheer one as well, so a vertex holds still when any
-            // cell around it touches a leg: the cloth beside the legs may
-            // stretch, the legs never.
+            let (opaqueTop, opaqueBottom) = texture.opaqueRowBounds()
+            let topY = Float(rect.minY) + Float(opaqueTop)
+            let opaqueHeight = Float(max(1, opaqueBottom - opaqueTop + 1))
+            // Ramp from pinned waist to full freedom over at most ~28% of the
+            // skirt or ~72% of head height, so long hanging ribbons/trains do
+            // not freeze the main skirt ruffles above them.
+            let waistRamp = max(6, min(opaqueHeight * 0.28, Float(head.height) * 0.72))
+            // See-through paints the legs underneath on `body`, so opaque skirt
+            // fabric over hidden thighs stays pullable. Only taper freedom where
+            // legs actually show through a sheer skirt or leak past the hem.
             let hang = mesh.vertices.map { vertex in
-                var legs: Float = 0
-                for j in -2...2 {
-                    for i in -2...2 { legs = max(legs, canvas.legCover(at: vertex + SIMD2(Float(i), Float(j)) * cell / 2)) }
-                }
-                return Interpolation.smoothstep(0.2, 1, (vertex.y - Float(rect.minY)) / height)
-                    * (1 - Interpolation.smoothstep(0.1, 0.4, legs))
+                let waistFree = Interpolation.smoothstep(waistRamp * 0.22, waistRamp, vertex.y - topY)
+                let exposedLegs = canvas.exposedLegCover(at: vertex)
+                return waistFree * (1 - Interpolation.smoothstep(0.25, 0.65, exposedLegs))
             }
+            ensureSway(SwayChannel(output: .hemSway, frequency: 0.85, dampingRatio: 0.24, headDrive: 0.85, breeze: 0.22))
             add(AvatarPart(id: hemID, kind: .accessory, parentID: bodyID, rect: rect, pivot: SIMD2(0.5, 0),
                            zOrder: 2, mesh: mesh,
-                           deformations: [pinch(hemID, radius: spread, gather: hemGather,
-                                                reach: SIMD2(width, height) * hemReach, freedom: hang)]),
+                           deformations: [
+                            pinch(hemID, radius: spread, gather: hemGather,
+                                  reach: SIMD2(width, height) * hemReach, freedom: hang),
+                            .regionSway(parameter: .hemSway, region: CGRect(x: 0, y: 0.12, width: 1, height: 0.88),
+                                        axis: .horizontal, profile: .rampDown,
+                                        gain: swayGain(swing: hemSwing, head: head, layer: rect)),
+                           ]),
                 texture)
             cut.insert("bottomwear")
         }
 
-        for (id, side, sway) in [(armLeftID, Float(-1), ParameterID.armLeftSway),
-                                 (armRightID, Float(1), ParameterID.armRightSway)] {
+        for (id, side, sway, angleParam) in [(armLeftID, Float(-1), ParameterID.armLeftSway, ParameterID.armLeftAngle),
+                                             (armRightID, Float(1), ParameterID.armRightSway, ParameterID.armRightAngle)] {
             let range: ClosedRange<Float> = side < 0 ? -Float.infinity...centre : centre...Float.infinity
             guard let (rect, texture) = canvas.pulledLayer("handwear", source: source, body: bodyTexture, bodyOrigin: origin(body.rect), xRange: range) else { continue }
             let mesh = gridMesh(rect, columns: 16)
-            // Shoulder to hand: the middle of the arm's top rows and of its lowest rows.
+            // Shoulder to hand using the actual opaque bounds inside the padded rect.
             let rows = max(2, texture.height / 12)
+            let (opaqueTop, opaqueBottom) = texture.opaqueRowBounds()
             let shoulder = SIMD2(Float(texture.centroidX(rows: rows, fromTop: true) ?? texture.width / 2) + Float(rect.minX),
-                                 Float(rect.minY))
+                                 Float(rect.minY) + Float(opaqueTop))
             let hand = SIMD2(Float(texture.centroidX(rows: rows, fromTop: false) ?? texture.width / 2) + Float(rect.minX),
-                             Float(rect.maxY))
+                             Float(rect.minY) + Float(opaqueBottom))
             let axis = hand - shoulder
             let length = max(1, simd_length(axis)), direction = axis / length
-            // Along the arm, 0 at the shoulder and 1 at the hand; only the sleeve
-            // between them stretches.
             let along = mesh.vertices.map { simd_dot($0 - shoulder, direction) / length }
-            // The cuff and the hand stay: the parts often give the fingers to
-            // another layer, and a hand that moved would split from them.
-            let free = along.map { Interpolation.smoothstep(0, 0.3, $0) * (1 - Interpolation.smoothstep(0.6, 0.82, $0)) }
+            // Keep only the shoulder seam and fingertips firm; puffy sleeves
+            // and cuffs stretch freely, while dragging the hand pivots the arm
+            // around its shoulder joint within human range.
+            let free = along.map {
+                Interpolation.smoothstep(0.04, 0.20, $0) * (1 - Interpolation.smoothstep(0.76, 0.90, $0))
+            }
+            let shoulderPivot = SIMD2(
+                Interpolation.clamp((shoulder.x - Float(rect.minX)) / Float(max(1, rect.width)), 0.1...0.9),
+                Interpolation.clamp((shoulder.y - Float(rect.minY)) / Float(max(1, rect.height)), 0...0.35)
+            )
+            ensureParameter(angleParam)
             let bodyHeight = Float(body.rect.height), armHeight = Float(max(1, rect.height))
-            add(AvatarPart(id: id, kind: .accessory, parentID: bodyID, rect: rect, pivot: SIMD2(0.5, 0),
+            add(AvatarPart(id: id, kind: .accessory, parentID: bodyID, rect: rect, pivot: shoulderPivot,
                            zOrder: 3, mesh: mesh,
                            deformations: [
+                            .rotate(parameter: angleParam, pivot: shoulderPivot, degreesPerUnit: 1),
                             pinch(id, radius: armSpread * length, gather: armGather,
                                   reach: SIMD2(repeating: armReach * length), freedom: free),
                             // The idle drift the body's arm strips gave, and the shrug.
@@ -310,6 +362,91 @@ public enum PartParallax {
                 texture)
             cut.insert("handwear")
         }
+
+        // Neckwear (collar ribbon, tie, scarf): hangs over See-through shirt/neck.
+        if let (rect, texture) = canvas.pulledLayer("neckwear", source: source, body: bodyTexture,
+                                                    bodyOrigin: origin(body.rect), minimumAreaDivisor: 1200) {
+            let mesh = gridMesh(rect, columns: 12)
+            let width = Float(rect.width), height = Float(max(1, rect.height))
+            let free = mesh.vertices.map { Interpolation.smoothstep(0.05, 0.28, ($0.y - Float(rect.minY)) / height) }
+            ensureSway(SwayChannel(output: .neckwearSway, frequency: 1.5, dampingRatio: 0.24, headDrive: 1.1, breeze: 0.3))
+            add(AvatarPart(id: neckwearID, kind: .accessory, parentID: bodyID, rect: rect, pivot: SIMD2(0.5, 0),
+                           zOrder: 4, mesh: mesh,
+                           deformations: [
+                            pinch(neckwearID, radius: max(4, 0.22 * max(width, height)), gather: armGather,
+                                  reach: SIMD2(width, height) * 0.09, freedom: free),
+                            .regionSway(parameter: .neckwearSway, region: CGRect(x: 0, y: 0.08, width: 1, height: 0.92),
+                                        axis: .horizontal, profile: .rampDown,
+                                        gain: swayGain(swing: neckwearSwing, head: head, layer: rect)),
+                           ]),
+                texture)
+            cut.insert("neckwear")
+        }
+
+        // Wings behind back hair and body: gentle breathing motion + sway + pull.
+        if let (rect, texture) = canvas.pulledLayer("wings", source: source, body: bodyTexture,
+                                                    bodyOrigin: origin(body.rect), minimumAreaDivisor: 1000) {
+            let mesh = gridMesh(rect, columns: 16)
+            let width = Float(rect.width), height = Float(max(1, rect.height))
+            let halfSpan = max(1, width * 0.5)
+            let free = mesh.vertices.map { Interpolation.smoothstep(0.06, 0.30, abs($0.x - centre) / halfSpan) }
+            ensureSway(SwayChannel(output: .wingSway, frequency: 0.75, dampingRatio: 0.26, headDrive: 0.6, breeze: 0.35))
+            add(AvatarPart(id: wingsID, kind: .accessory, parentID: bodyID, rect: rect, pivot: SIMD2(0.5, 0.5),
+                           zOrder: -12, mesh: mesh,
+                           deformations: [
+                            .scale(parameter: .breath, pivot: SIMD2(0.5, 0.5), gainX: 0.025, gainY: 0.014),
+                            pinch(wingsID, radius: max(4, 0.18 * max(width, height)), gather: armGather,
+                                  reach: SIMD2(width, height) * 0.08, freedom: free),
+                            .regionSway(parameter: .wingSway, region: CGRect(x: 0, y: 0, width: 1, height: 1),
+                                        axis: .vertical, profile: .bell,
+                                        gain: swayGain(swing: wingSwing, head: head, layer: rect)),
+                           ]),
+                texture)
+            cut.insert("wings")
+        }
+
+        // Tail behind body: wag/sway + pull.
+        if let (rect, texture) = canvas.pulledLayer("tail", source: source, body: bodyTexture,
+                                                    bodyOrigin: origin(body.rect), minimumAreaDivisor: 1200) {
+            let mesh = gridMesh(rect, columns: 12)
+            let width = Float(rect.width), height = Float(max(1, rect.height))
+            let base = SIMD2(Interpolation.clamp(centre, Float(rect.minX)...Float(rect.maxX)), Float(rect.minY))
+            let maxDist = max(1, hypot(width, height) * 0.75)
+            let free = mesh.vertices.map { Interpolation.smoothstep(0.06, 0.30, simd_distance($0, base) / maxDist) }
+            ensureSway(SwayChannel(output: .tailSway, frequency: 0.9, dampingRatio: 0.22, headDrive: 0.9, breeze: 0.45))
+            add(AvatarPart(id: tailID, kind: .accessory, parentID: bodyID, rect: rect, pivot: SIMD2(0.5, 0.2),
+                           zOrder: -8, mesh: mesh,
+                           deformations: [
+                            pinch(tailID, radius: max(4, 0.20 * max(width, height)), gather: armGather,
+                                  reach: SIMD2(width, height) * 0.09, freedom: free),
+                            .regionSway(parameter: .tailSway, region: CGRect(x: 0, y: 0, width: 1, height: 1),
+                                        axis: .horizontal, profile: .rampDown,
+                                        gain: swayGain(swing: tailSwing, head: head, layer: rect)),
+                           ]),
+                texture)
+            cut.insert("tail")
+        }
+
+        // Dangling objects / charms / chains over the body: sway + pull.
+        if let (rect, texture) = canvas.pulledLayer("objects", source: source, body: bodyTexture,
+                                                    bodyOrigin: origin(body.rect), minimumAreaDivisor: 1200) {
+            let mesh = gridMesh(rect, columns: 16)
+            let width = Float(rect.width), height = Float(max(1, rect.height))
+            let free = mesh.vertices.map { Interpolation.smoothstep(0.03, 0.20, ($0.y - Float(rect.minY)) / height) }
+            ensureSway(SwayChannel(output: .objectsSway, frequency: 1.3, dampingRatio: 0.22, headDrive: 1.0, breeze: 0.3))
+            add(AvatarPart(id: objectsID, kind: .accessory, parentID: bodyID, rect: rect, pivot: SIMD2(0.5, 0),
+                           zOrder: 5, mesh: mesh,
+                           deformations: [
+                            pinch(objectsID, radius: max(4, 0.18 * max(width, height)), gather: armGather,
+                                  reach: SIMD2(width, height) * 0.08, freedom: free),
+                            .regionSway(parameter: .objectsSway, region: CGRect(x: 0, y: 0.05, width: 1, height: 0.95),
+                                        axis: .horizontal, profile: .rampDown,
+                                        gain: swayGain(swing: objectsSwing, head: head, layer: rect)),
+                           ]),
+                texture)
+            cut.insert("objects")
+        }
+
         guard !cut.isEmpty else { return [] }
         layers[bodyID] = canvas.removingPulled(bodyTexture, tags: cut, origin: origin(body.rect), source: source)
         // The arms move on their own layers now, not as strips of the body.
@@ -348,7 +485,7 @@ public enum PartParallax {
     }
 
     enum Replacement { case head, body, all }
-    enum Group { case front, back, rest }
+    enum Group { case front, back, eyebrow, rest }
 }
 
 public extension PartDecomposer {
@@ -377,11 +514,12 @@ struct CanvasPlanes {
     let height: Int
     let mapping: PartCanvasMapping
     /// Premultiplied RGBA, 4 floats a pixel.
-    var front: [Float], back: [Float]
+    var front: [Float], back: [Float], eyebrow: [Float]
     /// Everything but the hair; without the features the head layer cut out; only what is behind the head.
     var rest: [Float], restHead: [Float], restBacking: [Float]
-    /// How much of the pixel's colour comes from the front and from the back hair.
-    var visibleFront: [Float], visibleBack: [Float]
+    /// How much of the pixel's colour comes from the front hair, back hair, and eyebrows.
+    var visibleFront: [Float], visibleBack: [Float], visibleEyebrow: [Float]
+    var hasEyebrow: Bool = false
     /// 1 near what shows of the parts that are not hair, 0 further out: the
     /// parts guess wide under the hair (a cheek past the jaw line), and only a
     /// short reach of that guess looks right when the hair moves away.
@@ -391,10 +529,10 @@ struct CanvasPlanes {
     /// hair, which has layers of its own).
     var pulledVisible: [String: [Float]] = [:]
     var pulledBehind: [String: [Float]] = [:]
-    /// How much the legs (and feet) lie behind each pixel, softened. The parts often
-    /// count legs that show between or through a skirt as the skirt; the
-    /// cloth there must not move, or the legs move with it.
-    var legCover: [Float]?
+    /// How much exposed or sheer-covered legs lie at each pixel, softened.
+    /// Opaque skirt over hidden See-through thighs stays free; exposed/sheer
+    /// legs remain protected.
+    var exposedLegs: [Float]?
     /// Depth statistics on a coarser grid: per group, (Σ w·z, Σ w·weight, Σ w).
     let gridStep = 4
     let gridWidth: Int, gridHeight: Int
@@ -410,15 +548,21 @@ struct CanvasPlanes {
         let layers = Self.hiddenColoursFromShown(order.map { parts.layer($0)! }, width: width, height: height)
         let isFront = order.map { PartParallax.frontTags.contains($0) }
         let isBack = order.map { PartParallax.backTags.contains($0) }
+        let isEyebrow = order.map { PartParallax.eyebrowTags.contains($0) }
         let isFeature = order.map { PartParallax.featureTags.contains($0) }
-        let isBacking = order.map { !PartModelDescription.headParts.contains($0) }
+        let excludedFromBodyBacking: Set<String> = ["wings", "tail"]
+        let isBacking = order.map {
+            !PartModelDescription.headParts.contains($0) && !excludedFromBodyBacking.contains($0)
+        }
         front = [Float](repeating: 0, count: n * 4)
-        back = front; rest = front; restHead = front; restBacking = front
+        back = front; eyebrow = front; rest = front; restHead = front; restBacking = front
         visibleFront = [Float](repeating: 0, count: n)
         visibleBack = visibleFront
+        visibleEyebrow = visibleFront
         nearShown = visibleFront
+        var eyebrowMass: Float = 0
         for i in 0..<n {
-            var f = SIMD4<Float>.zero, b = f, r = f, rh = f, rb = f
+            var f = SIMD4<Float>.zero, b = f, eb = f, r = f, rh = f, rb = f
             for k in order.indices {
                 let layer = layers[k]
                 let a = Float(layer[i * 4 + 3]) / 255
@@ -427,26 +571,31 @@ struct CanvasPlanes {
                               Float(layer[i * 4 + 2]) / 255 * a, a)
                 if isFront[k] { f = p + f * (1 - a); continue }
                 if isBack[k] { b = p + b * (1 - a); continue }
+                if isEyebrow[k] { eb = p + eb * (1 - a) }
                 r = p + r * (1 - a)
                 if !isFeature[k] { rh = p + rh * (1 - a) }
                 if isBacking[k] { rb = p + rb * (1 - a) }
             }
+            eyebrowMass += eb.w
             for c in 0..<4 {
-                front[i * 4 + c] = f[c]; back[i * 4 + c] = b[c]; rest[i * 4 + c] = r[c]
-                restHead[i * 4 + c] = rh[c]; restBacking[i * 4 + c] = rb[c]
+                front[i * 4 + c] = f[c]; back[i * 4 + c] = b[c]; eyebrow[i * 4 + c] = eb[c]
+                rest[i * 4 + c] = r[c]; restHead[i * 4 + c] = rh[c]; restBacking[i * 4 + c] = rb[c]
             }
-            var through: Float = 1, vf: Float = 0, vb: Float = 0
+            var through: Float = 1, vf: Float = 0, vb: Float = 0, veb: Float = 0
             for k in order.indices.reversed() {
                 let a = Float(layers[k][i * 4 + 3]) / 255
                 guard a > 0 else { continue }
                 if isFront[k] { vf += through * a }
                 if isBack[k] { vb += through * a }
+                if isEyebrow[k] { veb += through * a }
                 through *= 1 - a
             }
             visibleFront[i] = vf
             visibleBack[i] = vb
+            visibleEyebrow[i] = veb
             nearShown[i] = 1 - vf - vb - through > 0.5 ? 1 : 0
         }
+        hasEyebrow = eyebrowMass > 12
 
         for tag in PartParallax.pulledTags {
             guard let kT = order.firstIndex(of: tag) else { continue }
@@ -496,7 +645,9 @@ struct CanvasPlanes {
             visible = Self.maxFiltered(visible, width: width, height: height, radius: PartParallax.pulledEdge)
             for i in 0..<n where visible[i] > 0 {
                 var p = SIMD4<Float>.zero
-                for k in 0..<kT where !isFront[k] && !isBack[k] {
+                for k in 0..<kT where !isFront[k] && !isBack[k] && !isEyebrow[k]
+                    && !PartModelDescription.headParts.contains(order[k])
+                    && !excludedFromBodyBacking.contains(order[k]) {
                     let a = Float(layers[k][i * 4 + 3]) / 255
                     guard a > 0 else { continue }
                     p = SIMD4(Float(layers[k][i * 4]) / 255 * a, Float(layers[k][i * 4 + 1]) / 255 * a,
@@ -509,12 +660,21 @@ struct CanvasPlanes {
         }
 
         let legs = order.indices.filter { ["legwear", "footwear"].contains(order[$0]) }
+        let kBottom = order.firstIndex(of: "bottomwear")
         if !legs.isEmpty {
-            let cover = (0..<n).map { i in 1 - legs.reduce(Float(1)) { $0 * (1 - Float(layers[$1][i * 4 + 3]) / 255) } }
-            legCover = Self.boxBlur(cover, width: width, height: height, channels: 1, radius: max(2, width / 80))
+            // Only mark legs that are exposed (below the skirt or showing
+            // through a sheer/semi-transparent skirt). Opaque skirt pixels over
+            // hidden thighs have See-through legs painted behind them on `body`.
+            let exposed = (0..<n).map { i -> Float in
+                let legA = 1 - legs.reduce(Float(1)) { $0 * (1 - Float(layers[$1][i * 4 + 3]) / 255) }
+                guard legA > 0.1 else { return 0 }
+                let skirtA = kBottom.map { Float(layers[$0][i * 4 + 3]) / 255 } ?? 0
+                return skirtA > 0.7 ? 0 : legA
+            }
+            exposedLegs = Self.boxBlur(exposed, width: width, height: height, channels: 1, radius: max(1, width / 160))
         }
 
-        let reach = max(2, height / 50)
+        let reach = max(2, height / 28)
         nearShown = Self.boxBlur(Self.dilated(nearShown, width: width, height: height, radius: reach),
                                  width: width, height: height, channels: 1, radius: max(1, reach / 2))
 
@@ -528,13 +688,13 @@ struct CanvasPlanes {
                 ?? [Float](repeating: depth.means[tag] ?? FixedPartDepth.unknownDepth, count: gn))
         }
         let weights = order.map(PartParallax.Settings.motionWeight)
-        var fs = [SIMD3<Float>](repeating: .zero, count: gn), bs = fs, rs = fs
+        var fs = [SIMD3<Float>](repeating: .zero, count: gn), bs = fs, ebs = fs, rs = fs
         for gy in 0..<gridHeight {
             for gx in 0..<gridWidth {
                 let x = min(width - 1, Int((Float(gx) + 0.5) * Float(width) / Float(gridWidth)))
                 let y = min(height - 1, Int((Float(gy) + 0.5) * Float(height) / Float(gridHeight)))
                 let i = y * width + x, g = gy * gridWidth + gx
-                var tf: Float = 1, tb: Float = 1, tr: Float = 1
+                var tf: Float = 1, tb: Float = 1, teb: Float = 1, tr: Float = 1
                 for k in order.indices.reversed() {
                     let a = Float(layers[k][i * 4 + 3]) / 255
                     guard a > 0 else { continue }
@@ -546,13 +706,17 @@ struct CanvasPlanes {
                         let w = tb * a; tb *= 1 - a
                         bs[g] += SIMD3(w * z, w * weights[k], w)
                     } else {
+                        if isEyebrow[k] {
+                            let w = teb * a; teb *= 1 - a
+                            ebs[g] += SIMD3(w * z, w * weights[k], w)
+                        }
                         let w = tr * a; tr *= 1 - a
                         rs[g] += SIMD3(w * z, w * weights[k], w)
                     }
                 }
             }
         }
-        stats = [.front: fs, .back: bs, .rest: rs]
+        stats = [.front: fs, .back: bs, .eyebrow: ebs, .rest: rs]
         for (group, values) in stats {
             let sum = values.reduce(SIMD3<Float>.zero, +)
             fallback[group] = sum.z > 0 ? (sum.x / sum.z, sum.y / sum.z) : (FixedPartDepth.unknownDepth, 0.2)
@@ -766,6 +930,9 @@ struct CanvasPlanes {
                 guard sourceAlpha > 0.02 else { continue }
                 let c = canvasPoint(SIMD2(Float(sx) + 0.5, Float(sy) + 0.5))
                 var v = sample(visibleFront, channels: 1, c).x + sample(visibleBack, channels: 1, c).x
+                if kind == .head && hasEyebrow {
+                    v += sample(visibleEyebrow, channels: 1, c).x
+                }
                 var behind: SIMD4<Float>
                 let near = sample(nearShown, channels: 1, c).x
                 switch kind {
@@ -773,14 +940,14 @@ struct CanvasPlanes {
                 case .all: behind = sample(rest, channels: 4, c) * near
                 case .body:
                     behind = sample(rest, channels: 4, c) * near
-                    // Inside the head's area the body layer shows only what the
-                    // parts put behind the head (neck, clothes); the standard
-                    // repair there (a blur of the hair) gives way to the back
-                    // hair layer behind it.
+                    // Inside the head's area the body layer shows the full
+                    // See-through neck and clothes behind the head, unclipped by
+                    // the hair-border `near` mask so wider head tilts and nods
+                    // reveal the real neck and shoulders without fading out.
                     let own = Interpolation.smoothstep(0.01, 0.10, ownership?.ownershipWeight(x: CGFloat(sx), y: CGFloat(sy)) ?? 0)
                     if own > 0 {
                         v += (1 - v) * own
-                        behind += (sample(restBacking, channels: 4, c) * near - behind) * own
+                        behind += (sample(restBacking, channels: 4, c) - behind) * own
                     }
                 }
                 v = min(max(v, 0), 1)
@@ -823,10 +990,10 @@ struct CanvasPlanes {
         return out
     }
 
-    /// How much the legs lie behind the picture point (0...1).
-    func legCover(at point: SIMD2<Float>) -> Float {
-        guard let legCover else { return 0 }
-        return min(max(sample(legCover, channels: 1, canvasPoint(point)).x, 0), 1)
+    /// How much exposed/sheer legs lie at the picture point (0...1).
+    func exposedLegCover(at point: SIMD2<Float>) -> Float {
+        guard let exposedLegs else { return 0 }
+        return min(max(sample(exposedLegs, channels: 1, canvasPoint(point)).x, 0), 1)
     }
 
     /// A pulled part as a layer: where it shows, the body layer's own pixels
@@ -836,7 +1003,7 @@ struct CanvasPlanes {
     /// stay on the body layer, so its hidden share would cover them.
     /// `xRange` keeps only that span of picture columns (one arm of the two).
     func pulledLayer(_ tag: String, source: Bitmap, body: Bitmap, bodyOrigin: (x: Int, y: Int),
-                     xRange: ClosedRange<Float>? = nil) -> (CGRect, Bitmap)? {
+                     xRange: ClosedRange<Float>? = nil, minimumAreaDivisor: Float = 400) -> (CGRect, Bitmap)? {
         guard let visible = pulledVisible[tag] else { return nil }
         let sx = Float(mapping.paddedWidth) / Float(mapping.canvasWidth)
         let sy = Float(mapping.paddedHeight) / Float(mapping.canvasHeight)
@@ -852,7 +1019,7 @@ struct CanvasPlanes {
             }
         }
         // Too small to be worth pulling.
-        guard maxX >= minX, total > Float(width * height) / 400 else { return nil }
+        guard maxX >= minX, total > Float(width * height) / minimumAreaDivisor else { return nil }
         var x0 = max(0, Int(pictureX(minX).rounded(.down)) - 2)
         var x1 = min(source.width, Int(pictureX(maxX + 1).rounded(.up)) + 2)
         if let xRange {
@@ -879,10 +1046,21 @@ struct CanvasPlanes {
         return (CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0), texture)
     }
 
-    /// The front or back hair as a layer of the picture: its rectangle and texture.
+    /// The front hair, back hair, or eyebrow as a layer of the picture: its rectangle and texture.
     func layer(_ group: PartParallax.Group, source: Bitmap) -> (CGRect, Bitmap)? {
-        let plane = group == .front ? front : back
-        let visible = group == .front ? visibleFront : visibleBack
+        let plane: [Float]
+        let visible: [Float]
+        let minMass: Float
+        switch group {
+        case .front:
+            plane = front; visible = visibleFront; minMass = 64
+        case .back:
+            plane = back; visible = visibleBack; minMass = 64
+        case .eyebrow:
+            plane = eyebrow; visible = visibleEyebrow; minMass = 12
+        case .rest:
+            return nil
+        }
         var minX = width, minY = height, maxX = -1, maxY = -1
         var total: Float = 0
         for y in 0..<height {
@@ -891,8 +1069,8 @@ struct CanvasPlanes {
                 total += plane[(y * width + x) * 4 + 3]
             }
         }
-        // Too little hair to be worth a layer.
-        guard maxX >= minX, total > 64 else { return nil }
+        // Too little hair/eyebrow to be worth a layer.
+        guard maxX >= minX, total > minMass else { return nil }
         let sx = Float(mapping.paddedWidth) / Float(mapping.canvasWidth)
         let sy = Float(mapping.paddedHeight) / Float(mapping.canvasHeight)
         let x0 = max(0, Int((Float(minX) * sx - Float(mapping.padX) + Float(mapping.cropX)).rounded(.down)) - 2)
@@ -924,6 +1102,20 @@ struct CanvasPlanes {
 }
 
 extension Bitmap {
+    /// First and last rows containing a visible pixel (`alpha > 0.1`).
+    func opaqueRowBounds() -> (top: Int, bottom: Int) {
+        var top: Int?
+        var bottom = max(0, height - 1)
+        for y in 0..<height {
+            for x in 0..<width where alpha(x: x, y: y) > 0.1 {
+                if top == nil { top = y }
+                bottom = y
+                break
+            }
+        }
+        return (top ?? 0, bottom)
+    }
+
     /// Mean column of what shows in the top (or lowest) `rows` rows that
     /// show anything, or nil when there are none.
     func centroidX(rows: Int, fromTop: Bool) -> Int? {

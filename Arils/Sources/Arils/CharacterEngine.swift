@@ -279,6 +279,8 @@ public final class CharacterEngine {
             let scale = (1 - expressionMix.z) * (1 - 0.48 * smile + 0.20 * surprise)
             values[id] = min(1.2, max(0, (values[id] ?? 1) * scale))
         }
+        let browDelta = 0.25 * smile + 0.85 * surprise - 0.15 * expressionMix.z
+        values[.eyebrowY] = min(1, max(-1, (values[.eyebrowY] ?? 0) + browDelta))
         if !isSpeaking {
             let base = max(0, 1 - smile - surprise)
             values[.mouthForm] = (values[.mouthForm] ?? 0) * base + smile - surprise

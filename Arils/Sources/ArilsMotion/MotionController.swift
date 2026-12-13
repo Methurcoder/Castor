@@ -184,7 +184,7 @@ public final class MotionController {
             context: context,
             headAngularVelocity: headVelocity,
             impulse: petting.consumeHairImpulse() + sneeze.consumeHairImpulse() + cues.consumeHairImpulse(),
-            headTilt: interim[.angleZ] ?? 0,
+            headTilt: (interim[.angleZ] ?? 0) + (interim[.bodyAngleZ] ?? 0) * 0.35,
             values: &values
         )
         return values.resolved()

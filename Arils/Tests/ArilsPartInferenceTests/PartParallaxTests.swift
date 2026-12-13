@@ -233,16 +233,22 @@ private func key(_ keys: [WarpKeyformKey], _ x: Float, _ y: Float) -> WarpKeyfor
         hemPinch.displacement(at: v[i], index: i, held: spot, pull: pull, lean: lean)
     }
     let held = nearest(32, 110), beside = nearest(35, 110), above = nearest(32, 106)
-    let waist = nearest(32, 88), far = nearest(64, 110), overLegs = nearest(48, 110)
+    let waist = nearest(32, 88), far = nearest(64, 110), overLegs = nearest(48, 104)
     #expect(moved(beside, pull: 1).x < -0.5 && moved(above, pull: 1).y > 0.2, "\(moved(beside, pull: 1)) \(moved(above, pull: 1))")
     #expect(simd_length(moved(held, pull: 1)) < 0.5 * abs(moved(beside, pull: 1).x))
     #expect(moved(held, lean: SIMD2(1, 0)).x > 1 && moved(held, lean: SIMD2(0, 1)).y > 0.5)
-    #expect(hemPinch.freedom[waist] < 0.05 && hemPinch.freedom[overLegs] < 0.05 && hemPinch.freedom[held] > 0.8)
+    // Waist stays anchored, while opaque skirt over hidden See-through thighs
+    // stays free so pulling it reveals the legs painted behind on `body`.
+    #expect(hemPinch.freedom[waist] < 0.05 && hemPinch.freedom[overLegs] > 0.5 && hemPinch.freedom[held] > 0.8)
     #expect(simd_length(moved(far, pull: 1, lean: SIMD2(1, 1))) < 0.05)
 
-    // A sleeve gathers toward the held spot in its middle; the shoulder, the
-    // cuff and the hand stay.
+    // A sleeve gathers toward the held spot across the sleeve and cuff; the
+    // shoulder and fingertips stay firm, and the arm carries shoulder rotation.
     let arm = try #require(build.rig.part(withID: PartParallax.armRightID))
+    #expect(arm.deformations.contains {
+        if case .rotate(.armRightAngle, _, _) = $0 { return true }
+        return false
+    })
     let armPinch = try #require(pinch(arm))
     let a = arm.mesh.vertices
     func armVertex(_ x: Float, _ y: Float) -> Int { a.indices.min { simd_distance(a[$0], SIMD2(x, y)) < simd_distance(a[$1], SIMD2(x, y)) }! }
@@ -308,12 +314,11 @@ private func pinch(_ part: AvatarPart) -> ClothPinch? {
     // The held point stays under the hand: a drag of one reach is a full pull.
     let pulled = grip.offset(at: SIMD2(34 + grip.reach.x, 108 + grip.reach.y))
     #expect(abs(pulled.x - 1) < 0.01 && abs(pulled.y - 1) < 0.01)
-    // An arm is held by its sleeve; its end (the cuff and the hand) holds
-    // still, as does the skirt over the legs, so neither can be held; bare
-    // legs are not clothing.
+    // An arm is held by its sleeve; its fingertips stay firm, opaque skirt over
+    // hidden See-through legs is grabbable, and bare legs below the skirt are not clothing.
     #expect(ClothGrip.grab(rig: build.rig, at: SIMD2(68, 83), covers: covers)?.partID == PartParallax.armRightID)
     #expect(ClothGrip.grab(rig: build.rig, at: SIMD2(70, 102), covers: covers) == nil)
-    #expect(ClothGrip.grab(rig: build.rig, at: SIMD2(48, 108), covers: covers) == nil)
+    #expect(ClothGrip.grab(rig: build.rig, at: SIMD2(48, 104), covers: covers)?.partID == PartParallax.hemID)
     #expect(ClothGrip.grab(rig: build.rig, at: SIMD2(48, 120), covers: covers) == nil)
 }
 
@@ -351,7 +356,7 @@ private func pinch(_ part: AvatarPart) -> ClothPinch? {
     #expect(press(34, 108)?.partID == PartParallax.hemID)
     #expect(press(68, 83)?.partID == PartParallax.armRightID)
     #expect(press(57, 79)?.partID == PartParallax.armRightID)
-    for point in [SIMD2<Float>(70, 102), SIMD2(48, 108), SIMD2(48, 120), SIMD2(48, 89), SIMD2(48, 76),
+    for point in [SIMD2<Float>(70, 102), SIMD2(48, 104), SIMD2(48, 120), SIMD2(48, 88), SIMD2(48, 76),
                   SIMD2(57, 79), SIMD2(68, 83), SIMD2(34, 108)] {
         let contact = try #require(press(point.x, point.y))
         var motion = SurfaceInteraction()
@@ -362,11 +367,80 @@ private func pinch(_ part: AvatarPart) -> ClothPinch? {
         var values: [ParameterID: Float] = [:]
         pose.applyPosture(to: &values)
         #expect((values[.bodyAngleZ] ?? 0) > 0)
-        if point.x == 68 || point.x == 34 {
-            #expect(pose.depth > 0)
+        if point.x == 68 || point.x == 34 || (point.x == 48 && point.y == 104) {
+            #expect(pose.depth > 0, "expected pullable cloth at \(point)")
         } else {
-            #expect(pose.depth == 0)
-            #expect(pose.drape == .zero)
+            #expect(pose.depth == 0, "expected non-cloth at \(point)")
+            #expect(pose.drape == .zero, "expected zero drape at \(point)")
         }
+        // Dragging the firm right-hand tip pivots the arm outward via shoulder
+        // rotation (negative angle swings viewer's-right arm to the right).
+        if point.x == 70 && point.y == 102 {
+            #expect((values[.armRightAngle] ?? 0) < -1)
+        }
+    }
+}
+
+@Test func seeThroughAccessoriesAndEyebrowsBecomeMovableLayersWithBacking() throws {
+    var colours = Drawn.plainColours
+    colours["legwear"] = (235, 195, 180)
+    colours["bottomwear"] = (30, 30, 40)
+    colours["neckwear"] = (210, 40, 80)
+    colours["wings"] = (240, 240, 255)
+    colours["tail"] = (80, 60, 90)
+    colours["objects"] = (230, 190, 40)
+    colours["eyebrow"] = (55, 35, 25)
+    let order = ["wings", "back hair", "tail", "legwear", "bottomwear", "topwear", "neck", "neckwear",
+                 "face", "eyebrow", "front hair", "objects"]
+    let rich = Drawn(order: order, colours: colours) { tag, x, y in
+        switch tag {
+        case "wings": ((10..<28).contains(x) || (68..<86).contains(x)) && (58..<92).contains(y)
+        case "tail": (66..<86).contains(x) && (94..<116).contains(y)
+        case "legwear": (42..<54).contains(x) && (96..<128).contains(y)
+        case "bottomwear": (28..<68).contains(x) && (88..<112).contains(y)
+        case "topwear": (32..<64).contains(x) && (60..<92).contains(y)
+        case "neckwear": (42..<54).contains(x) && (60..<76).contains(y)
+        case "eyebrow": ((39..<46).contains(x) || (50..<57).contains(x)) && (25..<28).contains(y)
+        case "objects": (30..<38).contains(x) && (90..<112).contains(y)
+        default: Drawn.plainCovers(tag, x, y)
+        }
+    }
+    let (build, summary) = try rich.applied()
+    for id in [PartParallax.eyebrowID, PartParallax.neckwearID, PartParallax.wingsID,
+               PartParallax.tailID, PartParallax.objectsID] {
+        #expect(summary.addedParts.contains(id), "expected layer \(id)")
+        #expect(build.rig.part(withID: id) != nil)
+        #expect(build.layers[id] != nil)
+    }
+    // Eyebrow sits between eyes and front hair on the head, and leaves clean skin on `head`.
+    let brow = try #require(build.rig.part(withID: PartParallax.eyebrowID))
+    #expect(brow.parentID == "head" && brow.zOrder == 35)
+    let head = try #require(build.rig.firstPart(ofKind: .head))
+    let headLayer = try #require(build.layers[head.id])
+    let underBrow = headLayer.rgba(x: 42 - Int(head.rect.minX), y: 26 - Int(head.rect.minY))
+    #expect(underBrow.w > 0.9 && underBrow.x / underBrow.w > 0.85, "expected face skin under eyebrow: \(underBrow)")
+
+    // Pulling neckwear and hanging objects in front of torso/skirt works without torso blocking.
+    let vertices = DeformationEvaluator3D(rig: build.rig).evaluate(parameters: [:])
+    func hit(_ x: Float, _ y: Float) -> SurfaceGrip? {
+        SurfaceGrip.hit(rig: build.rig, vertices: vertices, parameters: [:], pose: nil, at: SIMD2(x, y)) { id, uv in
+            guard let layer = build.layers[id] else { return 0 }
+            let i = min(layer.width - 1, max(0, Int(uv.x * Float(layer.width))))
+            let j = min(layer.height - 1, max(0, Int(uv.y * Float(layer.height))))
+            return layer.alpha(x: i, y: j)
+        }
+    }
+    for (pt, expectedID) in [(SIMD2<Float>(48, 72), PartParallax.neckwearID),
+                             (SIMD2<Float>(16, 75), PartParallax.wingsID),
+                             (SIMD2<Float>(78, 106), PartParallax.tailID),
+                             (SIMD2<Float>(34, 104), PartParallax.objectsID)] {
+        let grip = try #require(hit(pt.x, pt.y), "expected hit at \(pt)")
+        #expect(grip.partID == expectedID, "expected \(expectedID) at \(pt), got \(grip.partID)")
+        var interaction = SurfaceInteraction()
+        interaction.begin(grip)
+        interaction.move(to: pt + SIMD2(16, 4))
+        for f in 0...30 { interaction.update(at: Double(f) / 60) }
+        let pose = try #require(interaction.pose)
+        #expect(pose.depth > 0, "expected fabric pinch for \(expectedID)")
     }
 }

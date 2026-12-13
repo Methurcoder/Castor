@@ -162,21 +162,25 @@ public final class GazeLayer: MotionLayer {
         if context.inputs.headPitch == nil {
             values.add(.angleY, head.y * 9 * headTurnGain)
         }
-        // A touch of roll makes horizontal head turns look curious, not robotic.
-        values.add(.angleZ, head.x * 2.2 * headTurnGain)
+        // Expressive roll makes horizontal head turns look curious, not robotic.
+        values.add(.angleZ, head.x * 5.2 * headTurnGain)
         // The body follows the head a little, a moment later: it leans toward
         // where the head turns (about the feet, so they stay planted).
         let body = bodySpring.step(toward: head, deltaTime: dt)
         values.add(.bodyAngleZ, body.x * Self.bodyLean)
+        // Arms counterbalance gentle torso turns within natural range.
+        values.add(.armLeftAngle, -body.x * 2.2)
+        values.add(.armRightAngle, -body.x * 2.2)
         let extraTurn = headTurnGain - 1
         if extraTurn > 0 {
             values.add(.bodyAngleX, body.x * 10 * extraTurn)
             values.add(.bodyAngleZ, body.x * 4 * extraTurn)
         }
-        // Lids ride the eyes: lower when looking down, a hair higher looking up.
+        // Lids and eyebrows ride the eyes: lower when looking down, lift looking up.
         let lid = output.y < 0 ? 0.3 * output.y : 0.05 * output.y
         values.add(.eyeLeftOpen, lid)
         values.add(.eyeRightOpen, lid)
+        values.add(.eyebrowY, output.y * 0.25)
     }
 
     // MARK: - Interest

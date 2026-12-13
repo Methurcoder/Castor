@@ -58,8 +58,13 @@ public final class SwaySimulator {
     /// more than the fringe.
     static func gravity(_ output: ParameterID) -> Float {
         switch output {
-        case .hairBackSway: 0.06
-        case .hairFrontSway: 0.03
+        case .hairBackSway: 0.065
+        case .hairFrontSway: 0.035
+        case .neckwearSway: 0.055
+        case .objectsSway: 0.05
+        case .hemSway: 0.045
+        case .tailSway: 0.035
+        case .wingSway: 0.015
         default: 0
         }
     }
@@ -89,7 +94,7 @@ public final class SwaySimulator {
         headTilt: Float = 0,
         values: inout ParameterValues
     ) {
-        let tilt = headTilt.isFinite ? Interpolation.clamp(headTilt, -20...20) : 0
+        let tilt = headTilt.isFinite ? Interpolation.clamp(headTilt, -25...25) : 0
         let t = Float(context.time)
         for index in channels.indices {
             var channel = channels[index]

@@ -168,3 +168,81 @@ private struct Sample {
     #expect(sleevePatch.motion(shoulder) == .zero)
     #expect(sleevePatch.height(shoulder) == 0)
 }
+
+@Test func sideBangsBackHairHeadTiltAndArmPivotRespondWithinHumanRange() throws {
+    let body = AvatarPart(id: "body", kind: .body, rect: CGRect(x: 200, y: 160, width: 400, height: 800),
+                          zOrder: 0, mesh: .grid(rect: CGRect(x: 200, y: 160, width: 400, height: 800), columns: 4, rows: 6))
+    let head = AvatarPart(id: "head", kind: .head, parentID: "body",
+                          rect: CGRect(x: 300, y: 20, width: 200, height: 180),
+                          zOrder: 10, mesh: .grid(rect: CGRect(x: 300, y: 20, width: 200, height: 180), columns: 4, rows: 4))
+    let frontHair = AvatarPart(id: "hairFrontParts", kind: .hairFront, parentID: "head",
+                               rect: CGRect(x: 260, y: 10, width: 280, height: 240),
+                               zOrder: 40, mesh: .grid(rect: CGRect(x: 260, y: 10, width: 280, height: 240), columns: 4, rows: 4))
+    let backHair = AvatarPart(id: "hairBackParts", kind: .hairBack, parentID: "body",
+                              rect: CGRect(x: 160, y: 40, width: 480, height: 500),
+                              zOrder: -10, mesh: .grid(rect: CGRect(x: 160, y: 40, width: 480, height: 500), columns: 4, rows: 4))
+    let armRect = CGRect(x: 560, y: 220, width: 100, height: 300)
+    let armMesh = DeformableMesh.grid(rect: armRect, columns: 4, rows: 16)
+    let armFreedom = armMesh.vertices.map { v -> Float in
+        let t = (v.y - Float(armRect.minY)) / Float(armRect.height)
+        return t > 0.85 ? 0.0 : (t < 0.08 ? 0.0 : 1.0)
+    }
+    let rightArm = AvatarPart(
+        id: "armRightParts", kind: .accessory, parentID: "body", rect: armRect, zOrder: 3, mesh: armMesh,
+        deformations: [
+            .rotate(parameter: .armRightAngle, pivot: SIMD2(0.5, 0.05), degreesPerUnit: 1),
+            .clothPinch(ClothPinch(heldX: ClothPullParameters.grab("armRightParts"),
+                                   heldY: ClothPullParameters.grabY("armRightParts"),
+                                   pull: ClothPullParameters.pull("armRightParts"),
+                                   leanX: ClothPullParameters.pullX("armRightParts"),
+                                   leanY: ClothPullParameters.pullY("armRightParts"),
+                                   radius: 40, gather: SIMD2(0.5, 0.4), reach: SIMD2(24, 24), freedom: armFreedom)),
+        ]
+    )
+    let rig = AvatarRig(imageWidth: 800, imageHeight: 1000,
+                        parts: [backHair, body, rightArm, head, frontHair],
+                        parameters: StandardParameters.all)
+    let projection = RenderProjectionContract(imageWidth: 800, imageHeight: 1000)
+    let vertices = DeformationEvaluator3D(rig: rig).evaluate(parameters: [:])
+
+    func drag(_ point: SIMD2<Float>, by delta: SIMD2<Float>) throws -> (pose: SurfacePose, values: [ParameterID: Float]) {
+        let grip = try #require(SurfaceGrip.hit(rig: rig, vertices: vertices, parameters: [:], pose: nil, at: point) { _, _ in 1 })
+        var state = SurfaceInteraction()
+        state.begin(grip)
+        state.move(to: point + delta)
+        for i in 0...60 { state.update(at: Double(i) / 60) }
+        let pose = try #require(state.pose)
+        var values: [ParameterID: Float] = [:]
+        pose.applyPosture(to: &values)
+        return (pose, values)
+    }
+
+    // Central crown of front hair stays head-pat & expressive head tilt.
+    let crown = try drag(SIMD2(400, 60), by: SIMD2(240, -80))
+    #expect(crown.pose.grip.onHead)
+    #expect(SurfacePatch(pose: crown.pose, vertices: vertices, projection: projection) == nil)
+    #expect((crown.values[.angleZ] ?? 0) > 6)
+    #expect((crown.values[.angleX] ?? 0) > 4)
+    #expect((crown.values[.angleY] ?? 0) > 2)
+
+    // Side bangs on front hair pull smoothly as hair.
+    let sideBang = try drag(SIMD2(280, 175), by: SIMD2(-140, 20))
+    #expect(!sideBang.pose.grip.onHead)
+    #expect(SurfacePatch(pose: sideBang.pose, vertices: vertices, projection: projection) != nil)
+    #expect(sideBang.pose.translation.x < -0.15)
+    #expect((sideBang.values[.angleZ] ?? 0) < -1)
+
+    // Back hair moves generously even away from the very edge.
+    let backLock = try drag(SIMD2(220, 340), by: SIMD2(-200, 10))
+    #expect(SurfacePatch(pose: backLock.pose, vertices: vertices, projection: projection) != nil)
+    #expect(abs(backLock.pose.translation.x) > 0.16)
+
+    // Right arm hand pivots outward further than inward (human shoulder limit).
+    let handOut = try drag(SIMD2(610, 500), by: SIMD2(260, 0))
+    let handIn = try drag(SIMD2(610, 500), by: SIMD2(-260, 0))
+    #expect(SurfacePatch(pose: handOut.pose, vertices: vertices, projection: projection) == nil)
+    let outAngle = handOut.values[.armRightAngle] ?? 0
+    let inAngle = handIn.values[.armRightAngle] ?? 0
+    #expect(outAngle < -8 && outAngle >= -15.01, "outward right arm: \(outAngle)")
+    #expect(inAngle > 2 && inAngle <= 6.01, "inward right arm: \(inAngle)")
+}

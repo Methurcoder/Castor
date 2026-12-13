@@ -36,7 +36,9 @@ public final class BreathingLayer: MotionLayer {
         let breath = wave * depth
 
         values.add(.breath, breath)
-        // Shoulders ride the inhale.
+        // Shoulders ride the inhale, and arms open slightly with the chest.
         values.add(.shoulderY, 0.18 * breath)
+        values.add(.armLeftAngle, 1.1 * breath)
+        values.add(.armRightAngle, -1.1 * breath)
     }
 }

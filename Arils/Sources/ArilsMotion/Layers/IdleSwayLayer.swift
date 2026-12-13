@@ -36,14 +36,16 @@ public final class IdleSwayLayer: MotionLayer {
     public init(seed: UInt64, personality: MotionPersonality = .standard) {
         self.personality = personality.sanitized
         self.channels = [
-            Channel(parameter: .angleX, seed: seed, frequency: 0.13, amplitude: 4.5),
-            Channel(parameter: .angleY, seed: seed, frequency: 0.11, amplitude: 2.5),
-            Channel(parameter: .angleZ, seed: seed, frequency: 0.09, amplitude: 3.2),
-            Channel(parameter: .bodyAngleX, seed: seed, frequency: 0.07, amplitude: 2.0),
-            Channel(parameter: .bodyAngleZ, seed: seed, frequency: 0.06, amplitude: 1.4),
+            Channel(parameter: .angleX, seed: seed, frequency: 0.13, amplitude: 5.0),
+            Channel(parameter: .angleY, seed: seed, frequency: 0.11, amplitude: 3.0),
+            Channel(parameter: .angleZ, seed: seed, frequency: 0.09, amplitude: 5.0),
+            Channel(parameter: .bodyAngleX, seed: seed, frequency: 0.07, amplitude: 2.2),
+            Channel(parameter: .bodyAngleZ, seed: seed, frequency: 0.06, amplitude: 2.2),
             Channel(parameter: .bodyY, seed: seed, frequency: 0.10, amplitude: 0.05),
             Channel(parameter: .armLeftSway, seed: seed, frequency: 0.08, amplitude: 0.45),
             Channel(parameter: .armRightSway, seed: seed, frequency: 0.085, amplitude: 0.45),
+            Channel(parameter: .armLeftAngle, seed: seed, frequency: 0.075, amplitude: 2.4),
+            Channel(parameter: .armRightAngle, seed: seed, frequency: 0.08, amplitude: 2.4),
         ]
     }
 

@@ -29,11 +29,15 @@ public final class AttitudeLayer: MotionLayer {
         var bodyY: Float = 0
         var bodyAngleZ: Float = 0
         var shoulderY: Float = 0
+        var eyebrowY: Float = 0
+        var armLeftAngle: Float = 0
+        var armRightAngle: Float = 0
 
         static let neutral = Pose()
 
         var channels: [Float] {
-            [angleX, angleY, angleZ, eyeOpen, mouthForm, mouthOpen, bodyY, bodyAngleZ, shoulderY]
+            [angleX, angleY, angleZ, eyeOpen, mouthForm, mouthOpen, bodyY, bodyAngleZ, shoulderY,
+             eyebrowY, armLeftAngle, armRightAngle]
         }
 
         init() {}
@@ -42,6 +46,7 @@ public final class AttitudeLayer: MotionLayer {
             angleX = channels[0]; angleY = channels[1]; angleZ = channels[2]
             eyeOpen = channels[3]; mouthForm = channels[4]; mouthOpen = channels[5]
             bodyY = channels[6]; bodyAngleZ = channels[7]; shoulderY = channels[8]
+            eyebrowY = channels[9]; armLeftAngle = channels[10]; armRightAngle = channels[11]
         }
 
         func scaled(_ factor: Float) -> Pose {
@@ -61,40 +66,49 @@ public final class AttitudeLayer: MotionLayer {
         case .idle:
             break
         case .listening:
-            // Attentive: slight forward dip, curious tilt, soft smile, eyes a touch wider.
-            pose.angleY = -1.5
-            pose.angleZ = 4
+            // Attentive: slight forward dip, curious head tilt, soft smile, eyes a touch wider.
+            pose.angleY = -2.0
+            pose.angleZ = 9.5
             pose.eyeOpen = 0.06
+            pose.eyebrowY = 0.18
             pose.mouthForm = 0.18
             pose.bodyY = -0.02
+            pose.bodyAngleZ = 1.4
         case .thinking:
             // Looks up and aside, tilts the other way, narrows the eyes, purses the mouth.
-            pose.angleX = 4 * side
-            pose.angleY = 3
-            pose.angleZ = -5 * side
+            pose.angleX = 5 * side
+            pose.angleY = 4
+            pose.angleZ = -10.5 * side
             pose.eyeOpen = -0.12
+            pose.eyebrowY = -0.22
             pose.mouthForm = -0.25
-            pose.bodyAngleZ = -1 * side
+            pose.bodyAngleZ = -2.2 * side
         case .speaking:
-            pose.angleY = 1
+            pose.angleY = 1.5
+            pose.angleZ = 1.8
             pose.eyeOpen = 0.04
+            pose.eyebrowY = 0.08
             pose.mouthForm = 0.1
         case .surprised:
-            // Head back, eyes wide, rounded mouth, shoulders up, a small hop.
-            pose.angleY = 6
-            pose.angleZ = -2
+            // Head back, eyes wide, brows raised, rounded mouth, shoulders up, arms open slightly.
+            pose.angleY = 8.5
+            pose.angleZ = -4.5
             pose.eyeOpen = 0.2
+            pose.eyebrowY = 0.85
             pose.mouthOpen = 0.3
             pose.mouthForm = -0.35
             pose.bodyY = 0.08
             pose.shoulderY = 0.25
+            pose.armLeftAngle = 5.5
+            pose.armRightAngle = -5.5
         }
         return pose
     }
 
     private static let channelIDs: [[ParameterID]] = [
         [.angleX], [.angleY], [.angleZ], [.eyeLeftOpen, .eyeRightOpen], [.mouthForm],
-        [.mouthOpen], [.bodyY], [.bodyAngleZ], [.shoulderY],
+        [.mouthOpen], [.bodyY], [.bodyAngleZ], [.shoulderY], [.eyebrowY],
+        [.armLeftAngle], [.armRightAngle],
     ]
 
     private var rng: SeededRandom

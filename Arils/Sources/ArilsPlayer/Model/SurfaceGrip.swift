@@ -14,14 +14,17 @@ public struct SurfaceGrip: Sendable {
     public let edge: Float
     public let radius: Float
     /// A hit can move the skeleton without stretching the drawing.
-    enum Response: Sendable { case head, support, fabric, hair }
+    enum Response: Sendable, Equatable { case head, support, fabric, hair, limbLeft, limbRight }
     let response: Response
-    var usesPatch: Bool { response != .head && response != .support }
+    /// True when the hit layer is a separated See-through garment/accessory/hair
+    /// layer whose backing already exists on the layers behind it.
+    let separated: Bool
+    var usesPatch: Bool { response == .fabric || response == .hair }
 
     var softness: Float {
         switch response {
-        case .hair: return 0.46
-        case .head, .support, .fabric: return 1
+        case .hair: return 0.92
+        case .head, .support, .fabric, .limbLeft, .limbRight: return 1
         }
     }
     let triangle: SIMD3<Int32>
@@ -81,29 +84,174 @@ public struct SurfaceGrip: Sendable {
         return simd_length(SIMD2(max(0, abs(rest.x - center) - halfWidth), dy))
     }
 
+    /// Separated See-through layers that hang free over inpainted backing on
+    /// `body` or `head` and must not inherit single-body torso/leg exclusion.
+    private static let freeAccessoryIDs: Set<String> = [
+        "neckwearParts", "wingsParts", "tailParts", "objectsParts", "earwearParts",
+    ]
+    private static let armIDs: Set<String> = ["armLeftParts", "armRightParts"]
+
+    private static func isSeparatedLayer(_ part: AvatarPart) -> Bool {
+        if part.kind == .hairBack || part.kind == .hairFront { return true }
+        if part.id == "hemParts" || armIDs.contains(part.id) || freeAccessoryIDs.contains(part.id) { return true }
+        return part.kind == .accessory && part.id != "neckSeam" && part.id != "eyebrowParts"
+    }
+
+    private static func hasShoulderPivot(_ part: AvatarPart) -> Bool {
+        let target: ParameterID = part.id == "armLeftParts" ? .armLeftAngle : .armRightAngle
+        return part.deformations.contains { op in
+            if case let .rotate(parameter, _, _) = op, parameter == target { return true }
+            return false
+        }
+    }
+
     /// Classify the point in rest space so posture and pointer travel cannot
     /// change its response halfway through a gesture. Limit the radius before
     /// tessellation, keeping a smooth falloff near protected silhouettes.
     private static func response(rig: AvatarRig, part: AvatarPart, rest: SIMD2<Float>,
-                                 freedom: Float?, radius: inout Float,
+                                 freedom: Float?, hitAlpha: Float, radius: inout Float,
                                  alpha: (String, SIMD2<Float>) -> Float) -> Response {
+        let baseRadius = radius
         switch part.kind {
-        case .head, .eyeLeft, .eyeRight, .mouth, .hairFront: return .head
-        case .hairBack: return .hair
-        case .body, .accessory: break
+        case .head, .eyeLeft, .eyeRight, .mouth:
+            return .head
+        case .hairFront:
+            // Keep the central crown/forehead as a head-pat & head-tilt zone;
+            // hanging side locks, lower bangs, and outer ribbons pull as hair,
+            // revealing the See-through face/ears underneath.
+            if let head = rig.firstPart(ofKind: .head), head.rect.width > 0, head.rect.height > 0 {
+                let crownY = Float(head.rect.minY) + Float(head.rect.height) * 0.48
+                let crownHalfW = Float(head.rect.width) * 0.36
+                if rest.y < crownY && abs(rest.x - Float(head.rect.midX)) < crownHalfW {
+                    return .head
+                }
+                radius = max(radius * 0.78, Float(head.rect.width) * 0.28)
+            }
+            return .hair
+        case .hairBack:
+            return .hair
+        case .body, .accessory:
+            break
         }
+        if part.id == "eyebrowParts" { return .head }
         if part.id == "neckSeam" { return .support }
-        if let freedom {
-            // The rig pins the shoulder, cuff, waist and leg overlap.
-            if freedom <= 0.08 { return .support }
-            radius *= 0.48 + 0.52 * freedom
+
+        // Independent See-through accessories (neckwear ribbons/ties, wings,
+        // tails, hanging charms/objects, earrings): their backing is already on
+        // the body/head underneath, so torso/leg boxes must not block them.
+        if freeAccessoryIDs.contains(part.id) {
+            if let freedom {
+                if freedom <= 0.04 { return .support }
+                radius = max(baseRadius * 0.55, radius * (0.62 + 0.38 * freedom))
+            }
+            return .fabric
         }
+
         guard let body = rig.firstPart(ofKind: .body), let head = rig.firstPart(ofKind: .head),
               body.rect.height > 0, body.rect.width > 0 else { return .fabric }
         let h = Float(body.rect.height), w = Float(body.rect.width)
         let y = (rest.y - Float(body.rect.minY)) / h
         let neck = (Float(head.rect.maxY) - Float(body.rect.minY)) / h
         let belowNeck = y - neck
+
+        // See-through separated skirt / dress hem: `body` already carries the
+        // inpainted legs underneath, so pulling the skirt reveals them instead
+        // of stretching the legs. Keep only the top waist seam anchored (and
+        // genuine sheer/bare-leg pins from the rig).
+        if part.id == "hemParts" {
+            let rectH = max(1, Float(part.rect.height))
+            let belowWaist = rest.y - Float(part.rect.minY)
+            // Account for the few transparent padding pixels at the top of the
+            // hem texture so the actual waist seam stays pinned.
+            let waistBand = max(6, min(rectH * 0.18, Float(head.rect.height) * 0.32))
+            if belowWaist < waistBand && (freedom ?? 1) <= 0.08 { return .support }
+            // Legacy See-through archives baked a near-zero freedom over hidden
+            // thighs and upper skirts with long ribbons. If the hit pixel is
+            // clearly opaque skirt well below the waist, keep it pullable.
+            let effectiveFreedom: Float
+            if let freedom {
+                if freedom <= 0.08 {
+                    let inUpperSkirt = belowWaist >= waistBand && y < neck + (1 - neck) * 0.68
+                    if inUpperSkirt && hitAlpha > 0.72 {
+                        effectiveFreedom = 0.62
+                    } else {
+                        return .support
+                    }
+                } else {
+                    effectiveFreedom = freedom
+                }
+            } else {
+                effectiveFreedom = 1
+            }
+            radius = max(baseRadius * 0.52, radius * (0.58 + 0.42 * effectiveFreedom))
+            radius = min(radius, max(baseRadius * 0.45, belowWaist + waistBand * 0.5))
+            return .fabric
+        }
+
+        // See-through separated arms / sleeves: `body` already has the torso
+        // behind the arm. Guard only the narrow inner chest core (where a shirt
+        // can bleed into the arm mask) and the top shoulder seam. Puffy sleeves
+        // pull as fabric; firmer hand/wrist tips pivot smoothly from the
+        // shoulder when the rig carries shoulder rotation.
+        if armIDs.contains(part.id) {
+            let rectH = max(1, Float(part.rect.height))
+            let alongY = (rest.y - Float(part.rect.minY)) / rectH
+            if belowNeck < 0.025 || alongY < 0.06 { return .support }
+
+            // Narrow inner-chest guard so mislabelled chest pixels do not
+            // rubber-stretch the bodice, while loose sleeves right beside the
+            // torso stay fully pullable.
+            let torso = torsoClearance(body: body, head: head, rest: rest, split: true, alpha: alpha)
+            let waist = min(Float(body.rect.maxY),
+                            Float(head.rect.maxY) + max(0.27 * (Float(body.rect.maxY) - Float(head.rect.maxY)),
+                                                        0.75 * Float(head.rect.height)))
+            if rest.y < waist && torso == 0 {
+                // Verify the point is genuinely inside the inner chest core,
+                // not just a sleeve grazing the outer torso edge.
+                let bodyU = (rest.x - Float(body.rect.minX)) / w
+                let bodyV = (rest.y - Float(body.rect.minY)) / h
+                let innerCore = abs(rest.x - Float(head.rect.midX)) < max(0.062 * h, 0.30 * Float(head.rect.width))
+                if innerCore && bodyU >= 0 && bodyU <= 1 && bodyV >= 0 && bodyV <= 1
+                    && alpha(body.id, SIMD2(bodyU, bodyV)) > 0.5 {
+                    return .support
+                }
+            }
+
+            let canPivot = hasShoulderPivot(part)
+            let limbResponse: Response = part.id == "armLeftParts" ? .limbLeft : .limbRight
+            if canPivot && alongY >= 0.88 {
+                return limbResponse
+            }
+            if let freedom {
+                if freedom <= 0.14 {
+                    // On newer rigs (freedom pins only shoulder & fingertips),
+                    // grabbing the hand/wrist pivots the arm from the shoulder.
+                    // On older saved rigs (freedom dropped at 0.6..0.82, freezing
+                    // puffed cuffs), still allow cuff cloth above the fingertips
+                    // to pinch smoothly.
+                    if alongY > 0.84 {
+                        return canPivot ? limbResponse : .support
+                    }
+                    if alongY >= 0.14 && !canPivot {
+                        radius = max(baseRadius * 0.55, radius * 0.72)
+                        return .fabric
+                    }
+                    return canPivot ? limbResponse : .support
+                }
+                radius = max(baseRadius * 0.52, radius * (0.58 + 0.42 * freedom))
+            }
+            if torso > 0 {
+                radius = min(radius, max(baseRadius * 0.52, torso + 0.025 * h))
+            }
+            return .fabric
+        }
+
+        // Legacy / single-layer body rig: keep conservative torso and leg
+        // protection so belts, chests, and bare legs never rubber-stretch.
+        if let freedom {
+            if freedom <= 0.08 { return .support }
+            radius *= 0.48 + 0.52 * freedom
+        }
         if belowNeck < (freedom == nil ? 0.085 : 0.035) { return .support }
         let torso = torsoClearance(body: body, head: head, rest: rest, split: freedom != nil, alpha: alpha)
         if torso < max(2, 0.012 * h) { return .support }
@@ -156,7 +304,7 @@ public struct SurfaceGrip: Sendable {
         let patch = pose.flatMap { SurfacePatch(pose: $0, vertices: vertices, projection: projection) }
         let unwarped = patch?.unproject(point) ?? point
         let usesDepth = rig.parts.contains { $0.mesh.depths.contains { abs($0) > 0.0001 } }
-        var best: (part: AvatarPart, uv: SIMD2<Float>, tri: SIMD3<Int32>, w: SIMD3<Float>)?
+        var best: (part: AvatarPart, uv: SIMD2<Float>, alpha: Float, tri: SIMD3<Int32>, w: SIMD3<Float>)?
         var nearest = Float.infinity
         func cross(_ a: SIMD2<Float>, _ b: SIMD2<Float>) -> Float { a.x * b.y - a.y * b.x }
         for (order, part) in rig.partsInDrawOrder.enumerated() {
@@ -180,19 +328,23 @@ public struct SurfaceGrip: Sendable {
                 let z = usesDepth ? a.z * u + b.z * v + c.z * w : -Float(order)
                 guard z <= nearest else { continue }
                 let coord = uv[i] * u + uv[j] * v + uv[k] * w
-                guard coord.x.isFinite, coord.y.isFinite, alpha(part.id, coord) * opacity > 0.03 else { continue }
+                guard coord.x.isFinite, coord.y.isFinite else { continue }
+                let sampledAlpha = alpha(part.id, coord)
+                guard sampledAlpha * opacity > 0.03 else { continue }
                 nearest = z
-                best = (part, coord, SIMD3(Int32(i), Int32(j), Int32(k)), SIMD3(u, v, w))
+                best = (part, coord, sampledAlpha, SIMD3(Int32(i), Int32(j), Int32(k)), SIMD3(u, v, w))
             }
         }
-        guard let (part, uv, tri, weights) = best else { return nil }
+        guard let (part, uv, hitAlpha, tri, weights) = best else { return nil }
         let size = SIMD2(Float(part.rect.width), Float(part.rect.height))
         guard size.x > 0, size.y > 0 else { return nil }
         // Probe the actual outline, not the bounding box. Two consecutive
         // uncovered samples reject isolated pinholes in a segmentation mask.
         let height = Float(rig.firstPart(ofKind: .body)?.rect.height ?? CGFloat(rig.imageHeight))
-        let radius = max(4, min(Float(rig.imageWidth) * 0.29, height * 0.145))
-        let band = radius * 0.36
+        let separated = isSeparatedLayer(part)
+        let radius = max(4, min(Float(rig.imageWidth) * (separated ? 0.32 : 0.29),
+                                height * (separated ? 0.165 : 0.145)))
+        let band = radius * (separated ? 0.50 : 0.36)
         var distance = band
         for n in 0..<16 {
             let angle = Float(n) * .pi / 8
@@ -221,11 +373,11 @@ public struct SurfaceGrip: Sendable {
             for i in 0..<3 { f += weights[i] * pinch.freedom[Int(tri[i])] }
             if f.isFinite { freedom = min(1, max(0, f)) }
         }
-        var reach = radius * (0.76 + 0.24 * edge)
+        var reach = radius * ((separated ? 0.82 : 0.76) + (separated ? 0.18 : 0.24) * edge)
         let response = response(rig: rig, part: part, rest: rest, freedom: freedom,
-                                radius: &reach, alpha: alpha)
+                                hitAlpha: hitAlpha, radius: &reach, alpha: alpha)
         return SurfaceGrip(partID: part.id, kind: part.kind, start: point, edge: edge,
-                           radius: max(1, reach), response: response,
+                           radius: max(1, reach), response: response, separated: separated,
                            triangle: tri, weights: weights)
     }
 }
@@ -237,21 +389,57 @@ public struct SurfacePose: Sendable {
     public let depth: Float
     public let drape: SIMD2<Float>
 
-    /// Use the rig's foot and neck pivots on both rendering paths.
+    /// Use the rig's foot, shoulder and neck pivots on both rendering paths.
     public func applyPosture(to values: inout [ParameterID: Float]) {
         func add(_ id: ParameterID, _ delta: Float) {
             guard let descriptor = StandardParameters.descriptor(for: id) else { return }
             values[id] = descriptor.clamp((values[id] ?? descriptor.defaultValue) + delta)
         }
+        // Shoulder rotation within natural human range: outward opens further
+        // than inward (the torso limits crossing inward).
+        func addArm(_ id: ParameterID, isLeft: Bool, delta: Float) {
+            guard let descriptor = StandardParameters.descriptor(for: id) else { return }
+            let lo: Float = isLeft ? -6 : -15
+            let hi: Float = isLeft ? 15 : 6
+            let current = values[id] ?? descriptor.defaultValue
+            values[id] = descriptor.clamp(min(max(current + delta, lo), hi))
+        }
         switch grip.response {
         case .head:
-            add(.angleZ, translation.x * 4)
-            add(.bodyY, -translation.y * 0.5)
+            // Expressive human-range head tilt, turn and pitch when dragging the head.
+            add(.angleZ, translation.x * 28)
+            add(.angleX, translation.x * 18)
+            add(.angleY, -translation.y * 16)
+            add(.bodyAngleZ, translation.x * 5)
+            add(.bodyY, -translation.y * 0.65)
         case .support:
-            add(.bodyAngleZ, translation.x * 7)
-            add(.bodyY, -translation.y * 0.85)
-        case .fabric, .hair:
-            add(.bodyAngleZ, translation.x * 2.1)
+            add(.bodyAngleZ, translation.x * 15)
+            add(.bodyAngleX, translation.x * 6)
+            add(.angleZ, translation.x * 7)
+            add(.bodyY, -translation.y * 0.9)
+        case .limbLeft:
+            // Y-down rotation: positive angle swings viewer's-left arm outward (left).
+            let lift: Float = max(0, -translation.y) * 14
+            addArm(.armLeftAngle, isLeft: true, delta: -translation.x * 36 + lift)
+            add(.bodyAngleZ, translation.x * 8)
+            add(.shoulderY, -translation.y * 0.6)
+        case .limbRight:
+            // Negative angle swings viewer's-right arm outward (right).
+            let lift: Float = max(0, -translation.y) * 14
+            addArm(.armRightAngle, isLeft: false, delta: -translation.x * 36 - lift)
+            add(.bodyAngleZ, translation.x * 8)
+            add(.shoulderY, -translation.y * 0.6)
+        case .hair:
+            // Pulling hair gently tilts the head toward the tug.
+            add(.angleZ, translation.x * 9)
+            add(.bodyAngleZ, translation.x * 3)
+        case .fabric:
+            add(.bodyAngleZ, translation.x * 3.2)
+            if grip.partID == "armLeftParts" {
+                addArm(.armLeftAngle, isLeft: true, delta: -translation.x * 14)
+            } else if grip.partID == "armRightParts" {
+                addArm(.armRightAngle, isLeft: false, delta: -translation.x * 14)
+            }
         }
     }
 }
@@ -303,9 +491,16 @@ public struct SurfaceInteraction: Sendable {
         time = now
         guard let grip else { return }
         let edge = grip.edge
-        let lateral = grip.usesPatch
-            ? SIMD2(0.09 + 0.33 * edge, 0.085 + 0.22 * edge)
-            : SIMD2<Float>(0.38, 0.32)
+        let lateral: SIMD2<Float>
+        if !grip.usesPatch {
+            lateral = SIMD2<Float>(0.42, 0.36)
+        } else if grip.separated || grip.response == .hair {
+            // Separated See-through layers and hair have backing underneath,
+            // so even interior grips respond visibly instead of feeling stuck.
+            lateral = SIMD2(0.20 + 0.26 * edge, 0.18 + 0.20 * edge)
+        } else {
+            lateral = SIMD2(0.11 + 0.33 * edge, 0.095 + 0.23 * edge)
+        }
         let d = hand / lateral
         // Follow short drags almost one-to-one along a free edge. Limit
         // travel smoothly before the compressed side can turn inside out.

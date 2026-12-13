@@ -49,6 +49,14 @@ public enum StandardParameters {
         ParameterDescriptor(id: .hairBackSway, minimum: -1, maximum: 1, defaultValue: 0),
         ParameterDescriptor(id: .armLeftSway, minimum: -1, maximum: 1, defaultValue: 0),
         ParameterDescriptor(id: .armRightSway, minimum: -1, maximum: 1, defaultValue: 0),
+        ParameterDescriptor(id: .armLeftAngle, minimum: -16, maximum: 16, defaultValue: 0),
+        ParameterDescriptor(id: .armRightAngle, minimum: -16, maximum: 16, defaultValue: 0),
+        ParameterDescriptor(id: .eyebrowY, minimum: -1, maximum: 1, defaultValue: 0),
+        ParameterDescriptor(id: .hemSway, minimum: -1, maximum: 1, defaultValue: 0),
+        ParameterDescriptor(id: .neckwearSway, minimum: -1, maximum: 1, defaultValue: 0),
+        ParameterDescriptor(id: .wingSway, minimum: -1, maximum: 1, defaultValue: 0),
+        ParameterDescriptor(id: .tailSway, minimum: -1, maximum: 1, defaultValue: 0),
+        ParameterDescriptor(id: .objectsSway, minimum: -1, maximum: 1, defaultValue: 0),
         ParameterDescriptor(id: .touchSquash, minimum: 0, maximum: 1, defaultValue: 0),
     ]
 

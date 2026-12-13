@@ -75,6 +75,19 @@ extension ParameterID {
     /// Subtle arm/hand drift -1...1.
     public static let armLeftSway: ParameterID = "armLeftSway"
     public static let armRightSway: ParameterID = "armRightSway"
+    /// Natural shoulder-pivoted arm rotation in degrees (human range).
+    public static let armLeftAngle: ParameterID = "armLeftAngle"
+    public static let armRightAngle: ParameterID = "armRightAngle"
+
+    /// Subtle eyebrow vertical expression -1...1 (positive raises).
+    public static let eyebrowY: ParameterID = "eyebrowY"
+
+    /// Secondary physics sway -1...1 for See-through separated parts.
+    public static let hemSway: ParameterID = "hemSway"
+    public static let neckwearSway: ParameterID = "neckwearSway"
+    public static let wingSway: ParameterID = "wingSway"
+    public static let tailSway: ParameterID = "tailSway"
+    public static let objectsSway: ParameterID = "objectsSway"
 
     /// Head-pat compression 0...1 (squashes the head, sinks the body).
     public static let touchSquash: ParameterID = "touchSquash"

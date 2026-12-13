@@ -159,6 +159,13 @@ public struct PoseSweepPlan: Codable, Equatable, Sendable {
         pitchDegrees: [-6, -3, 0, 3, 6]
     )
 
+    /// Wider human-range head sweep for See-through rigs whose hidden neck,
+    /// forehead and back hair are painted on separate layers.
+    public static let seeThroughHead = PoseSweepPlan(
+        yawDegrees: [-26, -20, -10, 0, 10, 20, 26],
+        pitchDegrees: [-12, -6, -3, 0, 3, 6, 12]
+    )
+
     public init(
         yawDegrees: [Float],
         pitchDegrees: [Float],
