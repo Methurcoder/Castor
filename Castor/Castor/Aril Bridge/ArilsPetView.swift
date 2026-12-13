@@ -113,6 +113,10 @@ struct ArilsPetView: View {
 enum DragPinchSettingsStore {
     static let enabledKey = "Castor.Pet.DragPinch.v1"
     static let defaultEnabled = false
+
+    static var isEnabled: Bool {
+        UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? defaultEnabled
+    }
 }
 
 enum WideHeadRangeSettingsStore {

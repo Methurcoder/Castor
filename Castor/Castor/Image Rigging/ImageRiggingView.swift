@@ -79,6 +79,8 @@ struct ImageRiggingView: View {
     /// both describe the same front image.
     @State private var qualityFrontCandidates: [RiggingSubjectCandidate] = []
     @State private var isQualityFrontCandidateSelectionPresented = false
+    @AppStorage(DragPinchSettingsStore.enabledKey)
+    private var isDragPinchEnabled = DragPinchSettingsStore.defaultEnabled
     @AppStorage(ManualRiggingSettingsStore.enabledKey)
     private var isManualRiggingEnabled = ManualRiggingSettingsStore.defaultEnabled
     @State private var creationStep: CreationStep = .image
@@ -218,6 +220,10 @@ struct ImageRiggingView: View {
                 if isArilsPreviewOn, arilsPreviewMode.isQuality, let qualityEngine {
                     VStack(spacing: 8) {
                         QualityAvatarView(engine: qualityEngine)
+                            .onChange(of: isDragPinchEnabled) {
+                                qualityEngine.front.pinchesOnDrag = isDragPinchEnabled
+                                qualityEngine.side.pinchesOnDrag = isDragPinchEnabled
+                            }
                         HStack(spacing: 8) {
                             Toggle(L("Auto"), isOn: $isQualityAutoTurnOn)
                                 .toggleStyle(.checkbox)
@@ -268,6 +274,7 @@ struct ImageRiggingView: View {
                     // stack (image + overlay + renderer) is fully replaced.
                     AvatarView(engine: arilsEngine)
                         .padding(16)
+                        .onChange(of: isDragPinchEnabled) { arilsEngine.pinchesOnDrag = isDragPinchEnabled }
                 } else if let image, let document, isManualRiggingEnabled {
                     ZStack {
                         Image(nsImage: image)
@@ -777,10 +784,13 @@ struct ImageRiggingView: View {
                 finishBuildProgress(record: usesSeeThrough ? .seeThrough : .standard)
                 // The preview shows the face motion setting; the saved pet
                 // stays as built either way.
-                arilsEngine = CharacterEngine(
+                let engine = CharacterEngine(
                     avatar: avatar,
                     configuration: .init(followingHair: NaturalFaceMotionSettingsStore.isEnabled)
                 )
+                // The preview pinches the cloth only when the desktop pet would.
+                engine.pinchesOnDrag = DragPinchSettingsStore.isEnabled
+                arilsEngine = engine
                 arilsPreviewMode = .standard
                 isArilsPreviewOn = true
                 pendingArilsCandidate = nil
@@ -1102,6 +1112,8 @@ struct ImageRiggingView: View {
                     configuration: .init(followingHair: NaturalFaceMotionSettingsStore.isEnabled)
                 )
                 engine.automaticTurn = isQualityAutoTurnOn
+                engine.front.pinchesOnDrag = DragPinchSettingsStore.isEnabled
+                engine.side.pinchesOnDrag = DragPinchSettingsStore.isEnabled
                 qualityEngine = engine
                 arilsPreviewMode = .quality3D
                 qualityEngine?.hybrid3DEnabled = true
