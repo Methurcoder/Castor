@@ -415,6 +415,26 @@ class DistributionTests(unittest.TestCase):
             release.prepare(self.output, 'local-test', {'macos_arm64': self.mac}, installers={'macos_arm64': not_dmg})
         self.assertFalse(self.output.exists())
 
+    def native_extraction_diagnosis(self,archive,environment):
+        """Setup reports only that PowerShell's Expand-Archive failed. Run it
+        again the same way, and Setup once with a plain path, to show why."""
+        system=Path(os.environ.get('SystemRoot',r'C:\Windows'))
+        powershell=system/'System32/WindowsPowerShell/v1.0/powershell.exe'
+        literal=lambda path:"'"+str(path).replace("'","''")+"'"
+        plain=self.base/'plain.zip'
+        shutil.copy2(archive,plain)
+        setup=subprocess.run([os.environ['CASTOR_SETUP_EXE'],'--check-extract',str(plain),str(self.base/'plain-setup')],capture_output=True,timeout=30,env=environment)
+        report=[f"Setup with a plain path: exit {setup.returncode} {(setup.stdout+setup.stderr).decode('utf-8','replace').strip()}"]
+        for label,source,folder in (('the same paths',archive,self.base/"日本語's probe folder"),('a plain path',plain,self.base/'plain-probe')):
+            script=("[Console]::OutputEncoding=[Text.Encoding]::UTF8;'PowerShell '+$PSVersionTable.PSVersion;"
+                    "'Language mode '+$ExecutionContext.SessionState.LanguageMode;Get-ExecutionPolicy -List|Out-String;"
+                    "Get-Command Expand-Archive|ForEach-Object {'Expand-Archive from '+$_.Source+' '+$_.Version};"
+                    "$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';"
+                    f"Expand-Archive -LiteralPath {literal(source)} -DestinationPath {literal(folder)}")
+            probe=subprocess.run([str(powershell),'-NoProfile','-NonInteractive','-Command',script],capture_output=True,timeout=60,env=environment)
+            report.append(f"PowerShell Expand-Archive with {label}: exit {probe.returncode}\n{(probe.stdout+probe.stderr).decode('utf-8','replace').strip()}")
+        return '\n'+'\n'.join(report)
+
     @unittest.skipUnless(sys.platform == 'win32' and os.environ.get('CASTOR_SETUP_EXE'), 'Native Windows setup executable is required')
     def test_gui_setup_native_extraction_handles_spaces_unicode_and_quotes(self):
         # The ZIP that release packaging really builds, so the installer's own
@@ -429,8 +449,13 @@ class DistributionTests(unittest.TestCase):
                 environment.pop(key,None)
         system=Path(os.environ.get('SystemRoot',r'C:\Windows'))
         environment['PATH']=os.pathsep.join([str(system/'System32'),str(system/'System32/WindowsPowerShell/v1.0')])
-        result=subprocess.run([os.environ['CASTOR_SETUP_EXE'],'--check-extract',str(archive),str(destination)],capture_output=True,text=True,timeout=30,env=environment)
-        self.assertEqual(result.returncode,0,result.stderr)
+        # Bytes, not text: Setup writes UTF-8, which the runner's code page (cp1252) cannot decode.
+        result=subprocess.run([os.environ['CASTOR_SETUP_EXE'],'--check-extract',str(archive),str(destination)],capture_output=True,timeout=30,env=environment)
+        output=(result.stdout+result.stderr).decode('utf-8','replace')
+        if result.returncode!=0:
+            try: output+=self.native_extraction_diagnosis(archive,environment)
+            except Exception as error: output+=f'\nDiagnosis failed: {error!r}'
+        self.assertEqual(result.returncode,0,output)
         self.assertEqual((destination/'CastorPet.exe').read_bytes(),(self.windows/'CastorPet.exe').read_bytes())
         self.assertEqual((destination/'swiftCore.dll').read_bytes(),b'test-runtime')
         for name in release.WINDOWS_MODELS:
