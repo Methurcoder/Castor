@@ -427,7 +427,7 @@ private let baseFiles=["CastorPet.exe":Data("pet v1".utf8),"swiftCore.dll":Data(
 }
 
 @Test func cancelledInventoryFetchIsCancellationNotFullPackageFallback() async throws {
-    let failures: [Error] = [URLError(.cancelled), DesktopInstaller.InstallError.downloadFailed(0)]
+    let failures: [Error] = [URLError(.cancelled), CancellationError()]
     for (index, failure) in failures.enumerated() {
         let root = updateRoot("inventory-cancel-\(index)")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -450,8 +450,10 @@ private let baseFiles=["CastorPet.exe":Data("pet v1".utf8),"swiftCore.dll":Data(
     }
 }
 
-@Test func failedInventoryFetchStillFallsBackToTheFullPackage() async throws {
-    let root = updateRoot("inventory-fallback");defer {try? FileManager.default.removeItem(at:root)}
+// A lost connection, and a continuation the server refused.
+@Test(arguments: [URLError(.timedOut) as any Error & Sendable, DesktopInstaller.InstallError.downloadFailed(0)])
+func failedInventoryFetchStillFallsBackToTheFullPackage(failure: any Error & Sendable) async throws {
+    let root = updateRoot("inventory-fallback-\(UUID().uuidString)");defer {try? FileManager.default.removeItem(at:root)}
     let fixture = try UpdateFixture(version: "v1", files: baseFiles)
     let log = DownloadLog()
     let download = updateDownload([fixture], log: log)
@@ -460,7 +462,7 @@ private let baseFiles=["CastorPet.exe":Data("pet v1".utf8),"swiftCore.dll":Data(
         download: { url, to in
             if url.lastPathComponent.hasSuffix(".files.json") {
                 log.add(url.lastPathComponent)
-                throw URLError(.timedOut)
+                throw failure
             }
             try await download(url, to)
         })

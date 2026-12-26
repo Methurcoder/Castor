@@ -289,12 +289,11 @@ public enum DesktopInstaller {
         return false
     }
     /// A cancelled fetch must be rethrown, not treated as a reason to fall back.
-    /// Older download paths could report a cancellation before headers as
-    /// `downloadFailed(0)`, before the URL error was surfaced.
+    /// `downloadFailed(0)` alone is no cancellation: a refused continuation or
+    /// a file that could not be opened ends that way, and calling it cancelled
+    /// would stop an update without a word.
     private static func isCancelledFetch(_ error: Error) -> Bool {
-        if isCancellationError(error) { return true }
-        if case InstallError.downloadFailed(0) = error { return true }
-        return false
+        isCancellationError(error) || Task.isCancelled
     }
 
     /// Where downloads wait until they are verified and installed. A file
@@ -470,6 +469,12 @@ public enum DesktopInstaller {
               record.folder==name,record.version==version,record.platform==platform,record.component==component,
               let files=record.files,!files.isEmpty,(try? fileFingerprint(folder))==files else {return nil}
         return record
+    }
+
+    /// Whether an installed version still has every file it was installed with.
+    public static func isIntact(_ app:DesktopInstalledApp,root:URL)->Bool {
+        completedInstall(root.appendingPathComponent(app.folder,isDirectory:true),name:app.folder,version:app.version,
+                         platform:app.platform,component:app.component) != nil
     }
 
     /// Writes `data` so that after a power cut the file holds either its old

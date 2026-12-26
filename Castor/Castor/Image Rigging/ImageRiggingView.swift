@@ -88,6 +88,8 @@ struct ImageRiggingView: View {
     @State private var seeThroughStatus: SeeThroughHelperStatus = .unknown
     /// The 3D component (parts in process) is installed: See-through needs no helper.
     @State private var usesInstalledParts = false
+    @State private var setup = SetupCenter.shared
+    @State private var asksForSeeThrough = false
     @State private var seeThroughWatchTask: Task<Void, Never>?
     @State private var seeThroughLoadingSince = Date()
     /// Set while a See-through build waits for the helper to finish loading.
@@ -124,6 +126,7 @@ struct ImageRiggingView: View {
             if image == nil, let initialImage { importImageData(initialImage,imageName:"AI setup reference") }
             refreshSeeThroughStatus()
         }
+        .onChange(of: setup.revision) { seeThroughSetupEnded() }
         .onDisappear {
             seeThroughWatchTask?.cancel()
             heaterWaitTask?.cancel()
@@ -1565,6 +1568,24 @@ extension ImageRiggingView {
         return SeeThroughRequirements.meetsRequirements && (seeThroughStatus == .ready || seeThroughStatus == .loading)
     }
 
+    fileprivate var setupTexts: SetupTexts { SetupTexts(displayLanguage) }
+
+    /// Nothing is installed and no helper answered: choosing See-through asks
+    /// whether to download it.
+    fileprivate var offersSeeThroughDownload: Bool {
+        !usesInstalledParts && seeThroughStatus == .unavailable
+    }
+
+    /// The download that was asked for here ended: See-through is what the
+    /// user wanted, so choose it once it is there.
+    fileprivate func seeThroughSetupEnded() {
+        refreshSeeThroughStatus()
+        guard let outcome = setup.outcome, outcome.component == .seeThrough, outcome.action != .remove,
+              outcome.status.phase == .finished, usesInstalledParts else { return }
+        hiddenRepair = .seeThrough
+        HiddenRegionRepairSettingsStore.current = .seeThrough
+    }
+
     fileprivate func refreshSeeThroughStatus() {
         usesInstalledParts = PartRepairModel.isInstalled
         if usesInstalledParts {
@@ -1841,19 +1862,21 @@ extension ImageRiggingView {
                          detail: T("追加の準備はいりません。すぐに終わります。", "No setup needed. Finishes quickly."),
                          enabled: true)
             repairOption(.seeThrough,
-                         title: usesInstalledParts ? T("See-through で部位に分ける", "Split into parts with See-through")
-                                                   : T("See-through で描き足す", "Fill in with See-through"),
+                         title: usesInstalledParts || offersSeeThroughDownload
+                            ? T("See-through で部位に分ける", "Split into parts with See-through")
+                            : T("See-through で描き足す", "Fill in with See-through"),
                          detail: seeThroughDetail,
-                         enabled: isSeeThroughChoosable,
+                         enabled: isSeeThroughChoosable || offersSeeThroughDownload && setup.work == nil,
                          beta: true)
+                .confirmationDialog(setupTexts.installTitle(.seeThrough), isPresented: $asksForSeeThrough) {
+                    Button(T("ダウンロード", "Download")) { setup.start(.install, .seeThrough) }
+                    Button(T("キャンセル", "Cancel"), role: .cancel) {}
+                } message: { Text(setupTexts.installDetail(.seeThrough)) }
+            if let work = setup.work, work.component == .seeThrough { SetupProgressRow(texts: setupTexts, work: work) }
+            if let outcome = setup.outcome, outcome.component == .seeThrough { SetupOutcomeRow(texts: setupTexts, outcome: outcome) }
             if hiddenRepair == .seeThrough, seeThroughStatus == .loading, heaterStartedAt == nil {
                 BoilingHeaterView(palette: palette, japanese: isJapanese,
                                   startedAt: seeThroughLoadingSince, compact: true)
-            }
-            if seeThroughStatus == .unavailable {
-                Button(T("See-through をもう一度確認", "Check See-through again")) { refreshSeeThroughStatus() }
-                    .buttonStyle(.link)
-                    .font(.caption)
             }
             primaryButton(T("キャラクターを作成", "Create character"), systemImage: "wand.and.stars") { startBuild() }
                 .disabled(arilsFaceLayout == nil || isArilsRigging)
@@ -1866,8 +1889,8 @@ extension ImageRiggingView {
                      "Splits the drawing into parts so the fringe, face and back hair move apart by depth as the head turns, and fills in the hidden hair and neck. Takes a few seconds on this Mac.")
         }
         if seeThroughStatus == .unavailable {
-            return T("3D化（任意）が入っていません。Castor Setup の「3D化を取得・更新」で入れると選べます。",
-                     "3D (optional) is not installed. Install it with Download / Update 3D in Castor Setup.")
+            return T("絵を部位に分け、首を回すと前髪・顔・後ろ髪が別々に動くようにします。押すとダウンロードするか確認します（約110MB）。",
+                     "Splits the drawing into parts, so the fringe, face and back hair move apart as the head turns. Press to download it (about 110 MB); Castor asks first.")
         }
         if !SeeThroughRequirements.meetsRequirements {
             return T("Apple Silicon・メモリ\(SeeThroughRequirements.minimumMemoryGB)GB以上のMacで使えます（このMacは\(SeeThroughRequirements.memoryGB)GB）。",
@@ -2048,6 +2071,10 @@ extension ImageRiggingView {
     private func repairOption(_ value: HiddenRegionRepair, title: String, detail: String, enabled: Bool, beta: Bool = false) -> some View {
         let effective: HiddenRegionRepair = hiddenRepair == .seeThrough && isSeeThroughChoosable ? .seeThrough : .standard
         return choiceRow(title: title, detail: detail, selected: effective == value, beta: beta) {
+            if value == .seeThrough, offersSeeThroughDownload {
+                asksForSeeThrough = true
+                return
+            }
             hiddenRepair = value
             HiddenRegionRepairSettingsStore.current = value
         }

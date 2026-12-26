@@ -15,6 +15,23 @@ Windowsの実機確認は、ダウンローダーから導入できる配布候�
 
 `Castor-Downloader.zip`に`.app`や`.exe`が無いのは仕様です。通常はOS別の**CastorSetup**を使ってください。
 
+## Macのアプリ内での更新・追加（次の版から）
+
+Macでは、更新と追加の部品をCastorの中だけで扱えます。CastorSetupの画面を開く必要はありません。
+
+- 「設定 → アップデート」に、今の版、アップデート、更新履歴、追加できるもの（See-through・感情モデル・Neural TTS）を
+  まとめます。このタブを開いた時は版の確認だけを行い、確認の画面で押すまで何も取得しません。
+- キャラクター作成の③でSee-throughを押すと、未導入なら容量と利用制限を示して「ダウンロードしますか？」と聞きます。
+  入れ終わるとSee-throughが選ばれた状態になります。
+- Castor本体はサンドボックス内なので、同梱の`CastorSetup.app`が画面を出さずに導入を行います
+  （`SetupWorker.swift`）。依頼と進み具合は、Castorのコンテナ内`Application Support/Castor/Setup/`の
+  `request.json`・`status.json`で受け渡します（`InAppSetup.swift`）。CastorSetupは、自分を含むCastorが
+  起動中の場合だけ依頼を受けます。取得・SHA-256照合・配置は従来の`DesktopInstaller`と同じです。
+- 本体の更新は、新しい版を用意してからCastorを終了し、`/Applications`などに置いたCastor.appを同じ場所で
+  置き換えて開き直します。前の版はゴミ箱へ移します。置き換えられない場合は`~/Applications`に入口を作り、案内を出します。
+  署名・公証が未整備の間は、更新後の初回にもmacOSの「このまま開く」が必要になることがあります。
+- `CastorSetup.app`を直接開いた場合は、これまでどおり導入の画面が出ます。
+
 ## 利用者の流れ
 
 ReleaseからOSに合う`CastorSetup-…zip`を取得して展開し、Macは`CastorSetup.app`、
@@ -96,7 +113,7 @@ Windowsは`CastorFeelings.onnx`、`feelings.json`・`tokenizer.json`・ライセ
 Castor本体は次の起動時に選択中の版を読みます。Mac本体はサンドボックスのため、この1か所だけ
 読み取り専用で許可しています。削除すると会話AIの返す感情に戻ります。詳しくは`docs/FEELINGS.md`。
 
-Voice設定から導入GUIを開きます。`build-castor-app.py`の候補はMac ResourcesへCastorSetup.app、
+Macは設定の「アップデート」、WindowsはVoice設定から導入します。`build-castor-app.py`の候補はMac ResourcesへCastorSetup.app、
 WindowsはCastorPet.exeの隣へCastorSetup.exeを同梱します。開発用ビルドにはGUIが無いことがあり、
 その場合は配布ページを案内します。Windows/Swift runtimeは再帰収集します。
 

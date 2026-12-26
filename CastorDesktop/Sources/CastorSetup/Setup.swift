@@ -79,8 +79,8 @@ struct SetupLocalization: Sendable {
     }
     /// The optional 3D component: the part models Castor runs itself.
     var seeThroughDescription: String {
-        text("3D化（任意・ベータ）: 絵を部位に分け、首を回すと前髪・顔・後ろ髪が奥行きに合わせて別々に動くようにします。隠れた後ろ髪や首も描き足します。部品モデルは約110MBで、処理はこのPCの中だけで行います。",
-             "3D (optional, beta): splits the drawing into parts so the fringe, face and back hair move apart by depth as the head turns, and fills in the hidden hair and neck. The part models are about 110 MB and everything runs on this computer.")
+        text("See-through（3D化・任意・ベータ）: 絵を部位に分け、首を回すと前髪・顔・後ろ髪が奥行きに合わせて別々に動くようにします。隠れた後ろ髪や首も描き足します。部品モデルは約110MBで、処理はこのPCの中だけで行います。",
+             "See-through (3D, optional, beta): splits the drawing into parts so the fringe, face and back hair move apart by depth as the head turns, and fills in the hidden hair and neck. The part models are about 110 MB and everything runs on this computer.")
     }
     var seeThroughConfirmTitle: String { text("3D化を取得しますか？", "Download 3D?") }
     var seeThroughConfirmDetail: String {
@@ -133,7 +133,7 @@ struct SetupLocalization: Sendable {
             return text("3D化の深度はまだ導入されていません。「深度を取得・更新」で導入してください。", "3D depth is not installed. Choose Download / Update Depth to install it.")
         }
         if component == .seeThrough {
-            return text("3D化はまだ導入されていません。「3D化を取得・更新」で導入してください。", "3D is not installed. Choose Download / Update 3D to install it.")
+            return text("3D化はまだ導入されていません。「See-throughを取得・更新」で導入してください。", "3D is not installed. Choose Download / Update See-through to install it.")
         }
         return component == .feelings ? text("感情モデルはまだ導入されていません。「感情モデルを取得・更新」で導入してください。", "The feeling model is not installed. Choose Download / Update Feeling Model to install it.")
             : notInstalled(helper: component != nil)
@@ -218,8 +218,8 @@ private func setupUI() {
     do {
         let platform=try NativeInstall.platform
         while true {
-            let options=strings.text("取得・更新\n導入済みアプリを起動\n修復（旧版を保持）\nCastor本体を削除（キャラクター・設定は保持）\nNeural TTS helperを取得・更新（任意）\nNeural TTS helperを起動\nNeural TTS helperを修復\nNeural TTS helperを削除（モデルキャッシュ保持）\nCastorの古い版を整理\nNeural TTS helperの古い版を整理\n感情モデルを取得・更新（任意）\n感情モデルを削除\n3D化を取得・更新（任意）\n3D化を修復\n3D化を削除\n3D化の深度を取得・更新（任意）\n3D化の深度を修復\n3D化の深度を削除\n終了",
-                "Download / Update\nLaunch installed app\nRepair (keep previous version)\nRemove Castor (keep characters/settings)\nDownload / Update Neural TTS helper (optional)\nLaunch Neural TTS helper\nRepair Neural TTS helper\nRemove Neural TTS helper (keep model cache)\nClean up older Castor versions\nClean up older Neural TTS helper versions\nDownload / Update Feeling Model (optional)\nRemove Feeling Model\nDownload / Update 3D (optional)\nRepair 3D\nRemove 3D\nDownload / Update 3D Depth (optional)\nRepair 3D Depth\nRemove 3D Depth\nExit")
+            let options=strings.text("取得・更新\n導入済みアプリを起動\n修復（旧版を保持）\nCastor本体を削除（キャラクター・設定は保持）\nNeural TTS helperを取得・更新（任意）\nNeural TTS helperを起動\nNeural TTS helperを修復\nNeural TTS helperを削除（モデルキャッシュ保持）\nCastorの古い版を整理\nNeural TTS helperの古い版を整理\n感情モデルを取得・更新（任意）\n感情モデルを削除\nSee-throughを取得・更新（任意）\nSee-throughを修復\nSee-throughを削除\n3D化の深度を取得・更新（任意）\n3D化の深度を修復\n3D化の深度を削除\n終了",
+                "Download / Update\nLaunch installed app\nRepair (keep previous version)\nRemove Castor (keep characters/settings)\nDownload / Update Neural TTS helper (optional)\nLaunch Neural TTS helper\nRepair Neural TTS helper\nRemove Neural TTS helper (keep model cache)\nClean up older Castor versions\nClean up older Neural TTS helper versions\nDownload / Update Feeling Model (optional)\nRemove Feeling Model\nDownload / Update See-through (optional)\nRepair See-through\nRemove See-through\nDownload / Update 3D Depth (optional)\nRepair 3D Depth\nRemove 3D Depth\nExit")
             let choice=strings.title.withCString { title in options.withCString {castor_choose_option(title,$0)} }
             if choice<0 {
                 // Never vanish silently: say what happened and where the log is.
@@ -477,10 +477,11 @@ struct ReleaseHistoryView: View {
         return (try? AttributedString(markdown:joined,options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))) ?? AttributedString(joined)
     }
 }
-@main struct CastorSetupApp: App {
+/// Opened by hand. `CastorSetupMain` starts it, or `SetupWorker` for Castor.
+struct CastorSetupApp: App {
     @StateObject private var model=SetupModel()
     var body: some Scene {WindowGroup(model.strings.title) {
-        VStack(alignment:.leading,spacing:16){
+        ScrollView{VStack(alignment:.leading,spacing:16){
             Text("Castor").font(.largeTitle.bold());Text(model.status).textSelection(.enabled)
             Text(model.strings.securityNotice).font(.caption).foregroundStyle(.secondary)
             Text(model.strings.macFirstLaunch).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
@@ -501,11 +502,11 @@ struct ReleaseHistoryView: View {
                 HStack{Button(model.strings.text("感情モデルを取得・更新", "Download / Update Feeling Model")){model.install(component:.feelings)};Button(model.strings.text("修復", "Repair")){model.install(repair:true,component:.feelings)};Button(model.strings.text("削除", "Remove")){model.remove(component:.feelings)}}
                 Divider()
                 Text(model.strings.seeThroughDescription).font(.caption).foregroundStyle(.secondary)
-                HStack{Button(model.strings.text("3D化を取得・更新", "Download / Update 3D")){model.confirmSeeThroughInstall()};Button(model.strings.text("修復", "Repair")){model.confirmSeeThroughInstall(repair:true)};Button(model.strings.text("削除", "Remove")){model.remove(component:.seeThrough)}}
+                HStack{Button(model.strings.text("See-throughを取得・更新", "Download / Update See-through")){model.confirmSeeThroughInstall()};Button(model.strings.text("修復", "Repair")){model.confirmSeeThroughInstall(repair:true)};Button(model.strings.text("削除", "Remove")){model.remove(component:.seeThrough)}}
                 Text(model.strings.depthDescription).font(.caption).foregroundStyle(.secondary)
                 HStack{Button(model.strings.text("深度を取得・更新", "Download / Update Depth")){model.confirmDepthInstall()};Button(model.strings.text("修復", "Repair")){model.confirmDepthInstall(repair:true)};Button(model.strings.text("削除", "Remove")){model.remove(component:.depth)}}
             }
-        }.padding(24).frame(width:570).environment(\.locale,Locale(identifier:model.strings.language.rawValue))
+        }.fixedSize(horizontal:false,vertical:true).padding(24).frame(width:570)}.frame(width:570,height:680).environment(\.locale,Locale(identifier:model.strings.language.rawValue))
             .sheet(isPresented:$model.showHistory){ReleaseHistoryView(model:model)}
             .onAppear{NSApplication.shared.setActivationPolicy(.regular);NSApplication.shared.activate(ignoringOtherApps:true)}
     }.windowResizability(.contentSize)}

@@ -49,6 +49,7 @@ public nonisolated enum CastorSettingsStrings {
         "settings.agent.install_codex": Entry(japanese: "Codex CLI をインストールしてサインインし、もう一度オンにしてください。", english: "Install the Codex CLI and sign in, then turn this on again."),
         "settings.agent.install_claude": Entry(japanese: "Claude Code をインストールしてサインインし、もう一度オンにしてください。", english: "Install Claude Code and sign in, then turn this on again."),
         "settings.tab.general": Entry(japanese: "一般", english: "General"),
+        "settings.tab.updates": Entry(japanese: "アップデート", english: "Updates"),
         "settings.tab.input": Entry(japanese: "入力", english: "Input"),
         "settings.tab.voice": Entry(japanese: "音声", english: "Voice"),
         "settings.tab.brain": Entry(japanese: "AI", english: "Brain"),

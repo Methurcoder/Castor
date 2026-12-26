@@ -67,6 +67,9 @@ struct CastorSettingsView: View {
             Tab(S("settings.tab.brain"), systemImage: "brain") {
                 brainTab
             }
+            Tab(S("settings.tab.updates"), systemImage: "arrow.down.circle") {
+                UpdateSettingsPane(language: language)
+            }
         }
         .frame(width: 560)
         .tint(CastorBrand.accent)
@@ -733,14 +736,14 @@ private struct VoiceSettingsPane: View {
                 }
                 if speechLauncher.launchFailed {
                     Label(language == .japanese
-                        ? "音声helperを開けませんでした。導入GUIで取得・修復してください。"
-                        : "Could not open the speech helper. Install or repair it using Setup.",
+                        ? "音声helperを開けませんでした。設定の「アップデート」で入れ直してください。"
+                        : "Could not open the speech helper. Install it again in Settings, Updates.",
                         systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
                 } else if speechLauncher.exitedUnexpectedly {
                     Label(language == .japanese
-                        ? "音声helperが終了しました。もう一度「ロード」を押してください。続く場合は導入GUIで修復するか、ポート8000を使う他のアプリを確認してください。"
-                        : "The speech helper stopped. Press Load again. If it keeps stopping, repair it using Setup or check for other apps using port 8000.",
+                        ? "音声helperが終了しました。もう一度「ロード」を押してください。続く場合は設定の「アップデート」で入れ直すか、ポート8000を使う他のアプリを確認してください。"
+                        : "The speech helper stopped. Press Load again. If it keeps stopping, install it again in Settings, Updates, or check for other apps using port 8000.",
                         systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
                 } else if speechLauncher.canStop {
@@ -753,18 +756,6 @@ private struct VoiceSettingsPane: View {
                         ? "音声helperを開きました。OSの確認が出た場合は、手元で開くことを許可してください。"
                         : "Speech helper opened. If the OS asks, allow it to open on this device.")
                         .foregroundStyle(.secondary)
-                }
-                Button(language == .japanese ? "Neural TTSの導入GUIを開く":"Open Neural TTS setup") {
-                    if let setup=Bundle.main.url(forResource:"CastorSetup",withExtension:"app") {
-                        NSWorkspace.shared.open(setup)
-                    } else {
-                        let alert=NSAlert()
-                        alert.messageText=language == .japanese ? "導入GUIは配布候補に同梱されます":"Setup is included in distribution candidates"
-                        alert.informativeText=language == .japanese ? "この開発用ビルドには導入GUIがありません。配布Releaseが用意されたらCastorSetupから追加helperを取得できます。":"This development build has no bundled setup. Once a distribution Release is available, use CastorSetup to get the optional helper."
-                        alert.addButton(withTitle:language == .japanese ? "配布ページを開く":"Open release page")
-                        alert.addButton(withTitle:language == .japanese ? "閉じる":"Close")
-                        if alert.runModal() == .alertFirstButtonReturn {NSWorkspace.shared.open(URL(string:"https://github.com/Methurcoder/Castor/releases/latest")!)}
-                    }
                 }
                 if neuralSpeechSettings.isPreparingQwen {
                     HStack(spacing: 8) {
