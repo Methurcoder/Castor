@@ -19,14 +19,18 @@ final class GIFStream {
 
     let width: Int
     let height: Int
-    private var implementation: Implementation
-
-    private enum Implementation {
-        case swift(SwiftGIFWriter)
-        #if CASTOR_RUST_CORE
-        case rust(RustGIFWriter)
-        #endif
+    /// The Swift writer is boxed in a class so mutating it in place does not
+    /// copy the growing GIF `Data` on every frame (value semantics inside an
+    /// enum payload caused a copy-on-write pass per appended frame).
+    private final class SwiftWriterBox {
+        var writer: SwiftGIFWriter
+        init(_ writer: SwiftGIFWriter) { self.writer = writer }
     }
+
+    private var swift: SwiftWriterBox?
+    #if CASTOR_RUST_CORE
+    private var rust: RustGIFWriter?
+    #endif
 
     init(width: Int, height: Int, backend: CoreBackend = .automatic) throws {
         guard width > 0, height > 0,
@@ -39,7 +43,7 @@ final class GIFStream {
         #if CASTOR_RUST_CORE
         if backend.runsRust(.gif) {
             do {
-                implementation = .rust(try RustGIFWriter(width: width, height: height))
+                rust = try RustGIFWriter(width: width, height: height)
                 return
             } catch {
                 if backend == .rust { throw error }
@@ -49,26 +53,23 @@ final class GIFStream {
         if backend == .rust { throw StreamError.backendUnavailable }
         #endif
 
-        implementation = .swift(SwiftGIFWriter(width: width, height: height))
+        swift = SwiftWriterBox(SwiftGIFWriter(width: width, height: height))
     }
 
     var usesRust: Bool {
         #if CASTOR_RUST_CORE
-        if case .rust = implementation { return true }
-        #endif
+        return rust != nil
+        #else
         return false
+        #endif
     }
 
     /// Encoded bytes so far, excluding the final trailer.
     var byteCount: Int {
-        switch implementation {
-        case .swift(let writer):
-            return writer.data.count
         #if CASTOR_RUST_CORE
-        case .rust(let writer):
-            return writer.byteCount
+        if let rust { return rust.byteCount }
         #endif
-        }
+        return swift?.writer.data.count ?? 0
     }
 
     @discardableResult
@@ -76,29 +77,19 @@ final class GIFStream {
         guard canvas.width == width, canvas.height == height else {
             throw StreamError.invalidCanvas
         }
-        switch implementation {
-        case .swift(var writer):
-            let preview = writer.append(canvas, delay: delay)
-            implementation = .swift(writer)
-            return preview
         #if CASTOR_RUST_CORE
-        case .rust(let writer):
-            return try writer.append(canvas, delay: delay)
+        if let rust { return try rust.append(canvas, delay: delay) }
         #endif
-        }
+        guard let swift else { throw StreamError.backendUnavailable }
+        return swift.writer.append(canvas, delay: delay)
     }
 
     func finish() throws -> Data {
-        switch implementation {
-        case .swift(var writer):
-            let data = writer.finish()
-            implementation = .swift(writer)
-            return data
         #if CASTOR_RUST_CORE
-        case .rust(let writer):
-            return try writer.finish()
+        if let rust { return try rust.finish() }
         #endif
-        }
+        guard let swift else { throw StreamError.backendUnavailable }
+        return swift.writer.finish()
     }
 }
 
