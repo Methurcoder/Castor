@@ -12,6 +12,10 @@ build/
 .build/
 .swiftpm/
 
+# Rust core build output and the staged static library
+CastorCoreRS/target/
+Arils/Sources/CCastorCore/lib/
+
 # Local Python and experiment artifacts
 .venv/
 venv/

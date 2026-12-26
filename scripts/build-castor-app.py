@@ -6,6 +6,7 @@ notarization must be performed after assembling all nested resources.
 """
 import argparse
 import importlib.util
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -37,16 +38,26 @@ def main():
     setup_output = scratch/'gui-setup-candidate'
     if setup_output.exists():
         raise ValueError('Choose a new scratch folder; existing setup candidate is retained')
+    build_env = os.environ.copy()
+    # Stage the shared Rust core before any Swift build so the app, the setup
+    # and the pet executables all use the same backend. Xcode links it because
+    # the staged archive exists (it does not pass the variable to manifests).
+    rust_command = [sys.executable, str(ROOT/'scripts/build-castor-core-rs.py')]
+    if sys.platform == 'darwin':
+        rust_command += ['--target', {'arm64': 'aarch64-apple-darwin', 'x86_64': 'x86_64-apple-darwin'}[args.arch]]
+    subprocess.run(rust_command, check=True)
+    build_env['CASTOR_RUST_CORE'] = '1'
     subprocess.run([sys.executable, str(ROOT/'scripts/build-castor-setup.py'), '--output', str(setup_output),
                     '--scratch', str(scratch/'desktop'), '--arch', args.arch,
-                    *[value for directory in args.runtime_dir for value in ('--runtime-dir',str(directory))]], check=True)
+                    *[value for directory in args.runtime_dir for value in ('--runtime-dir',str(directory))]], check=True,
+                   env=build_env)
     if sys.platform == 'darwin':
         subprocess.run(['xcodebuild','-project',str(ROOT/'Castor/Castor.xcodeproj'),'-scheme','Castor',
             '-configuration','Release','-destination','generic/platform=macOS','-derivedDataPath',str(scratch/'app'),
             'ARCHS='+args.arch,'ONLY_ACTIVE_ARCH=NO','CODE_SIGNING_ALLOWED=NO',
             'CLANG_ENABLE_CODE_COVERAGE=NO','GCC_GENERATE_DEBUGGING_SYMBOLS=NO',
             'OTHER_SWIFT_FLAGS=$(inherited) -debug-prefix-map '+str(ROOT)+'=/Castor -file-prefix-map '+str(ROOT)+'=/Castor -coverage-prefix-map '+str(ROOT)+'=/Castor',
-            'build'],check=True)
+            'build'],check=True,env=build_env)
         built = scratch/'app/Build/Products/Release/Castor.app'
         if not built.is_dir(): raise ValueError('Mac app output is missing')
         require_app_models(built)
@@ -74,9 +85,9 @@ def main():
         shutil.move(str(stage),output)
     elif sys.platform == 'win32':
         subprocess.run(['swift','build','--package-path',str(ROOT/'CastorDesktop'),'--scratch-path',str(scratch/'desktop'),
-            '-c','release','--product','CastorPet'],check=True)
+            '-c','release','--product','CastorPet'],check=True,env=build_env)
         bin_path=Path(subprocess.check_output(['swift','build','--package-path',str(ROOT/'CastorDesktop'),'--scratch-path',str(scratch/'desktop'),
-            '-c','release','--show-bin-path'],text=True).strip())
+            '-c','release','--show-bin-path'],text=True,env=build_env).strip())
         stage=scratch/'app-candidate';stage.mkdir()
         SETUP.windows_runtime(['CastorPet.exe','CastorSetup.exe'],stage,bin_path,args.runtime_dir)
         for name in ('LICENSE','THIRD_PARTY_NOTICES.md'):shutil.copy2(ROOT/name,stage/name)

@@ -1,0 +1,510 @@
+//! Unit tests for the C ABI panic policy and output-parameter contract.
+//!
+//! These compile only under `cargo test`; none of the test-only probes below
+//! are part of the release static library.
+
+use super::*;
+use crate::{gif, motion, player, raster};
+
+// --------------------------------------------------- test-only probes ---
+
+crate::castor_ffi! {
+    fn castor_test_panic() -> i32 {
+        panic!("test panic probe");
+    }
+}
+
+crate::castor_ffi! {
+    fn castor_test_panic_usize() -> usize {
+        panic!("test panic probe");
+    }
+}
+
+crate::castor_ffi! {
+    fn castor_test_panic_on_gif(handle: *mut gif::CastorGifWriter) handle(handle) -> i32 {
+        let _ = handle;
+        panic!("test gif handle panic");
+    }
+}
+
+crate::castor_ffi! {
+    fn castor_test_panic_on_motion(controller: *mut motion::CastorMotionController) handle(controller) -> i32 {
+        let _ = controller;
+        panic!("test motion handle panic");
+    }
+}
+
+crate::castor_ffi! {
+    fn castor_test_panic_on_deformer(deformer: *mut player::CastorDeformer) handle(deformer) -> i32 {
+        let _ = deformer;
+        panic!("test deformer handle panic");
+    }
+}
+
+crate::castor_ffi! {
+    fn castor_test_panic_on_rasterizer(rasterizer: *mut raster::CastorRasterizer) handle(rasterizer) -> i32 {
+        let _ = rasterizer;
+        panic!("test rasterizer handle panic");
+    }
+}
+
+crate::castor_ffi! {
+    fn castor_test_panic_on_texture(texture: *mut raster::CastorRasterTexture) handle(texture) -> i32 {
+        let _ = texture;
+        panic!("test texture handle panic");
+    }
+}
+
+// -------------------------------------------------------------- helpers ---
+
+unsafe fn new_motion_controller() -> *mut motion::CastorMotionController {
+    const IDS: [&str; 17] = [
+        "angleX",
+        "angleY",
+        "angleZ",
+        "eyeLeftOpen",
+        "eyeRightOpen",
+        "eyeBallX",
+        "eyeBallY",
+        "mouthOpen",
+        "mouthForm",
+        "bodyAngleX",
+        "bodyAngleZ",
+        "bodyY",
+        "breath",
+        "shoulderY",
+        "armLeftSway",
+        "armRightSway",
+        "touchSquash",
+    ];
+    let mut names = Vec::new();
+    for id in IDS {
+        names.extend_from_slice(id.as_bytes());
+        names.push(0);
+    }
+    let count = IDS.len();
+    let has_descriptor = vec![0u8; count];
+    let minimums = vec![0.0f32; count];
+    let maximums = vec![0.0f32; count];
+    let defaults = vec![0.0f32; count];
+    let configuration = motion::CastorMotionConfiguration {
+        seed: 1,
+        sneeze_interval: 5.0,
+        hesitation: 0.3,
+        responsiveness: 1.0,
+        idle_amplitude: 1.0,
+        blink_rate: 1.0,
+        fidget_rate: 1.0,
+        shyness: 0.4,
+        expressiveness: 1.0,
+        micro_actions_enabled: 0,
+        head_turn_gain: 1.0,
+    };
+    let mut controller: *mut motion::CastorMotionController = std::ptr::null_mut();
+    let status = motion::castor_motion_controller_create(
+        names.as_ptr(),
+        names.len(),
+        count,
+        has_descriptor.as_ptr(),
+        minimums.as_ptr(),
+        maximums.as_ptr(),
+        defaults.as_ptr(),
+        &configuration,
+        std::ptr::null(),
+        0,
+        &mut controller,
+    );
+    assert_eq!(status, CASTOR_OK);
+    assert!(!controller.is_null());
+    controller
+}
+
+fn minimal_rig_blob() -> Vec<u8> {
+    let mut blob = Vec::new();
+    blob.extend_from_slice(b"CRIG");
+    blob.extend_from_slice(&1u32.to_le_bytes());
+    blob.extend_from_slice(&0u32.to_le_bytes()); // parameter count
+    blob.extend_from_slice(&(-1i32).to_le_bytes()); // angleY index
+    blob.extend_from_slice(&1u32.to_le_bytes()); // part count
+    blob.push(0); // PartKind::Body
+    blob.extend_from_slice(&(-1i32).to_le_bytes()); // parent
+    for value in [0.0f64, 0.0, 10.0, 10.0] {
+        blob.extend_from_slice(&value.to_le_bytes());
+    }
+    for value in [0.5f32, 0.5] {
+        blob.extend_from_slice(&value.to_le_bytes());
+    }
+    blob.extend_from_slice(&1u32.to_le_bytes()); // vertex count
+    for value in [1.0f32, 2.0] {
+        blob.extend_from_slice(&value.to_le_bytes());
+    }
+    blob.extend_from_slice(&0.0f32.to_le_bytes()); // depth
+    blob.extend_from_slice(&1i64.to_le_bytes()); // columns
+    blob.extend_from_slice(&1i64.to_le_bytes()); // rows
+    blob.extend_from_slice(&0u32.to_le_bytes()); // op count
+    blob
+}
+
+// --------------------------------------------------------------- tests ---
+
+#[test]
+fn abi_version_is_one() {
+    assert_eq!(unsafe { castor_core_abi_version() }, 1);
+}
+
+#[test]
+fn version_strings_are_nul_terminated_statics() {
+    unsafe {
+        let core = castor_core_version();
+        assert!(!core.is_null());
+        assert_eq!(std::slice::from_raw_parts(core, 6), b"0.2.0\0");
+        let gif_version = gif::castor_gif_core_version();
+        assert!(!gif_version.is_null());
+        assert_eq!(std::slice::from_raw_parts(gif_version, 6), b"0.1.0\0");
+    }
+}
+
+#[test]
+fn panicking_probe_returns_fallback_instead_of_unwinding() {
+    assert_eq!(unsafe { castor_test_panic() }, CASTOR_INTERNAL_ERROR);
+    assert_eq!(unsafe { castor_test_panic_usize() }, 0);
+}
+
+#[test]
+fn gif_writer_panics_poison_handle_and_destroy_still_frees() {
+    unsafe {
+        let mut handle: *mut gif::CastorGifWriter = std::ptr::null_mut();
+        assert_eq!(gif::castor_gif_writer_create(2, 2, &mut handle), gif::CASTOR_GIF_OK);
+        assert!(!handle.is_null());
+        assert!(gif::castor_gif_writer_size(handle) > 0);
+
+        assert_eq!(castor_test_panic_on_gif(handle), CASTOR_INTERNAL_ERROR);
+        assert_eq!(gif::castor_gif_writer_size(handle), 0);
+
+        let mut data = 1usize as *mut u8;
+        let mut length = 0x1234usize;
+        assert_eq!(gif::castor_gif_writer_finish(handle, &mut data, &mut length), CASTOR_INTERNAL_ERROR);
+        assert_eq!(data as usize, 1);
+        assert_eq!(length, 0x1234);
+
+        let frame = [0u8; 2 * 2 * 4];
+        let mut preview = [0xAAu8; 2 * 2 * 4];
+        assert_eq!(
+            gif::castor_gif_writer_append(
+                handle,
+                frame.as_ptr(),
+                frame.len(),
+                5,
+                preview.as_mut_ptr(),
+                preview.len(),
+            ),
+            CASTOR_INTERNAL_ERROR
+        );
+        assert!(preview.iter().all(|&b| b == 0xAA));
+
+        // Destroy must free a poisoned handle without tripping the poison gate.
+        gif::castor_gif_writer_destroy(handle);
+    }
+}
+
+#[test]
+fn motion_controller_panics_poison_handle_and_destroy_still_frees() {
+    unsafe {
+        let controller = new_motion_controller();
+        let inputs: motion::CastorMotionInputs = std::mem::zeroed();
+        let mut values = vec![0f32; 17];
+        let mut present = vec![0u8; 17];
+
+        // Healthy handle still works through the macro.
+        assert_eq!(
+            motion::castor_motion_controller_update(
+                controller,
+                0.0,
+                &inputs,
+                values.as_mut_ptr(),
+                present.as_mut_ptr(),
+                values.len(),
+            ),
+            CASTOR_OK
+        );
+
+        assert_eq!(castor_test_panic_on_motion(controller), CASTOR_INTERNAL_ERROR);
+
+        let mut poisoned_values = vec![11.0f32; 17];
+        let mut poisoned_present = vec![0x55u8; 17];
+        assert_eq!(
+            motion::castor_motion_controller_update(
+                controller,
+                1.0,
+                &inputs,
+                poisoned_values.as_mut_ptr(),
+                poisoned_present.as_mut_ptr(),
+                poisoned_values.len(),
+            ),
+            CASTOR_INTERNAL_ERROR
+        );
+        assert!(poisoned_values.iter().all(|&v| v == 11.0));
+        assert!(poisoned_present.iter().all(|&v| v == 0x55));
+
+        assert_eq!(motion::castor_motion_controller_nod_count(controller), 0);
+        // Behavior code 0 = idle; 3 would read as "speaking", not an error.
+        assert_eq!(motion::castor_motion_controller_applied_behavior(controller), 0);
+        assert_eq!(motion::castor_motion_controller_history_count(controller), 0);
+
+        let mut kind = 77i32;
+        let mut start = 88.0f64;
+        assert_eq!(
+            motion::castor_motion_controller_history_entry(controller, 0, &mut kind, &mut start),
+            CASTOR_INTERNAL_ERROR
+        );
+        assert_eq!(kind, 77);
+        assert_eq!(start, 88.0);
+
+        motion::castor_motion_controller_request_sneeze(controller);
+        motion::castor_motion_controller_request_micro_action(controller, 1);
+
+        motion::castor_motion_controller_destroy(controller);
+    }
+}
+
+#[test]
+fn deformer_panics_poison_handle_and_destroy_still_frees() {
+    unsafe {
+        let blob = minimal_rig_blob();
+        let mut deformer: *mut player::CastorDeformer = std::ptr::null_mut();
+        assert_eq!(
+            player::castor_deformer_create(blob.as_ptr(), blob.len(), &mut deformer),
+            CASTOR_OK
+        );
+        assert!(!deformer.is_null());
+        assert_eq!(player::castor_deformer_vertex_count(deformer), 1);
+
+        let mut out = [7.0f32; 3];
+        assert_eq!(
+            player::castor_deformer_evaluate(
+                deformer,
+                std::ptr::null(),
+                0,
+                out.as_mut_ptr(),
+                out.len(),
+            ),
+            CASTOR_OK
+        );
+
+        assert_eq!(castor_test_panic_on_deformer(deformer), CASTOR_INTERNAL_ERROR);
+        assert_eq!(player::castor_deformer_vertex_count(deformer), 0);
+
+        let mut untouched = [33.0f32; 3];
+        assert_eq!(
+            player::castor_deformer_evaluate(
+                deformer,
+                std::ptr::null(),
+                0,
+                untouched.as_mut_ptr(),
+                untouched.len(),
+            ),
+            CASTOR_INTERNAL_ERROR
+        );
+        assert!(untouched.iter().all(|&v| v == 33.0));
+
+        player::castor_deformer_destroy(deformer);
+    }
+}
+
+#[test]
+fn raster_handles_panic_poison_and_destroy_still_frees() {
+    unsafe {
+        let pixels = [1.0f32, 0.0, 0.0, 1.0];
+        let mut texture: *mut raster::CastorRasterTexture = std::ptr::null_mut();
+        assert_eq!(
+            raster::castor_raster_texture_create(1, 1, pixels.as_ptr(), pixels.len(), &mut texture),
+            CASTOR_OK
+        );
+        assert!(!texture.is_null());
+
+        let mut rasterizer: *mut raster::CastorRasterizer = std::ptr::null_mut();
+        assert_eq!(raster::castor_rasterizer_create(&mut rasterizer), CASTOR_OK);
+        assert!(!rasterizer.is_null());
+
+        // Poison the texture.
+        assert_eq!(castor_test_panic_on_texture(texture), CASTOR_INTERNAL_ERROR);
+
+        let mut width = 77u32;
+        let mut height = 88u32;
+        assert_eq!(
+            raster::castor_raster_texture_size(texture, &mut width, &mut height),
+            CASTOR_INTERNAL_ERROR
+        );
+        assert_eq!((width, height), (77, 88));
+
+        let mut reduced = 1usize as *mut raster::CastorRasterTexture;
+        assert_eq!(
+            raster::castor_raster_texture_reduced(texture, 2, &mut reduced),
+            CASTOR_INTERNAL_ERROR
+        );
+        assert_eq!(reduced as usize, 1);
+
+        let poisoned_part = raster::CastorRasterPart {
+            texture,
+            opacity: 1.0,
+            screen_xyz: std::ptr::null(),
+            vertex_count: 0,
+            uvs: std::ptr::null(),
+            uv_count: 0,
+            indices: std::ptr::null(),
+            index_count: 0,
+        };
+        let mut bgra = [0xABu8; 4];
+        assert_eq!(
+            raster::castor_rasterizer_render(
+                rasterizer,
+                1,
+                1,
+                &poisoned_part,
+                1,
+                0,
+                1.0,
+                0.5,
+                0.0,
+                bgra.as_mut_ptr(),
+                bgra.len(),
+            ),
+            CASTOR_INTERNAL_ERROR
+        );
+        assert!(bgra.iter().all(|&b| b == 0xAB));
+
+        // A healthy texture still renders with the healthy rasterizer, so the
+        // rejected render did not poison the rasterizer.
+        let mut healthy_texture: *mut raster::CastorRasterTexture = std::ptr::null_mut();
+        assert_eq!(
+            raster::castor_raster_texture_create(1, 1, pixels.as_ptr(), pixels.len(), &mut healthy_texture),
+            CASTOR_OK
+        );
+        let healthy_part = raster::CastorRasterPart {
+            texture: healthy_texture,
+            opacity: 1.0,
+            screen_xyz: std::ptr::null(),
+            vertex_count: 0,
+            uvs: std::ptr::null(),
+            uv_count: 0,
+            indices: std::ptr::null(),
+            index_count: 0,
+        };
+        assert_eq!(
+            raster::castor_rasterizer_render(
+                rasterizer,
+                1,
+                1,
+                &healthy_part,
+                1,
+                0,
+                1.0,
+                0.5,
+                0.0,
+                bgra.as_mut_ptr(),
+                bgra.len(),
+            ),
+            CASTOR_OK
+        );
+
+        // Poison the rasterizer; later renders are rejected without touching output.
+        assert_eq!(castor_test_panic_on_rasterizer(rasterizer), CASTOR_INTERNAL_ERROR);
+        let mut untouched = [0xCDu8; 4];
+        assert_eq!(
+            raster::castor_rasterizer_render(
+                rasterizer,
+                1,
+                1,
+                &healthy_part,
+                1,
+                0,
+                1.0,
+                0.5,
+                0.0,
+                untouched.as_mut_ptr(),
+                untouched.len(),
+            ),
+            CASTOR_INTERNAL_ERROR
+        );
+        assert!(untouched.iter().all(|&b| b == 0xCD));
+
+        raster::castor_rasterizer_destroy(rasterizer);
+        raster::castor_raster_texture_destroy(texture);
+        raster::castor_raster_texture_destroy(healthy_texture);
+    }
+}
+
+#[test]
+fn output_parameters_untouched_on_validation_failure() {
+    unsafe {
+        let mut out_writer = 1usize as *mut gif::CastorGifWriter;
+        assert_eq!(
+            gif::castor_gif_writer_create(0, 4, &mut out_writer),
+            gif::CASTOR_GIF_INVALID_ARGUMENT
+        );
+        assert_eq!(out_writer as usize, 1);
+
+        let mut width = 77u32;
+        let mut height = 88u32;
+        assert_eq!(
+            raster::castor_raster_texture_size(std::ptr::null(), &mut width, &mut height),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!((width, height), (77, 88));
+
+        let controller = new_motion_controller();
+        let inputs: motion::CastorMotionInputs = std::mem::zeroed();
+        let mut values = [11.0f32; 17];
+        let mut present = [0x55u8; 17];
+        assert_eq!(
+            motion::castor_motion_controller_update(
+                controller,
+                0.0,
+                &inputs,
+                values.as_mut_ptr(),
+                present.as_mut_ptr(),
+                3,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(values.iter().all(|&v| v == 11.0));
+        assert!(present.iter().all(|&v| v == 0x55));
+
+        let mut kind = 77i32;
+        let mut start = 88.0f64;
+        assert_eq!(
+            motion::castor_motion_controller_history_entry(controller, 99, &mut kind, &mut start),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!((kind, start), (77, 88.0));
+        motion::castor_motion_controller_destroy(controller);
+
+        let mut out_count = 99usize;
+        let mut components = [123u64; 6];
+        assert_eq!(
+            crate::rig::castor_rig_subject_components(
+                std::ptr::null(),
+                2,
+                2,
+                components.as_mut_ptr(),
+                1,
+                &mut out_count,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(out_count, 99);
+        assert!(components.iter().all(|&v| v == 123));
+
+        let mut offsets = [9.0f32; 10];
+        assert_eq!(
+            crate::rig::castor_rig_mouth_warp_offsets(
+                std::ptr::null(),
+                1,
+                offsets.as_mut_ptr(),
+                offsets.len(),
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(offsets.iter().all(|&v| v == 9.0));
+    }
+}

@@ -1,5 +1,31 @@
 // swift-tools-version: 6.0
+import Foundation
 import PackageDescription
+
+// The Rust core is optional at build time. Stage it with
+// scripts/build-castor-core-rs.py; the rule matches Arils/Package.swift: a
+// staged library is linked, CASTOR_RUST_CORE=1 requires it and
+// CASTOR_RUST_CORE=0 keeps the pure Swift code. The C target and the static
+// library live in the Arils package (CCastorCore).
+let rustCoreEnabled: Bool = {
+    switch Context.environment["CASTOR_RUST_CORE"] {
+    case "1": return true
+    case "0": return false
+    default:
+        #if os(Windows)
+        let name = "castor_core.lib"
+        #else
+        let name = "libcastor_core.a"
+        #endif
+        let library = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("../Arils/Sources/CCastorCore/lib/\(name)")
+            .standardizedFileURL.path
+        return FileManager.default.fileExists(atPath: library)
+    }
+}()
+let rustDependency: [Target.Dependency] = rustCoreEnabled ? [.product(name: "CCastorCore", package: "Arils")] : []
+let rustSwiftSettings: [SwiftSetting] = rustCoreEnabled ? [.define("CASTOR_RUST_CORE")] : []
 
 // Shared image/layer/Quality rigging, playback and services with native shells.
 // Full feature and real-device parity remain in progress.
@@ -38,8 +64,8 @@ let package = Package(
         // CPU rasterizer into a premultiplied BGRA canvas.
         .target(
             name: "PetRuntime",
-            dependencies: ["CStbImage", "CPlatformImage", "CInstallLock", "COnnxRuntime", .product(name: "ArilsPortable", package: "Arils"), .product(name: "CastorCore", package: "CastorCore")],
-            swiftSettings: [.unsafeFlags(["-Ounchecked"], .when(configuration: .debug))]
+            dependencies: ["CStbImage", "CPlatformImage", "CInstallLock", "COnnxRuntime", .product(name: "ArilsPortable", package: "Arils"), .product(name: "CastorCore", package: "CastorCore")] + rustDependency,
+            swiftSettings: [.unsafeFlags(["-Ounchecked"], .when(configuration: .debug))] + rustSwiftSettings
         ),
 
         // The Windows shell: a layered, always-on-top window. Compiles to a
@@ -76,7 +102,8 @@ let package = Package(
         .executableTarget(name: "PetSnapshot", dependencies: ["PetRuntime"]),
         .executableTarget(name: "PetRig", dependencies: ["PetRuntime"]),
 
-        .testTarget(name: "PetRuntimeTests", dependencies: ["PetRuntime", .product(name: "ArilsPortable", package: "Arils")]),
+        .testTarget(name: "PetRuntimeTests", dependencies: ["PetRuntime", .product(name: "ArilsPortable", package: "Arils")],
+                    swiftSettings: rustSwiftSettings),
     ],
     swiftLanguageModes: [.v5]
 )

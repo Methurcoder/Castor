@@ -1,0 +1,10 @@
+[package]
+name = "castor-raster"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "CPU rasterizer for Castor's desktop pet (port of PetRuntime's PetPlayer)"
+publish = false
+
+[lib]
+crate-type = ["rlib"]

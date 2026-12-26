@@ -1,0 +1,10 @@
+[package]
+name = "castor-player"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Rig deformation for Castor (ports of ArilsPlayer's evaluators)"
+publish = false
+
+[lib]
+crate-type = ["rlib"]

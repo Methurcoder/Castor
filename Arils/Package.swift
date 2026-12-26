@@ -1,5 +1,38 @@
 // swift-tools-version: 6.0
+import Foundation
 import PackageDescription
+
+// The shared Rust core (CastorCoreRS) is optional. Stage it with
+// scripts/build-castor-core-rs.py: once the static library is staged every
+// build links it (Xcode included, which does not pass environment variables to
+// manifests). CASTOR_RUST_CORE=1 requires it and CASTOR_RUST_CORE=0 keeps the
+// Swift implementations even when it is staged. Without it nothing needs Rust.
+// Linking it only compiles the Rust branches; CoreModule.rustByDefault decides
+// which modules actually run Rust (empty in phase 0).
+let rustLibraryName: String = {
+    #if os(Windows)
+    "castor_core.lib"
+    #else
+    "libcastor_core.a"
+    #endif
+}()
+let rustLibraryPath = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent()
+    .appendingPathComponent("Sources/CCastorCore/lib/\(rustLibraryName)")
+    .path
+let rustCoreEnabled: Bool = {
+    switch Context.environment["CASTOR_RUST_CORE"] {
+    case "1": return true
+    case "0": return false
+    default: return FileManager.default.fileExists(atPath: rustLibraryPath)
+    }
+}()
+let rustDependency: [Target.Dependency] = rustCoreEnabled ? ["CCastorCore"] : []
+let rustSwiftSettings: [SwiftSetting] = rustCoreEnabled ? [.define("CASTOR_RUST_CORE")] : []
+// A Rust staticlib using std pulls in these Windows system libraries.
+let rustWindowsLibraries: [LinkerSetting] = ["ws2_32", "userenv", "bcrypt", "ntdll", "dbghelp", "psapi",
+                                             "advapi32", "ole32", "oleaut32", "uuid", "shell32"]
+    .map { .linkedLibrary($0, .when(platforms: [.windows])) }
 
 let package = Package(
     name: "Arils",
@@ -16,11 +49,11 @@ let package = Package(
         .library(name: "ArilsPortable", targets: ["ArilsCore", "ArilsMotion", "ArilsPlayer", "ArilsRigPortable", "ArilsInference", "ArilsPartInference"]),
         .executable(name: "arils-parts", targets: ["ArilsParts"]),
         .executable(name: "arils-motion-eval", targets: ["ArilsMotionEval"]),
-    ],
+    ] + (rustCoreEnabled ? [.library(name: "CCastorCore", targets: ["CCastorCore"])] : []),
     targets: [
         // Pure math, geometry, and the parameter model. No Apple framework dependencies
         // beyond Foundation/simd so it stays portable and trivially testable.
-        .target(name: "ArilsCore"),
+        .target(name: "ArilsCore", dependencies: rustDependency, swiftSettings: rustSwiftSettings),
 
         // Rig document model, deformation evaluation, and the automatic rigging pipeline
         // (subject mask, face layout estimation, layer extraction, binding synthesis).
@@ -30,10 +63,10 @@ let package = Package(
         // archive format and the deformation evaluators. Hosts that only play
         // avatars rigged elsewhere (the Windows/Linux preview) need just this
         // and ArilsMotion. ArilsRig re-exports it.
-        .target(name: "ArilsPlayer", dependencies: ["ArilsCore"]),
+        .target(name: "ArilsPlayer", dependencies: ["ArilsCore"] + rustDependency, swiftSettings: rustSwiftSettings),
         // Shared image analysis, layer extraction, binding and depth validation.
-        .target(name: "ArilsRigPortable", dependencies: ["ArilsCore", "ArilsPlayer"],
-                swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]),
+        .target(name: "ArilsRigPortable", dependencies: ["ArilsCore", "ArilsPlayer"] + rustDependency,
+                swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))] + rustSwiftSettings),
 
         // In-process anime face detector and landmark model (Core ML) plus the
         // NMS / RoIAlign / heatmap steps between the networks. The models are
@@ -89,7 +122,7 @@ let package = Package(
         // Motion generation: idle motion, blink, gaze, lip sync, petting reaction,
         // and the sway physics simulator. Depends only on ArilsCore so the motion
         // system can be reused against any rig implementation.
-        .target(name: "ArilsMotion", dependencies: ["ArilsCore"]),
+        .target(name: "ArilsMotion", dependencies: ["ArilsCore"] + rustDependency, swiftSettings: rustSwiftSettings),
 
         // Metal renderer and AppKit view. Consumes evaluated vertices from ArilsRig.
         // Shaders are compiled at runtime from source (ShaderSource.swift), so
@@ -118,12 +151,22 @@ let package = Package(
             exclude: ["BASELINE.md"]
         ),
 
-        .testTarget(name: "ArilsCoreTests", dependencies: ["ArilsCore"]),
-        .testTarget(name: "ArilsRigTests", dependencies: ["ArilsRig", "ArilsPlayer", "ArilsRigPortable"]),
+        .testTarget(name: "ArilsCoreTests", dependencies: ["ArilsCore"], swiftSettings: rustSwiftSettings),
+        .testTarget(name: "ArilsRigTests", dependencies: ["ArilsRig", "ArilsPlayer", "ArilsRigPortable"],
+                    swiftSettings: rustSwiftSettings),
         .testTarget(name: "ArilsFaceInferenceTests", dependencies: ["ArilsFaceInference", "ArilsInference"]),
         .testTarget(name: "ArilsSubjectInferenceTests", dependencies: ["ArilsSubjectInference"]),
         .testTarget(name: "ArilsPartInferenceTests", dependencies: ["ArilsPartInference", "ArilsInference", "ArilsRigPortable"]),
-        .testTarget(name: "ArilsMotionTests", dependencies: ["ArilsMotion"]),
+        .testTarget(name: "ArilsMotionTests", dependencies: ["ArilsMotion"], swiftSettings: rustSwiftSettings),
         .testTarget(name: "ArilsTests", dependencies: ["Arils"]),
-    ]
+    ] + (rustCoreEnabled ? [
+        // C headers for the single Rust static library; the archive is staged
+        // into lib/ (ignored by Git) and linked by absolute path.
+        .target(
+            name: "CCastorCore",
+            exclude: ["lib"],
+            publicHeadersPath: "include",
+            linkerSettings: [.unsafeFlags([rustLibraryPath])] + rustWindowsLibraries
+        ),
+    ] : [])
 )

@@ -1,0 +1,16 @@
+//! Character-creation image processing shared by macOS and Windows.
+//!
+//! Ports of `Arils/Sources/ArilsRigPortable`. Each function keeps the Swift
+//! floating-point order so both backends produce identical bytes.
+
+pub mod depth;
+pub mod face;
+pub mod hole_filler;
+pub mod image;
+pub mod integrity;
+pub mod layers;
+pub mod plan;
+pub mod review;
+pub mod mask_fusion;
+pub mod mask_refinement;
+pub mod subject_mask;
