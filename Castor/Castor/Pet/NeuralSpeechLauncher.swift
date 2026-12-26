@@ -36,9 +36,20 @@ final class NeuralSpeechLauncher {
         if let application, !canStop {
             for _ in 0..<25 where !application.isTerminated { try? await Task.sleep(for: .milliseconds(100)) }
         }
-        if application?.isTerminated == true { application = nil; controlFile = nil }
+        let ownHelperStillStopping = application.map { !$0.isTerminated } ?? false
+        if application?.isTerminated == true || !canStop {
+            // Never reuse a stopped/failed launch's `.stop` control file: a
+            // fresh launch below creates a new session and passes --start.
+            // If our old helper is still winding down, leave its stop file
+            // for it to consume; it removes the file when exiting.
+            pollTimer?.invalidate()
+            pollTimer = nil
+            application = nil
+            controlFile = nil
+        }
         // A helper opened elsewhere stays under its owner's control.
-        if application == nil, !NSRunningApplication.runningApplications(withBundleIdentifier: "dev.castor.neuraltts").isEmpty {
+        if !ownHelperStillStopping, application == nil,
+           !NSRunningApplication.runningApplications(withBundleIdentifier: "dev.castor.neuraltts").isEmpty {
             do { _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration); didOpenHelper = true }
             catch { launchFailed = true }
             canStop = false

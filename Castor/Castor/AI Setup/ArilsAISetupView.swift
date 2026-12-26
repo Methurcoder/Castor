@@ -215,7 +215,7 @@ struct ArilsAISetupView: View {
         imageTask=Task { @MainActor in
             do {let image=try await generation.generateUprightImage(image:sourceImage,prompt:brief);try Task.checkCancellation();correctedImage=image}
             catch is CancellationError {}
-            catch {imageError=error.localizedDescription;showPrompt=true}
+            catch {guard !Task.isCancelled else {return};imageError=error.localizedDescription;showPrompt=true}
         }
     }
     private func stopGeneration(){imageTask?.cancel();imageTask=nil;generation.cancel()}

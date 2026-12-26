@@ -34,7 +34,8 @@ public struct MascotFaceEstimator: FaceLayoutEstimating {
         Self.layout(
             bitmap: context.analysis,
             subjectMask: subjectMask,
-            scaleToOriginal: context.scaleToOriginal,
+            scaleToOriginal: context.scaleXToOriginal,
+            scaleYToOriginal: context.scaleYToOriginal,
             imageWidth: context.imageWidth,
             imageHeight: context.imageHeight
         )
@@ -85,6 +86,7 @@ public struct MascotFaceEstimator: FaceLayoutEstimating {
         bitmap: Bitmap,
         subjectMask: FloatPlane,
         scaleToOriginal: CGFloat,
+        scaleYToOriginal: CGFloat? = nil,
         imageWidth: Int,
         imageHeight: Int
     ) -> FaceLayout? {
@@ -224,11 +226,12 @@ public struct MascotFaceEstimator: FaceLayoutEstimating {
         }
 
         // --- Back to source pixels -----------------------------------------
-        let scale = scaleToOriginal
+        let scaleX = scaleToOriginal
+        let scaleY = scaleYToOriginal ?? scaleToOriginal
         let bounds = CGRect(x: 0, y: 0, width: imageWidth, height: imageHeight)
         func source(_ rect: CGRect, padding: CGFloat) -> CGRect {
-            CGRect(x: rect.minX * scale, y: rect.minY * scale, width: rect.width * scale, height: rect.height * scale)
-                .insetBy(dx: -rect.width * scale * padding, dy: -rect.height * scale * padding)
+            CGRect(x: rect.minX * scaleX, y: rect.minY * scaleY, width: rect.width * scaleX, height: rect.height * scaleY)
+                .insetBy(dx: -rect.width * scaleX * padding, dy: -rect.height * scaleY * padding)
                 .intersection(bounds)
         }
         func eyeRect(_ blob: Blob) -> CGRect {
@@ -237,10 +240,10 @@ public struct MascotFaceEstimator: FaceLayoutEstimating {
         /// Six lid points on the dot's outline, so the eye is cut to its own
         /// shape and closes to a line when it blinks.
         func lids(_ blob: Blob) -> [CGPoint] {
-            let center = CGPoint(x: (CGFloat(blob.minX) + CGFloat(blob.maxX) + 1) / 2 * scale,
-                                 y: (CGFloat(blob.minY) + CGFloat(blob.maxY) + 1) / 2 * scale)
-            let radiusX = CGFloat(blob.width) / 2 * scale
-            let radiusY = CGFloat(blob.height) / 2 * scale
+            let center = CGPoint(x: (CGFloat(blob.minX) + CGFloat(blob.maxX) + 1) / 2 * scaleX,
+                                 y: (CGFloat(blob.minY) + CGFloat(blob.maxY) + 1) / 2 * scaleY)
+            let radiusX = CGFloat(blob.width) / 2 * scaleX
+            let radiusY = CGFloat(blob.height) / 2 * scaleY
             let offsets: [CGFloat] = [-0.8, 0, 0.8]
             let upper = offsets.map { CGPoint(x: center.x + $0 * radiusX, y: center.y - radiusY * (1 - $0 * $0).squareRoot()) }
             let lower = offsets.map { CGPoint(x: center.x + $0 * radiusX, y: center.y + radiusY * (1 - $0 * $0).squareRoot()) }

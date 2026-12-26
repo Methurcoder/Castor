@@ -218,8 +218,8 @@ private func setupUI() {
     do {
         let platform=try NativeInstall.platform
         while true {
-            let options=strings.text("取得・更新\n導入済みアプリを起動\n修復（旧版を保持）\nCastor本体を削除（キャラクター・設定は保持）\nNeural TTS helperを取得・更新（任意）\nNeural TTS helperを起動\nNeural TTS helperを修復\nNeural TTS helperを削除（モデルキャッシュ保持）\nCastorの古い版を整理\nNeural TTS helperの古い版を整理\n感情モデルを取得・更新（任意）\n感情モデルを削除\n終了",
-                "Download / Update\nLaunch installed app\nRepair (keep previous version)\nRemove Castor (keep characters/settings)\nDownload / Update Neural TTS helper (optional)\nLaunch Neural TTS helper\nRepair Neural TTS helper\nRemove Neural TTS helper (keep model cache)\nClean up older Castor versions\nClean up older Neural TTS helper versions\nDownload / Update Feeling Model (optional)\nRemove Feeling Model\nExit")
+            let options=strings.text("取得・更新\n導入済みアプリを起動\n修復（旧版を保持）\nCastor本体を削除（キャラクター・設定は保持）\nNeural TTS helperを取得・更新（任意）\nNeural TTS helperを起動\nNeural TTS helperを修復\nNeural TTS helperを削除（モデルキャッシュ保持）\nCastorの古い版を整理\nNeural TTS helperの古い版を整理\n感情モデルを取得・更新（任意）\n感情モデルを削除\n3D化を取得・更新（任意）\n3D化を修復\n3D化を削除\n3D化の深度を取得・更新（任意）\n3D化の深度を修復\n3D化の深度を削除\n終了",
+                "Download / Update\nLaunch installed app\nRepair (keep previous version)\nRemove Castor (keep characters/settings)\nDownload / Update Neural TTS helper (optional)\nLaunch Neural TTS helper\nRepair Neural TTS helper\nRemove Neural TTS helper (keep model cache)\nClean up older Castor versions\nClean up older Neural TTS helper versions\nDownload / Update Feeling Model (optional)\nRemove Feeling Model\nDownload / Update 3D (optional)\nRepair 3D\nRemove 3D\nDownload / Update 3D Depth (optional)\nRepair 3D Depth\nRemove 3D Depth\nExit")
             let choice=strings.title.withCString { title in options.withCString {castor_choose_option(title,$0)} }
             if choice<0 {
                 // Never vanish silently: say what happened and where the log is.
@@ -230,9 +230,12 @@ private func setupUI() {
                 _ = body.withUnsafeBufferPointer {b in title.withUnsafeBufferPointer {MessageBoxW(nil,b.baseAddress,$0.baseAddress,0x10)}}
                 return
             }
-            if choice==0 || choice==13 {return}
+            if choice==0 || choice==19 {return}
             // Existing app/helper actions keep their indices; the app cleanup item is not a helper.
-            let component:DesktopHelperComponent?=[5,6,7,8,10].contains(choice) ? .neuralTTS : [11,12].contains(choice) ? .feelings : nil
+            let component:DesktopHelperComponent?=[5,6,7,8,10].contains(choice) ? .neuralTTS
+                : [11,12].contains(choice) ? .feelings
+                : [13,14,15].contains(choice) ? .seeThrough
+                : [16,17,18].contains(choice) ? .depth : nil
             if choice==9 || choice==10 {
                 do { try NativeInstall.pruneOldVersions(component:component); _ = show(strings.cleanupFinished) }
                 catch { _ = show(strings.cleanupFailed(error)) }
@@ -244,7 +247,7 @@ private func setupUI() {
                 else { _ = show(strings.notInstalled(component)) }
                 continue
             }
-            if choice==4 || choice==8 || choice==12 {
+            if choice==4 || choice==8 || choice==12 || choice==15 || choice==18 {
                 let confirm=show(strings.removalTitle(component)+"\n\n"+strings.removalDetail(component),
                     buttons:strings.text("削除する\nキャンセル", "Remove\nCancel"))
                 if confirm==1 {
@@ -255,7 +258,13 @@ private func setupUI() {
                 }
                 continue
             }
-            let repair=choice==3 || choice==7,state=SetupWork()
+            // 3D and its depth show the model's use restrictions before downloading.
+            if component == .seeThrough || component == .depth {
+                let title=component == .seeThrough ? strings.seeThroughConfirmTitle : strings.depthConfirmTitle
+                let detail=component == .seeThrough ? strings.seeThroughConfirmDetail : strings.depthConfirmDetail
+                guard show(title+"\n\n"+detail,buttons:strings.text("取得する\nキャンセル", "Download\nCancel"))==1 else {continue}
+            }
+            let repair=choice==3 || choice==7 || choice==14 || choice==17,state=SetupWork()
             let job=Task.detached {
                 do {
                     let (release,manifest)=try await DesktopInstaller.latest()
@@ -280,7 +289,13 @@ private func setupUI() {
                     _ = show(strings.text("ショートカットを作れませんでした。既存の同名項目は保持しています。この導入アプリの起動ボタンから\(component == nil ? "Castor" : "Neural TTS helper")を開けます。",
                         "A shortcut could not be created. An existing item with the same name was kept. Use this installer's Launch button to open \(component == nil ? "Castor" : "the Neural TTS helper")."), buttons:strings.text("続ける", "Continue"))
                 }
-                if component == .feelings { _ = show(strings.feelingsInstalled(app.version)); continue }
+                if component == .feelings || component == .seeThrough || component == .depth {
+                    let message=component == .feelings ? strings.feelingsInstalled(app.version)
+                        : component == .seeThrough ? strings.seeThroughInstalled(app.version)
+                        : strings.depthInstalled(app.version)
+                    _ = show(message)
+                    continue
+                }
                 let message=component == nil
                     ? strings.text("Castor \(app.version)を導入しました。初回にはSmartScreenの確認が出る場合があります。", "Castor \(app.version) was installed. SmartScreen may show a warning on first launch.")
                     : strings.text("Neural TTS helper \(app.version)を導入しました。モデルはhelper画面で任意に取得します。初回にはSmartScreenの確認が出る場合があります。", "Neural TTS helper \(app.version) was installed. Models can optionally be downloaded from the helper UI. SmartScreen may show a warning on first launch.")

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -431,6 +432,19 @@ class DistributionTests(unittest.TestCase):
                     self.assertNotIn('CastorPet.exe',z.namelist())
                     self.assertIn(f'{release.SETUP_WINDOW}/index.html',z.namelist())
 
+    def test_mac_setup_payload_rejects_local_home_path(self):
+        setup_mac = self.base/'CastorSetup.app'
+        (setup_mac/'Contents/MacOS').mkdir(parents=True)
+        (setup_mac/'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleExecutable':'CastorSetup'}))
+        binary = setup_mac/'Contents/MacOS/CastorSetup'
+        home = '/Users/private-builder'
+        binary.write_bytes(struct.pack('<II', 0xfeedfacf, 0x0100000c) + b'code' + (home+'/CastorSetup').encode() + b'code')
+        binary.chmod(0o755)
+        with mock.patch.dict(os.environ, {'HOME': home}):
+            with self.assertRaisesRegex(ValueError, 'Local home path'):
+                release.prepare(self.output, 'local-test', {'macos_arm64': self.mac}, {'macos_arm64': setup_mac})
+        self.assertFalse(self.output.exists())
+
     def test_installers_are_checked_named_and_hashed(self):
         dmg = self.base/'Castor.dmg'
         dmg.write_bytes(b'image' * 200 + b'koly' + bytes(508))
@@ -634,9 +648,49 @@ class DistributionTests(unittest.TestCase):
         self.run_mac(keeps_link=True)
         self.assertEqual(os.readlink(link), str(elsewhere))
 
-    def run_mac(self, corrupt=False, existing=False, keeps_link=False):
-        self.setup_release(corrupt)
+    @unittest.skipUnless(sys.platform == 'darwin', 'Native macOS launcher requires macOS')
+    def test_mac_replaces_a_relative_link_to_an_older_version(self):
+        # Older links may store the target relative to ~/Applications, and the
+        # old version folder may already be gone.
+        apps = self.base/'home/Applications'
+        apps.mkdir(parents=True)
+        link = apps/'Castor.app'
+        link.symlink_to('Castor-v1.0.0-macos_arm64/Castor.app')
+        self.run_mac()
+        target = self.home/'Library/Application Support/Castor/Versions/Castor-local-test-macos_arm64'
+        self.assertEqual(os.readlink(link), str(target/'Castor.app'))
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'Native macOS launcher requires macOS')
+    def test_mac_replaces_a_relative_link_into_the_versions_folder(self):
+        apps = self.base/'home/Applications'
+        apps.mkdir(parents=True)
+        link = apps/'Castor.app'
+        link.symlink_to('../Library/Application Support/Castor/Versions/Castor-v0.9-macos_arm64/Castor.app')
+        self.run_mac()
+        target = self.home/'Library/Application Support/Castor/Versions/Castor-local-test-macos_arm64'
+        self.assertEqual(os.readlink(link), str(target/'Castor.app'))
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'Native macOS launcher requires macOS')
+    def test_mac_failed_copy_leaves_no_partial_install_and_can_retry(self):
+        self.setup_release()
+        result = self.invoke_mac(self.mac_binaries(fail_copy=True))
+        self.assertNotEqual(result.returncode, 0, result.stdout+result.stderr)
+        base = self.home/'Library/Application Support/Castor/Versions'
+        target = base/'Castor-local-test-macos_arm64'
+        # No partial target and no staging folder from the interrupted copy.
+        self.assertFalse(target.exists())
+        self.assertEqual(list(base.iterdir()), [])
+        self.assertFalse((self.home/'Applications/Castor.app').exists())
+        # The next run installs the same version instead of reporting it installed.
+        result = self.invoke_mac(self.mac_binaries())
+        self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+        self.assertTrue((target/'Castor.app/Contents/MacOS/Castor').is_file())
+        self.assertEqual(os.readlink(self.home/'Applications/Castor.app'), str(target/'Castor.app'))
+
+    def mac_binaries(self, fail_copy=False):
         binaries = self.base/'bin'
+        if binaries.exists():
+            shutil.rmtree(binaries)
         binaries.mkdir()
         for name, body in {'uname': 'echo Darwin', 'sw_vers': 'echo 26.5',
                            'sysctl': 'echo 1', 'open': 'exit 0'}.items():
@@ -652,18 +706,34 @@ with open(os.environ['TEST_LOG'],'a') as f: f.write(name+'\\n')
 shutil.copyfile(Path(os.environ['TEST_RELEASE'])/name, args[args.index('-o')+1])
 ''')
         curl.chmod(0o755)
+        if fail_copy:
+            cp = binaries/'cp'
+            cp.write_text('#!/bin/sh\nfor last; do :; done\nmkdir -p "$last"\nprintf partial > "$last/partial"\nexit 1\n')
+            cp.chmod(0o755)
+        return binaries
+
+    def invoke_mac(self, binaries):
+        tmp = self.base/'tmp'
+        tmp.mkdir(exist_ok=True)
+        env = dict(os.environ, HOME=str(self.home), TMPDIR=str(tmp), PATH=str(binaries)+':/usr/bin:/bin:/usr/sbin',
+                   TEST_LOG=str(self.log), TEST_RELEASE=str(self.output))
+        result = subprocess.run(['/bin/bash', str(ROOT/'download/Castor-Download.command')], env=env, capture_output=True, text=True)
+        self.assertFalse(any(tmp.iterdir()), result.stdout+result.stderr)
+        base = self.home/'Library/Application Support/Castor/Versions'
+        if base.exists():
+            self.assertFalse(any(p.name.startswith('.castor-stage') for p in base.iterdir()), result.stdout+result.stderr)
+        return result
+
+    def run_mac(self, corrupt=False, existing=False, keeps_link=False):
+        self.setup_release(corrupt)
+        binaries = self.mac_binaries()
         target = self.home/'Library/Application Support/Castor/Versions/Castor-local-test-macos_arm64'
         apps = self.home/'Applications'
         if existing:
             target.mkdir(parents=True)
             (target/'keep').write_text('existing')
-        tmp = self.base/'tmp'
-        tmp.mkdir()
-        env = dict(os.environ, HOME=str(self.home), TMPDIR=str(tmp), PATH=str(binaries)+':/usr/bin:/bin:/usr/sbin',
-                   TEST_LOG=str(self.log), TEST_RELEASE=str(self.output))
-        result = subprocess.run(['/bin/bash', str(ROOT/'download/Castor-Download.command')], env=env, capture_output=True, text=True)
+        result = self.invoke_mac(binaries)
         self.assertEqual(result.returncode == 0, not (corrupt or existing), result.stdout+result.stderr)
-        self.assertFalse(any(tmp.iterdir()))
         self.assertNotIn('windows', self.log.read_text())
         if corrupt:
             self.assertFalse(target.exists())

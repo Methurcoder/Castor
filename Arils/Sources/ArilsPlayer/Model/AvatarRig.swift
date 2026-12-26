@@ -110,6 +110,22 @@ public struct ValidatedPoseLimits: Codable, Equatable, Sendable {
     private static func finiteMaximum(_ value: Float) -> Float {
         value.isFinite ? max(value, 0) : 0
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case minimumYawDegrees, maximumYawDegrees, minimumPitchDegrees, maximumPitchDegrees
+    }
+
+    /// Decode through the sanitizing initializer so a legacy/crafted archive
+    /// can never introduce inverted, negative-maximum or non-finite limits.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            minimumYawDegrees: try container.decode(Float.self, forKey: .minimumYawDegrees),
+            maximumYawDegrees: try container.decode(Float.self, forKey: .maximumYawDegrees),
+            minimumPitchDegrees: try container.decode(Float.self, forKey: .minimumPitchDegrees),
+            maximumPitchDegrees: try container.decode(Float.self, forKey: .maximumPitchDegrees)
+        )
+    }
 }
 
 /// The complete, serializable rig document: everything needed to animate a

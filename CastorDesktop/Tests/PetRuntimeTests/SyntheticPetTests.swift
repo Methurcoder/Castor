@@ -1,7 +1,7 @@
 import ArilsCore
 import ArilsPlayer
 import Foundation
-import PetRuntime
+@testable import PetRuntime
 import Testing
 
 /// Small deterministic PNG and rig: no personal pet, Apple frameworks or filesystem search.
@@ -48,6 +48,17 @@ func syntheticArchive() throws -> AvatarArchive {
     player.parameterOverrides = [.angleX: 20]
     player.render(into: &turned, time: 0)
     #expect(normal.bgra != turned.bgra)
+}
+
+@Test func failedTextureDecodeIsNotRetriedEveryFrame() throws {
+    var archive = try syntheticArchive()
+    archive.texturePNGs["head"] = Data([1, 2, 3])
+    let player = PetPlayer(archive: archive)
+    var canvas = PetCanvas(width: 130, height: 170)
+    player.render(into: &canvas, time: 0)
+    #expect(player.texturePreparationCount == 1)
+    for i in 1...5 { player.render(into: &canvas, time: Double(i) * 0.1) }
+    #expect(player.texturePreparationCount == 1)
 }
 
 @Test func rejectsCorruptedSavedArchive() throws {

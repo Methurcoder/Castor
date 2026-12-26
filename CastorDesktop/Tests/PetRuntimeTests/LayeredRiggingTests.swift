@@ -75,3 +75,31 @@ private var confirmedMarkers: PortableFaceLayout {
     #expect(decoded.rgba[3] == 128 && decoded.rgba[7] == 0)
     #expect(abs(Int(decoded.rgba[0]) - 200) <= 1)
 }
+
+@Test func reviewPreviewIsBoundedAndKeepsShapeAndEdgeColours() async throws {
+    // Five times the fixture, moved off the edge (735 x 980) so that shrinking
+    // it mixes outline pixels instead of landing exactly on them.
+    let small = try layeredFixture(), k = 5, width = 735, height = 980
+    var rgba = [UInt8](repeating: 0, count: width * height * 4)
+    for y in 0..<small.height * k { for x in 0..<small.width * k {
+        let from = (y / k * small.width + x / k) * 4, to = ((y + 7) * width + x + 7) * 4
+        for c in 0..<4 { rgba[to + c] = small.rgba[from + c] }
+    }}
+    let large = try PortableRigImage(width: width, height: height, rgba: rgba)
+    let prepared = try await LayeredRigging.prepare(large)
+    let shown = try PortableRigImage(png: LayeredRigging.previewPNG(prepared))
+    #expect(shown.width == 576 && shown.height == 768)
+    // Markers are placed in the full picture's pixels, so only the preview shrinks.
+    #expect(prepared.source.width == width && prepared.source.height == height)
+    // Half-covered outline pixels keep the skin's colour (217, 166, 140): mixing
+    // in the transparent black around it would draw a dark line.
+    var outline = 0
+    for i in stride(from: 0, to: shown.rgba.count, by: 4) where (30..<225).contains(shown.rgba[i + 3]) {
+        outline += 1
+        #expect(abs(Int(shown.rgba[i]) - 217) <= 4 && abs(Int(shown.rgba[i + 1]) - 166) <= 4)
+    }
+    #expect(outline > 100, "the fixture has no mixed outline pixels: \(outline)")
+    // A picture that already fits is shown as it is.
+    let same = try await PortableRigImage(png: LayeredRigging.previewPNG(LayeredRigging.prepare(small)))
+    #expect(same.width == small.width && same.height == small.height)
+}

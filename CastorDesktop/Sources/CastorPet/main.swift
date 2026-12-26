@@ -544,7 +544,7 @@ private func replaceOtherVersion(_ running: HWND) -> Bool {
     guard QueryFullProcessImageNameW(process, 0, &theirs, &theirLength), ourLength > 0 else { return false }
     let theirPath = String(decoding: theirs.prefix(Int(theirLength)), as: UTF16.self).lowercased()
     let ourPath = String(decoding: ours.prefix(Int(ourLength)), as: UTF16.self).lowercased()
-    guard theirPath != ourPath else { return false }
+    guard theirPath != ourPath, theirPath.hasSuffix("\\castorpet.exe") else { return false }
     _ = PostMessageW(running, 0x0010 /* WM_CLOSE */, 0, 0)
     return WaitForSingleObject(process, 8000) == 0 /* WAIT_OBJECT_0 */
 }

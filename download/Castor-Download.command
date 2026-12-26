@@ -4,7 +4,7 @@ set -euo pipefail
 repo='Methurcoder/Castor'
 fail() { printf '\nCastor: %s\n' "$1" >&2; exit 1; }
 auth_hint=false
-trap 'status=$?; [ -z "${work:-}" ] || rm -rf "$work"; if [ "$status" -ne 0 ] && $auth_hint; then printf "Releaseがない、または非公開の場合は、アクセス権と gh auth login を確認してください。\n" >&2; fi' EXIT
+trap 'status=$?; [ -z "${work:-}" ] || rm -rf "$work"; [ -z "${stage:-}" ] || rm -rf "$stage"; if [ "$status" -ne 0 ] && $auth_hint; then printf "Releaseがない、または非公開の場合は、アクセス権と gh auth login を確認してください。\n" >&2; fi' EXIT
 [ "$(uname -s)" = Darwin ] || fail 'This launcher is for macOS.'
 version_os=$(sw_vers -productVersion)
 major=${version_os%%.*}; rest=${version_os#*.}; minor=${rest%%.*}
@@ -98,16 +98,59 @@ base="$HOME/Library/Application Support/Castor/Versions"
 apps="$HOME/Applications"
 mkdir -p "$base" "$apps"
 target="$base/Castor-$version-$platform"
-# Atomic directory reservation prevents replacing an existing install.
-mkdir "$target" || fail 'That version is already installed. The existing folder was kept.'
-cp -R "$work/app/." "$target/"
+# Refuse to replace an existing install, complete or left behind.
+if [ -e "$target" ] || [ -L "$target" ]; then
+    fail 'That version is already installed. The existing folder was kept.'
+fi
+# Stage on the same volume as the final folder, then move it into place with
+# one rename. An interrupted or failed copy leaves no partial install behind.
+stage=$(mktemp -d "$base/.castor-stage.XXXXXXXX") || fail 'Could not prepare the install folder.'
+cp -R "$work/app/." "$stage/" || fail 'Could not copy Castor.app into the install folder.'
+if [ -e "$target" ] || [ -L "$target" ]; then
+    fail 'That version is already installed. The existing folder was kept.'
+fi
+mv "$stage" "$target" || fail 'Could not finish installing Castor. The existing folder was kept.'
+stage=''
 printf 'Installed: %s\n' "$target"
 link="$apps/Castor.app"
+# Resolve relative link targets against the link's folder (for example
+# Castor-v1.0.0-macos_arm64/Castor.app), without requiring the old version
+# to still exist, and resolve "." / ".." lexically.
+resolve_path() {
+    local path=$1 part result=''
+    local -a parts=()
+    IFS=/ read -r -a parts <<< "$path"
+    for part in "${parts[@]}"; do
+        case "$part" in
+            ''|.) ;;
+            ..) if [ -n "$result" ]; then result=${result%/*}; fi ;;
+            *) if [ -n "$result" ]; then result="$result/$part"; else result="/$part"; fi ;;
+        esac
+    done
+    printf '%s\n' "${result:-/}"
+}
 # Replace only a link to a Castor version folder (here or where older
 # versions were kept); a copy of the app or any other item stays.
 ours=false
 if [ -L "$link" ]; then
-    case "$(readlink "$link")" in "$base"/Castor-*/Castor.app|"$apps"/Castor-*/Castor.app) ours=true;; esac
+    dest=$(readlink "$link")
+    case "$dest" in
+        /*) ;;
+        *) dest="$apps/$dest" ;;
+    esac
+    dest=$(resolve_path "$dest")
+    parent=$(dirname "$dest")
+    name=$(basename "$dest")
+    folder=$(basename "$parent")
+    holder=$(dirname "$parent")
+    if [ "$name" = "Castor.app" ]; then
+        case "$folder" in
+            Castor-*)
+                case "$holder" in
+                    "$base"|"$apps") ours=true ;;
+                esac ;;
+        esac
+    fi
 fi
 if $ours || { [ ! -e "$link" ] && [ ! -L "$link" ]; }; then
     ln -sfh "$target/Castor.app" "$link"

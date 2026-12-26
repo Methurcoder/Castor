@@ -82,6 +82,20 @@ public struct PortablePetLibrary {
         return URL(fileURLWithPath: path)
     }
 
+    /// The pet to show at startup: the last selected pet while its file still
+    /// loads, then `CastorPet.json` in `root`, then `legacy`. A missing, stale
+    /// or damaged selection is skipped so it never blocks startup.
+    public func startupPet(legacy: URL? = nil) -> URL? {
+        func loadable(_ url: URL) -> Bool {
+            FileManager.default.fileExists(atPath: url.path) && (try? PetSource.loadAsset(contentsOf: url)) != nil
+        }
+        if let selected = try? selectedFile(), loadable(selected) { return selected }
+        let saved = root.appendingPathComponent("CastorPet.json")
+        if loadable(saved) { return saved }
+        if let legacy, loadable(legacy) { return legacy }
+        return nil
+    }
+
     public func remember(_ url: URL) throws {
         // Validate before changing the selection. Existing selection survives failure.
         _ = try PetSource.loadAsset(contentsOf: url)

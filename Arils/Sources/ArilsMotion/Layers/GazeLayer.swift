@@ -103,9 +103,12 @@ public final class GazeLayer: MotionLayer {
         let time = context.time
         let dt = context.deltaTime
         let behavior = context.inputs.effectiveBehavior
+        let pointer: SIMD2<Float>? = context.inputs.pointer.flatMap { point in
+            point.x.isFinite && point.y.isFinite ? point : nil
+        }
 
-        updateInterest(pointer: context.inputs.pointer, time: time, deltaTime: dt)
-        let attending = context.inputs.pointer != nil && interest > 0.12
+        updateInterest(pointer: pointer, time: time, deltaTime: dt)
+        let attending = pointer != nil && interest > 0.12
 
         // --- Glances posted by other layers -----------------------------
         if let latest = cues.glanceRequests.last {
@@ -133,7 +136,7 @@ public final class GazeLayer: MotionLayer {
         // --- Target selection -------------------------------------------
         var target = baseTarget(
             behavior: behavior,
-            pointer: attending ? context.inputs.pointer : nil,
+            pointer: attending ? pointer : nil,
             time: time
         )
         if let active = glance, time >= active.start {
@@ -210,6 +213,7 @@ public final class GazeLayer: MotionLayer {
         } else {
             interest -= dt * 0.8
             lastPointer = nil
+            pointerStillSince = nil
         }
         interest = Interpolation.clamp(interest, 0...1)
     }

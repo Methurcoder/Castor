@@ -7,12 +7,19 @@ public struct RigLayerBuild: Sendable {
     public let plan: PartPlan
     public let layers: [String: Bitmap]
     public let alphaCoverage: [String: FloatPlane]
+    /// When the source was estimated from an opaque background, the matte
+    /// cleaned/unmixed picture with the same capped alpha as the standard
+    /// layers. Later per-part passes (Parallax) sample this rather than the
+    /// raw source so background gaps and colour fringe do not return.
+    public let cleanedSource: Bitmap?
 
-    public init(rig: AvatarRig, plan: PartPlan, layers: [String: Bitmap], alphaCoverage: [String: FloatPlane]) {
+    public init(rig: AvatarRig, plan: PartPlan, layers: [String: Bitmap], alphaCoverage: [String: FloatPlane],
+                cleanedSource: Bitmap? = nil) {
         self.rig = rig
         self.plan = plan
         self.layers = layers
         self.alphaCoverage = alphaCoverage
+        self.cleanedSource = cleanedSource
     }
 
     public func archive(encoding: (Bitmap) throws -> Data) throws -> AvatarArchive {
@@ -37,10 +44,20 @@ public enum RigLayerBuilder {
                              poseSweep: PoseSweepPlan = .supportedHead) -> RigLayerBuild {
         // An estimated cut-out of a picture on a background loses the gaps
         // and the colour fringe the background leaves behind.
-        let (source, extractionMask) = maskIsAuthoritative
-            ? (source, extractionMask)
-            : MatteCleanup.apply(source: source, mask: extractionMask, plan: plan)
-        let cut = LayerFactory.extract(source: source, subjectMask: extractionMask, plan: plan,
+        let preparedSource: Bitmap
+        let preparedMask: FloatPlane
+        let cleanedSource: Bitmap?
+        if maskIsAuthoritative {
+            preparedSource = source
+            preparedMask = extractionMask
+            cleanedSource = nil
+        } else {
+            let cleaned = MatteCleanup.apply(source: source, mask: extractionMask, plan: plan)
+            preparedSource = cleaned.source
+            preparedMask = cleaned.mask
+            cleanedSource = Self.sourceBakingCleanedMask(cleaned.source, mask: cleaned.mask)
+        }
+        let cut = LayerFactory.extract(source: preparedSource, subjectMask: preparedMask, plan: plan,
                                        sharpenMaskEdges: !maskIsAuthoritative, inpaintedSource: inpaintedSource)
         var layers = ["body": cut.body, "neckSeam": cut.neckSeam, "head": cut.head,
                       "eyeLeft": cut.eyeLeft, "eyeRight": cut.eyeRight, "mouth": cut.mouth,
@@ -60,7 +77,30 @@ public enum RigLayerBuilder {
         var rig = BindingSynthesizer.makeRig(plan: plan)
         rig.validatedPoseLimits = PoseSweepValidator.validate(rig: rig, plan: poseSweep,
                                                              alphaCoverageByPartID: alpha).validatedPoseLimits
-        return RigLayerBuild(rig: rig, plan: plan, layers: layers, alphaCoverage: alpha)
+        return RigLayerBuild(rig: rig, plan: plan, layers: layers, alphaCoverage: alpha, cleanedSource: cleanedSource)
+    }
+
+    /// Bakes the decoded mask (including the edge sharpening `extract` uses)
+    /// into premultiplied source pixels so a later pass that only receives a
+    /// `Bitmap` sees the same coverage as the cut layers.
+    private static func sourceBakingCleanedMask(_ source: Bitmap, mask: FloatPlane) -> Bitmap {
+        guard mask.width == source.width, mask.height == source.height else { return source }
+        var result = source
+        for y in 0..<source.height {
+            for x in 0..<source.width {
+                let i = (y * source.width + x) * 4
+                let oldAlpha = Float(result.pixels[i + 3]) / 255
+                guard oldAlpha > 0 else { continue }
+                let sharpened = Interpolation.smoothstep(0.55, 0.9, mask[x, y])
+                let newAlpha = min(oldAlpha, min(max(sharpened, 0), 1))
+                guard newAlpha < oldAlpha else { continue }
+                let factor = newAlpha / oldAlpha
+                for c in 0..<4 {
+                    result.pixels[i + c] = UInt8((Float(result.pixels[i + c]) * factor).rounded())
+                }
+            }
+        }
+        return result
     }
 
     /// Adds the same front depth rig used by the Mac Quality pipeline. The

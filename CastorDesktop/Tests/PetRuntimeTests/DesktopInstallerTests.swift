@@ -426,6 +426,48 @@ private let baseFiles=["CastorPet.exe":Data("pet v1".utf8),"swiftCore.dll":Data(
     #expect(app.files==changed.mapValues { PackageIntegrity.sha256($0) })
 }
 
+@Test func cancelledInventoryFetchIsCancellationNotFullPackageFallback() async throws {
+    let failures: [Error] = [URLError(.cancelled), DesktopInstaller.InstallError.downloadFailed(0)]
+    for (index, failure) in failures.enumerated() {
+        let root = updateRoot("inventory-cancel-\(index)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try UpdateFixture(version: "v1", files: baseFiles)
+        let log = DownloadLog()
+        do {
+            _ = try await DesktopInstaller.install(root: root, release: fixture.release, manifest: fixture.manifest,
+                platform: "windows_x86_64", extract: updateExtract([fixture]), stamp: { _ in },
+                download: { url, _ in
+                    log.add(url.lastPathComponent)
+                    throw failure
+                })
+            Issue.record("A cancelled inventory fetch must not install")
+        } catch is CancellationError {
+        } catch {
+            Issue.record("Expected CancellationError, got \(error)")
+        }
+        // The full package was never requested as a fallback.
+        #expect(log.all == ["Castor-v1-windows_x86_64.files.json"])
+    }
+}
+
+@Test func failedInventoryFetchStillFallsBackToTheFullPackage() async throws {
+    let root = updateRoot("inventory-fallback");defer {try? FileManager.default.removeItem(at:root)}
+    let fixture = try UpdateFixture(version: "v1", files: baseFiles)
+    let log = DownloadLog()
+    let download = updateDownload([fixture], log: log)
+    let app = try await DesktopInstaller.install(root: root, release: fixture.release, manifest: fixture.manifest,
+        platform: "windows_x86_64", extract: updateExtract([fixture]), stamp: { _ in },
+        download: { url, to in
+            if url.lastPathComponent.hasSuffix(".files.json") {
+                log.add(url.lastPathComponent)
+                throw URLError(.timedOut)
+            }
+            try await download(url, to)
+        })
+    #expect(log.all == ["Castor-v1-windows_x86_64.files.json", "Castor-v1-windows_x86_64.zip"])
+    #expect(app.version == "v1")
+}
+
 private let macExecutable="Castor.app/Contents/MacOS/Castor"
 private let macFiles=[macExecutable:Data("app v1".utf8),"Castor.app/Contents/Info.plist":Data("plist v1".utf8)]
 

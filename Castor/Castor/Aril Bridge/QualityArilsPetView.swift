@@ -29,7 +29,10 @@ struct QualityArilsPetView: View {
     var body: some View {
         ZStack {
             if let engine {
+                // Tie the Metal view to this engine instance so rebuilding
+                // the engine after a settings toggle creates a new view.
                 QualityAvatarView(engine: engine)
+                    .id(ObjectIdentifier(engine))
             } else if loadFailed {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.system(size: 24))
@@ -63,6 +66,7 @@ struct QualityArilsPetView: View {
     }
 
     private func loadEngine() {
+        loadFailed = false
         do {
             let loaded = try QualityCharacterEngine(
                 archiveData: archiveData,
@@ -74,6 +78,7 @@ struct QualityArilsPetView: View {
             loaded.onTap = onTap
             engine = loaded
         } catch {
+            engine = nil
             loadFailed = true
         }
     }

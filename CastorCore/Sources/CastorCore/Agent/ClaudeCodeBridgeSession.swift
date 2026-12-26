@@ -75,6 +75,7 @@ public final class ClaudeCodeBridgeSession {
     private var deltaHandler: ((String) -> Void)?
     private var statusHandler: ((String) -> Void)?
     private var approvalHandler: ((ClaudeCodeApprovalRequest?) -> Void)?
+    private let urlSession: URLSession
 
     public nonisolated static func isAllowedBridgeURL(_ value: String) -> Bool {
         guard let components = URLComponents(string: value),
@@ -100,6 +101,7 @@ public final class ClaudeCodeBridgeSession {
         onStatus: @escaping (String) -> Void,
         onApproval: @escaping (ClaudeCodeApprovalRequest?) -> Void
     ) async throws -> String {
+        try Task.checkCancellation()
         guard let baseURL = URL(string: bridgeURL),
               baseURL.scheme == "http" || baseURL.scheme == "https" else {
             throw ClaudeCodeBridgeError.invalidBridgeURL
@@ -125,25 +127,35 @@ public final class ClaudeCodeBridgeSession {
         activeTurnID = turnID
         activeBridgeURL = baseURL
 
-        return try await withTaskCancellationHandler {
-            defer {
-                if activeTurnID == turnID {
-                    activeTurnID = nil
-                    pendingApproval = nil
-                    approvalHandler?(nil)
+        do {
+            return try await withTaskCancellationHandler {
+                defer {
+                    if activeTurnID == turnID {
+                        activeTurnID = nil
+                        pendingApproval = nil
+                        approvalHandler?(nil)
+                    }
+                }
+                return try await performTurn(
+                    turnID: turnID,
+                    prompt: prompt,
+                    baseURL: baseURL,
+                    workspacePath: trimmedWorkspace,
+                    personalityInstruction: personalityInstruction
+                )
+            } onCancel: {
+                Task { @MainActor [weak self] in
+                    await self?.cancelTurn(turnID: turnID, baseURL: baseURL)
                 }
             }
-            return try await performTurn(
-                turnID: turnID,
-                prompt: prompt,
-                baseURL: baseURL,
-                workspacePath: trimmedWorkspace,
-                personalityInstruction: personalityInstruction
-            )
-        } onCancel: {
-            Task { @MainActor [weak self] in
-                await self?.cancelTurn(turnID: turnID, baseURL: baseURL)
+        } catch {
+            // A cancelled turn can end with a cleanly closed stream or a
+            // transport error ("cancelled"); report it as cancellation so
+            // callers do not show a failure when the user pressed Stop.
+            if error is CancellationError || Task.isCancelled {
+                throw CancellationError()
             }
+            throw error
         }
     }
 
@@ -159,7 +171,7 @@ public final class ClaudeCodeBridgeSession {
         urlRequest.httpBody = try JSONEncoder().encode(
             ApprovalResponse(turnID: request.turnID, approved: approved)
         )
-        let (data, response) = try await URLSession.shared.data(for: urlRequest)
+        let (data, response) = try await urlSession.data(for: urlRequest)
         try Self.validateHTTPResponse(response, data: data)
         pendingApproval = nil
         approvalHandler?(nil)
@@ -217,11 +229,11 @@ public final class ClaudeCodeBridgeSession {
         )
 
         statusHandler?("Connecting to Claude Code bridge...")
-        try await Self.checkBridgeIsRunning(baseURL)
+        try await Self.checkBridgeIsRunning(baseURL, session: urlSession)
         let lines: AsyncThrowingStream<String, Error>
         let response: URLResponse
         do {
-            (lines, response) = try await HTTPLineStream.lines(for: request)
+            (lines, response) = try await HTTPLineStream.lines(for: request, session: urlSession)
         } catch where ClaudeCodeBridgeError.isNotRunning(error) {
             throw ClaudeCodeBridgeError.bridgeNotRunning
         }
@@ -290,6 +302,10 @@ public final class ClaudeCodeBridgeSession {
             }
         }
 
+        // A cancelled turn's stream may finish normally (the bridge closes the
+        // response on cancel) without a result event. That is cancellation,
+        // not a dropped connection.
+        try Task.checkCancellation()
         guard receivedResult else {
             throw ClaudeCodeBridgeError.disconnected("The Claude Code bridge connection closed before the turn completed.")
         }
@@ -301,7 +317,7 @@ public final class ClaudeCodeBridgeSession {
         request.httpMethod = "POST"
         request.httpBody = Data("{}".utf8)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        _ = try? await URLSession.shared.data(for: request)
+        _ = try? await urlSession.data(for: request)
     }
 
     private static func approvalTitle(for toolName: String) -> String {
@@ -338,7 +354,13 @@ public final class ClaudeCodeBridgeSession {
         (try? JSONDecoder().decode(BridgeErrorResponse.self, from: data))?.error
     }
 
-    public init() {}
+    public init() {
+        urlSession = .shared
+    }
+
+    init(session: URLSession) {
+        urlSession = session
+    }
 }
 
 private struct TurnRequest: Encodable {

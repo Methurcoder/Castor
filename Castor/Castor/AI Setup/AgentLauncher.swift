@@ -75,10 +75,18 @@ final class AgentLauncher {
         configuration.addsToRecentItems = false
         configuration.createsNewApplicationInstance = true
         do {
-            _ = try await NSWorkspace.shared.openApplication(at: helper, configuration: configuration)
-            guard generation == restartGeneration else { return }
+            let launched = try await NSWorkspace.shared.openApplication(at: helper, configuration: configuration)
+            guard generation == restartGeneration else {
+                // A newer restart (for example turning the service off) ran
+                // while this launch was in flight. Stop only the helper this
+                // launch started so it cannot outlive the stale generation,
+                // without touching a helper the newer generation launched.
+                await stop(launched)
+                return
+            }
             startPolling()
         } catch {
+            guard generation == restartGeneration else { return }
             launchError = "Could not open the agent launcher: \(error.localizedDescription)"
         }
     }
@@ -93,6 +101,15 @@ final class AgentLauncher {
             try? await Task.sleep(for: .milliseconds(75))
         }
         for app in running where !app.isTerminated { app.forceTerminate() }
+    }
+
+    private func stop(_ app: NSRunningApplication) async {
+        guard !app.isTerminated else { return }
+        app.terminate()
+        for _ in 0..<40 where !app.isTerminated {
+            try? await Task.sleep(for: .milliseconds(75))
+        }
+        if !app.isTerminated { app.forceTerminate() }
     }
 
     func stopHelperBeforeQuit() {

@@ -41,11 +41,10 @@ enum WindowsRiggingFlow {
 
     static func defaultPet() throws -> URL? {
         let root = try directory
-        if let selected = try PortablePetLibrary(root: root).selectedFile() { return selected }
-        let saved = root.appendingPathComponent("CastorPet.json")
-        if FileManager.default.fileExists(atPath: saved.path) { return saved }
         let legacy = PetSource.defaultFileURL(in: URL(fileURLWithPath: FileManager.default.currentDirectoryPath))
-        return FileManager.default.fileExists(atPath: legacy.path) ? legacy : nil
+        // A missing, stale or damaged LastPet.json falls back to CastorPet.json,
+        // the legacy default, or first-run creation instead of failing startup.
+        return PortablePetLibrary(root: root).startupPet(legacy: legacy)
     }
 
     static func remember(_ url: URL) throws {

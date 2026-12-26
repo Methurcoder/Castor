@@ -81,7 +81,7 @@ public struct RigIntegrityMetrics: Codable, Equatable, Sendable {
     ) -> RigIntegrityMetrics {
         let reference = referenceVertices
             ?? Dictionary(uniqueKeysWithValues: rig.parts.map { ($0.id, $0.mesh.vertices) })
-        return RigIntegrityAnalyzer.measure(
+        var metrics = RigIntegrityAnalyzer.measure(
             rig: rig,
             evaluatedVertices: evaluatedVertices,
             referenceVertices: reference,
@@ -89,6 +89,10 @@ public struct RigIntegrityMetrics: Codable, Equatable, Sendable {
             unknownCoverageByPartID: unknownCoverageByPartID,
             rasterResolution: rasterResolution
         )
+        metrics.nonFiniteVertexCount = evaluatedVertices.values.reduce(0) { count, vertices in
+            count + vertices.filter { !$0.x.isFinite || !$0.y.isFinite }.count
+        }
+        return metrics
     }
 
     /// Measures a projected 3D evaluator result. Integrity is evaluated in the
@@ -312,12 +316,20 @@ private enum RigIntegrityAnalyzer {
         partCoverage: inout [Float],
         partUnknown: inout [Float]
     ) {
+        guard points.0.x.isFinite, points.0.y.isFinite,
+              points.1.x.isFinite, points.1.y.isFinite,
+              points.2.x.isFinite, points.2.y.isFinite,
+              canvasSize.width > 0, canvasSize.height > 0 else { return }
         let area = signedDoubleArea(points.0, points.1, points.2)
-        guard abs(area) > 1e-7 else { return }
-        let minX = max(0, Int(floor(min(points.0.x, min(points.1.x, points.2.x)))))
-        let maxX = min(canvasSize.width - 1, Int(ceil(max(points.0.x, max(points.1.x, points.2.x)))))
-        let minY = max(0, Int(floor(min(points.0.y, min(points.1.y, points.2.y)))))
-        let maxY = min(canvasSize.height - 1, Int(ceil(max(points.0.y, max(points.1.y, points.2.y)))))
+        guard area.isFinite, abs(area) > 1e-7 else { return }
+        // Clamp in Float space before converting to Int: a projected vertex
+        // from an infinite or huge coordinate must not trap in Int(...).
+        let lowerX = min(max(min(points.0.x, min(points.1.x, points.2.x)).rounded(.down), 0), Float(canvasSize.width - 1))
+        let upperX = min(max(max(points.0.x, max(points.1.x, points.2.x)).rounded(.up), 0), Float(canvasSize.width - 1))
+        let lowerY = min(max(min(points.0.y, min(points.1.y, points.2.y)).rounded(.down), 0), Float(canvasSize.height - 1))
+        let upperY = min(max(max(points.0.y, max(points.1.y, points.2.y)).rounded(.up), 0), Float(canvasSize.height - 1))
+        let minX = Int(lowerX), maxX = Int(upperX)
+        let minY = Int(lowerY), maxY = Int(upperY)
         guard minX <= maxX, minY <= maxY else { return }
 
         for y in minY...maxY {
@@ -330,6 +342,7 @@ private enum RigIntegrityAnalyzer {
                 guard w0 >= epsilon, w1 >= epsilon, w2 >= epsilon else { continue }
 
                 let uv = uvs.0 * w0 + uvs.1 * w1 + uvs.2 * w2
+                guard uv.x.isFinite, uv.y.isFinite else { continue }
                 let textureAlpha = alphaPlane?.sample(u: uv.x, v: uv.y) ?? 1
                 let alpha = min(max(textureAlpha * opacity, 0), 1)
                 guard alpha > 0 else { continue }

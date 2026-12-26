@@ -687,7 +687,7 @@ public struct AnimeFaceEstimator: FaceLayoutEstimating {
             eyeRightRect: eyeRight,
             mouthRect: mouthRect,
             confidence: confidence
-        ).scaled(by: context.scaleToOriginal)
+        ).scaled(x: context.scaleXToOriginal, y: context.scaleYToOriginal)
     }
 
     static func fullBodyBlend(forSubjectAspect subjectAspect: Float) -> Float {

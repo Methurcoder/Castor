@@ -158,3 +158,66 @@ private func picture() -> (rgba: [UInt8], width: Int, height: Int) {
                                         filter: .lanczos, eightBit: true)
     #expect(result == [218, 117, 127, 130, 112, 62, 68, 67, 202, 117, 129, 122])
 }
+
+@Test func headCropClampsRoundedFittedEdgesToTheCanvas() {
+    // 960x1024 canvas fitted into 192x384 at 0.2: the rounded fitted height is
+    // 205 rows, so a head covering its bottom rows asks for y+h = 1025 > 1024.
+    let vertical = PartDecomposer.headCropRule(imageWidth: 960, imageHeight: 1024,
+                                               x: 400, y: 25, w: 160, h: 1000)
+    #expect(vertical.0 == 368 && vertical.1 == 25 && vertical.2 == 592 && vertical.3 == 1024)
+    // Same for a head wider than half the frame reaching the right edge.
+    let horizontal = PartDecomposer.headCropRule(imageWidth: 960, imageHeight: 1024,
+                                                 x: 500, y: 10, w: 600, h: 20)
+    #expect(horizontal.0 == 500 && horizontal.1 == 6 && horizontal.2 == 960 && horizontal.3 == 34)
+    // Small heads still get the original one-fifth padding, clamped to the canvas.
+    let small = PartDecomposer.headCropRule(imageWidth: 100, imageHeight: 100, x: 1, y: 2, w: 10, h: 20)
+    #expect(small.0 == 0 && small.1 == 0 && small.2 == 12 && small.3 == 24)
+}
+
+/// Mimics the body student output that used to send the head crop past the
+/// rounded fitted frame: the head part appears at the top and bottom rows of
+/// a 205-row fitted frame inside a 960x1024 canvas.
+private final class EdgeHeadBodyStudent: InferenceModel, @unchecked Sendable {
+    func run(_ inputs: [String: InferenceTensor], outputs: [String]) throws -> [String: InferenceTensor] {
+        let input = inputs.values.first!
+        let h = input.shape[2], w = input.shape[3], plane = h * w
+        var values = [Float](repeating: 0, count: 13 * 4 * plane)
+        let offsetY = 89
+        for row in [0, 1, 2, 3, 200, 201, 202, 203, 204] {
+            let y = offsetY + row
+            guard y < h else { continue }
+            for x in 80..<112 where x < w {
+                values[(2 * 4 + 3) * plane + y * w + x] = 1
+            }
+        }
+        return [outputs[0]: InferenceTensor(shape: [1, 13 * 4, h, w], values: values)]
+    }
+}
+
+@Test func decomposeClampsAHeadAtTheRoundedFittedBottomEdge() throws {
+    let bodyTags = ["front hair", "back hair", "head", "neck", "neckwear", "topwear", "handwear",
+                    "bottomwear", "legwear", "footwear", "tail", "wings", "objects"]
+    let headTags = ["headwear", "face", "irides", "eyebrow", "eyewhite", "eyelash", "eyewear", "ears",
+                    "earwear", "nose", "mouth"]
+    let order = ["wings", "back hair", "tail", "legwear", "footwear", "bottomwear", "topwear", "neck",
+                 "neckwear", "handwear", "head", "ears", "earwear", "face", "nose", "mouth", "eyewhite",
+                 "irides", "eyelash", "eyebrow", "eyewear", "front hair", "headwear", "objects"]
+    let edgeDescription = PartModelDescription(
+        format: 1, name: "edge", version: "0", precision: "fp32", canvasLongSide: 1024, canvasMultiple: 64,
+        body: .init(model: "b.mlmodelc", onnx: "b.onnx", input: "src", output: "layers", height: 384, width: 192,
+                    tags: bodyTags, cropThreshold: 15 / 255),
+        head: .init(model: "h.mlmodelc", onnx: "h.onnx", input: "src", output: "layers", height: 192, width: 192,
+                    tags: headTags, cropThreshold: nil),
+        refiner: .init(model: "r.mlmodelc", onnx: "r.onnx", input: "tile_in", output: "rgba_out", tile: 64,
+                       overlap: 8, factor: 4, cull: 0.005),
+        drawOrder: order
+    )
+    let decomposer = try PartDecomposer(description: edgeDescription, body: EdgeHeadBodyStudent(),
+                                        head: FakeStudent(parts: 11), refiner: PassThroughRefiner())
+    let width = 900, height = 1000
+    let rgba = [UInt8](repeating: 255, count: width * height * 4)
+    let parts = try decomposer.decompose(rgba: rgba, width: width, height: height)
+    #expect(parts.width == 960 && parts.height == 1024)
+    let box = try #require(parts.headBox)
+    #expect(box[1] >= 0 && box[3] <= 1024 && box[0] >= 0 && box[2] <= 960)
+}

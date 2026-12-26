@@ -221,6 +221,7 @@ final class PetVoiceConversation {
     func cancel() {
         interactionTask?.cancel()
         interactionTask = nil
+        listeningStartPending = false
         codex.disconnect()
         claudeCode.disconnect()
         speechInput.cancel()
@@ -266,16 +267,20 @@ final class PetVoiceConversation {
 
         listeningStartPending = true
         interactionTask = Task {
+            guard !Task.isCancelled else {
+                return
+            }
             let speechStart = Date()
             await speechInput.start(locale: preferredRecognitionLocale)
+            // A cancelled pending start must not clear a newer start's flag or
+            // begin listening/submitting for the old attempt.
+            guard !Task.isCancelled, phase == .listening else {
+                return
+            }
             listeningStartPending = false
             Self.logger.info(
                 "Speech input start finished in \(Date().timeIntervalSince(speechStart), format: .fixed(precision: 2))s; backend=\(String(describing: self.speechInput.recognitionBackend), privacy: .public)"
             )
-            guard !Task.isCancelled else {
-                return
-            }
-
             if let inputError = speechInput.errorMessage {
                 fail(inputError, isAppMessage: true)
                 return
@@ -310,9 +315,11 @@ final class PetVoiceConversation {
         guard phase == .listening else {
             return
         }
-        // Until the microphone is running, stopping would only cut the start
-        // short and report that nothing was heard.
+        // While the microphone is still starting (permission prompt, speech
+        // asset download, or handoff), clicking again cancels the pending
+        // start instead of waiting for it to finish.
         guard !listeningStartPending, speechInput.state != .requestingPermission else {
+            cancelPendingListeningStart()
             return
         }
 
@@ -332,6 +339,20 @@ final class PetVoiceConversation {
                 emptyInputMessage: "I couldn't hear that. Click to try again.\n[\(speechInput.diagnostics.code)]"
             )
         }
+    }
+
+    private func cancelPendingListeningStart() {
+        interactionTask?.cancel()
+        interactionTask = nil
+        listeningStartPending = false
+        speechInput.cancel()
+        phase = .idle
+        transcript = ""
+        responseText = ""
+        errorMessage = nil
+        generationStatus = ""
+        pendingApproval = nil
+        core.request(.idle)
     }
 
     private func submitPrompt(_ text: String, emptyInputMessage: String) async {

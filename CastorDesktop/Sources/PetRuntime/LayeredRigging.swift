@@ -45,6 +45,47 @@ public enum LayeredRigging {
         return Bitmap(width: image.width, height: image.height, pixels: pixels)
     }
 
+    /// A bounded PNG for the WebView preview: the review page only displays
+    /// a few hundred CSS pixels, while a full-resolution stored PNG can be
+    /// tens of megabytes of base64 in one WebView message.
+    public static func previewPNG(_ prepared: PreparedPortableRig, maxDimension: Int = 768) -> Data {
+        let image = prepared.preview
+        let longest = max(image.width, image.height)
+        guard longest > maxDimension, maxDimension > 0 else { return image.pngData() }
+        let scale = Double(maxDimension) / Double(longest)
+        let width = max(1, Int((Double(image.width) * scale).rounded()))
+        let height = max(1, Int((Double(image.height) * scale).rounded()))
+        var out = [UInt8](repeating: 0, count: width * height * 4)
+        for y in 0..<height {
+            let sy0 = y * image.height / height
+            let sy1 = max(sy0 + 1, (y + 1) * image.height / height)
+            for x in 0..<width {
+                let sx0 = x * image.width / width
+                let sx1 = max(sx0 + 1, (x + 1) * image.width / width)
+                var r = 0.0, g = 0.0, b = 0.0, a = 0.0
+                var count = 0.0
+                for sy in sy0..<sy1 {
+                    for sx in sx0..<sx1 {
+                        let i = (sy * image.width + sx) * 4
+                        let alpha = Double(image.rgba[i + 3]) / 255
+                        r += Double(image.rgba[i]) * alpha
+                        g += Double(image.rgba[i + 1]) * alpha
+                        b += Double(image.rgba[i + 2]) * alpha
+                        a += alpha
+                        count += 1
+                    }
+                }
+                guard count > 0, a > 0 else { continue }
+                let o = (y * width + x) * 4
+                out[o] = UInt8(min(255, max(0, (r / a).rounded())))
+                out[o + 1] = UInt8(min(255, max(0, (g / a).rounded())))
+                out[o + 2] = UInt8(min(255, max(0, (b / a).rounded())))
+                out[o + 3] = UInt8(min(255, max(0, (a / count * 255).rounded())))
+            }
+        }
+        return (try? PortableRigImage(width: width, height: height, rgba: out).pngData()) ?? image.pngData()
+    }
+
     public static func png(from bitmap: Bitmap) throws -> Data {
         var pixels = bitmap.pixels
         for i in stride(from: 0, to: pixels.count, by: 4) {

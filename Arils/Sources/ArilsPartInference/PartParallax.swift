@@ -93,6 +93,12 @@ public enum PartParallax {
               build.rig.part(withID: hairBackID) == nil else { return nil }
         let canvas = CanvasPlanes(parts: parts, drawOrder: drawOrder, depth: depth)
         let pivot = depth.means["face"] ?? FixedPartDepth.defaults["face"] ?? 0.5
+        // A hair group too small to become its own layer must stay on the
+        // standard layers: removing it there without adding a layer would
+        // erase the strands completely.
+        let eyebrowLayer = canvas.layer(.eyebrow, source: source)
+        let frontLayer = canvas.layer(.front, source: source)
+        let backLayer = canvas.layer(.back, source: source)
 
         var layers = build.layers
         var rig = build.rig
@@ -104,12 +110,14 @@ public enum PartParallax {
             guard let texture = layers[part.id], part.id != "mouthCavity" else { continue }
             let kind: Replacement = part.id == bodyID ? .body : part.id == head.id ? .head : .all
             layers[part.id] = canvas.removingHair(texture, origin: origin(part.rect), source: source, kind: kind,
-                                                  ownership: kind == .body ? ownership : nil)
+                                                  ownership: kind == .body ? ownership : nil,
+                                                  removingFront: frontLayer != nil, removingBack: backLayer != nil,
+                                                  removingEyebrow: kind == .head && eyebrowLayer != nil)
         }
 
         // 2. The hair layers (and See-through eyebrow layer behind front hair).
         var added: [String] = []
-        if let (rect, texture) = canvas.layer(.eyebrow, source: source) {
+        if let (rect, texture) = eyebrowLayer {
             let mesh = gridMesh(rect, columns: 8)
             let travel = min(Float(head.rect.height) * 0.038, max(2, Float(rect.height) * 0.45))
             rig.parts.append(AvatarPart(
@@ -123,7 +131,7 @@ public enum PartParallax {
             layers[eyebrowID] = texture
             added.append(eyebrowID)
         }
-        if let (rect, texture) = canvas.layer(.front, source: source) {
+        if let (rect, texture) = frontLayer {
             let mesh = gridMesh(rect)
             rig.parts.append(AvatarPart(
                 id: hairFrontID, kind: .hairFront, parentID: head.id, rect: rect, pivot: SIMD2(0.5, 0.5),
@@ -135,7 +143,7 @@ public enum PartParallax {
             added.append(hairFrontID)
         }
         var backFollow: [Float] = []
-        if let (rect, texture) = canvas.layer(.back, source: source) {
+        if let (rect, texture) = backLayer {
             let mesh = gridMesh(rect)
             let plan = build.plan
             // Next to the head the hair turns with it; toward the shoulders it stays with the body.
@@ -321,6 +329,9 @@ public enum PartParallax {
             cut.insert("bottomwear")
         }
 
+        var extractedArmRanges: [ClosedRange<Float>] = []
+        var extractedArmLeft = false
+        var extractedArmRight = false
         for (id, side, sway, angleParam) in [(armLeftID, Float(-1), ParameterID.armLeftSway, ParameterID.armLeftAngle),
                                              (armRightID, Float(1), ParameterID.armRightSway, ParameterID.armRightAngle)] {
             let range: ClosedRange<Float> = side < 0 ? -Float.infinity...centre : centre...Float.infinity
@@ -360,6 +371,8 @@ public enum PartParallax {
                             .translate(parameter: .shoulderY, gainX: 0, gainY: -0.012 * bodyHeight / armHeight),
                            ]),
                 texture)
+            extractedArmRanges.append(range)
+            if id == armLeftID { extractedArmLeft = true } else if id == armRightID { extractedArmRight = true }
             cut.insert("handwear")
         }
 
@@ -448,12 +461,18 @@ public enum PartParallax {
         }
 
         guard !cut.isEmpty else { return [] }
-        layers[bodyID] = canvas.removingPulled(bodyTexture, tags: cut, origin: origin(body.rect), source: source)
-        // The arms move on their own layers now, not as strips of the body.
+        // Only the arms that actually became layers leave the body. If one
+        // side was below the extraction threshold, its body pixels stay.
+        var removalCanvas = canvas
+        if cut.contains("handwear"), extractedArmRanges.count < 2 {
+            removalCanvas = canvas.limitingPulledVisibility("handwear", toPictureXRanges: extractedArmRanges)
+        }
+        layers[bodyID] = removalCanvas.removingPulled(bodyTexture, tags: cut, origin: origin(body.rect), source: source)
+        // An arm that moved to its own layer also leaves the body's arm strips.
         if cut.contains("handwear") {
             rig.parts[bodyIndex].deformations.removeAll {
-                if case .regionSway(.armLeftSway, _, _, _, _) = $0 { return true }
-                if case .regionSway(.armRightSway, _, _, _, _) = $0 { return true }
+                if case .regionSway(.armLeftSway, _, _, _, _) = $0 { return extractedArmLeft }
+                if case .regionSway(.armRightSway, _, _, _, _) = $0 { return extractedArmRight }
                 return false
             }
         }
@@ -519,7 +538,6 @@ struct CanvasPlanes {
     var rest: [Float], restHead: [Float], restBacking: [Float]
     /// How much of the pixel's colour comes from the front hair, back hair, and eyebrows.
     var visibleFront: [Float], visibleBack: [Float], visibleEyebrow: [Float]
-    var hasEyebrow: Bool = false
     /// 1 near what shows of the parts that are not hair, 0 further out: the
     /// parts guess wide under the hair (a cheek past the jaw line), and only a
     /// short reach of that guess looks right when the hair moves away.
@@ -560,7 +578,6 @@ struct CanvasPlanes {
         visibleBack = visibleFront
         visibleEyebrow = visibleFront
         nearShown = visibleFront
-        var eyebrowMass: Float = 0
         for i in 0..<n {
             var f = SIMD4<Float>.zero, b = f, eb = f, r = f, rh = f, rb = f
             for k in order.indices {
@@ -576,7 +593,6 @@ struct CanvasPlanes {
                 if !isFeature[k] { rh = p + rh * (1 - a) }
                 if isBacking[k] { rb = p + rb * (1 - a) }
             }
-            eyebrowMass += eb.w
             for c in 0..<4 {
                 front[i * 4 + c] = f[c]; back[i * 4 + c] = b[c]; eyebrow[i * 4 + c] = eb[c]
                 rest[i * 4 + c] = r[c]; restHead[i * 4 + c] = rh[c]; restBacking[i * 4 + c] = rb[c]
@@ -595,7 +611,6 @@ struct CanvasPlanes {
             visibleEyebrow[i] = veb
             nearShown[i] = 1 - vf - vb - through > 0.5 ? 1 : 0
         }
-        hasEyebrow = eyebrowMass > 12
 
         for tag in PartParallax.pulledTags {
             guard let kT = order.firstIndex(of: tag) else { continue }
@@ -794,22 +809,148 @@ struct CanvasPlanes {
     }
 
     static func boxBlur(_ plane: [Float], width: Int, height: Int, channels: Int, radius: Int) -> [Float] {
-        func pass(_ input: [Float], count: Int, lines: Int, index: (Int, Int) -> Int) -> [Float] {
-            var out = input
-            var prefix = [Float](repeating: 0, count: count + 1)
-            for line in 0..<lines {
-                for c in 0..<channels {
-                    for i in 0..<count { prefix[i + 1] = prefix[i] + input[index(line, i) * channels + c] }
-                    for i in 0..<count {
-                        let lo = max(0, i - radius), hi = min(count, i + radius + 1)
-                        out[index(line, i) * channels + c] = (prefix[hi] - prefix[lo]) / Float(hi - lo)
+        guard radius > 0, width > 0, height > 0, channels > 0 else { return plane }
+        var invX = [Float](repeating: 0, count: width)
+        for x in 0..<width {
+            let lo = max(0, x - radius), hi = min(width, x + radius + 1)
+            invX[x] = 1 / Float(hi - lo)
+        }
+        var invY = [Float](repeating: 0, count: height)
+        for y in 0..<height {
+            let lo = max(0, y - radius), hi = min(height, y + radius + 1)
+            invY[y] = 1 / Float(hi - lo)
+        }
+        let strideRow = width * channels
+        let count = height * strideRow
+        var rows = [Float](repeating: 0, count: count)
+        var out = [Float](repeating: 0, count: count)
+        if channels == 4 {
+            // Four channels at a time: one SIMD4 sliding sum per row/column.
+            plane.withUnsafeBufferPointer { srcP in
+                rows.withUnsafeMutableBufferPointer { dstP in
+                    invX.withUnsafeBufferPointer { invP in
+                        let src = srcP.baseAddress!, dst = dstP.baseAddress!, inv = invP.baseAddress!
+                        let firstHigh = min(width, radius + 1)
+                        for y in 0..<height {
+                            let rowBase = y * strideRow
+                            var sum = SIMD4<Float>.zero
+                            for x in 0..<firstHigh {
+                                sum += UnsafeRawPointer(src + rowBase + x * 4).loadUnaligned(as: SIMD4<Float>.self)
+                            }
+                            let outBase = dst + rowBase
+                            UnsafeMutableRawPointer(outBase).storeBytes(of: sum * inv[0], as: SIMD4<Float>.self)
+                            for x in 1..<width {
+                                let add = x + radius
+                                if add < width {
+                                    sum += UnsafeRawPointer(src + rowBase + add * 4).loadUnaligned(as: SIMD4<Float>.self)
+                                }
+                                let remove = x - radius - 1
+                                if remove >= 0 {
+                                    sum -= UnsafeRawPointer(src + rowBase + remove * 4).loadUnaligned(as: SIMD4<Float>.self)
+                                }
+                                UnsafeMutableRawPointer(outBase + x * 4).storeBytes(of: sum * inv[x], as: SIMD4<Float>.self)
+                            }
+                        }
+                    }
+                }
+            }
+            var columnSums = [SIMD4<Float>](repeating: .zero, count: width)
+            rows.withUnsafeBufferPointer { srcP in
+                out.withUnsafeMutableBufferPointer { dstP in
+                    columnSums.withUnsafeMutableBufferPointer { sumsP in
+                        invY.withUnsafeBufferPointer { invP in
+                            let src = srcP.baseAddress!, dst = dstP.baseAddress!
+                            let sums = sumsP.baseAddress!, inv = invP.baseAddress!
+                            let firstHigh = min(height, radius + 1)
+                            for y in 0..<firstHigh {
+                                let base = y * strideRow
+                                for x in 0..<width {
+                                    sums[x] += UnsafeRawPointer(src + base + x * 4).loadUnaligned(as: SIMD4<Float>.self)
+                                }
+                            }
+                            for y in 0..<height {
+                                if y > 0 {
+                                    let add = y + radius
+                                    if add < height {
+                                        let base = add * strideRow
+                                        for x in 0..<width {
+                                            sums[x] += UnsafeRawPointer(src + base + x * 4).loadUnaligned(as: SIMD4<Float>.self)
+                                        }
+                                    }
+                                    let remove = y - radius - 1
+                                    if remove >= 0 {
+                                        let base = remove * strideRow
+                                        for x in 0..<width {
+                                            sums[x] -= UnsafeRawPointer(src + base + x * 4).loadUnaligned(as: SIMD4<Float>.self)
+                                        }
+                                    }
+                                }
+                                let w = inv[y], base = y * strideRow
+                                for x in 0..<width {
+                                    UnsafeMutableRawPointer(dst + base + x * 4).storeBytes(of: sums[x] * w, as: SIMD4<Float>.self)
+                                }
+                            }
+                        }
                     }
                 }
             }
             return out
         }
-        let rows = pass(plane, count: width, lines: height) { line, i in line * width + i }
-        return pass(rows, count: height, lines: width) { line, i in i * width + line }
+        plane.withUnsafeBufferPointer { src in
+            rows.withUnsafeMutableBufferPointer { dst in
+                invX.withUnsafeBufferPointer { inv in
+                    let src = src.baseAddress!, dst = dst.baseAddress!, inv = inv.baseAddress!
+                    for y in 0..<height {
+                        let base = y * strideRow
+                        for c in 0..<channels {
+                            var sum: Float = 0
+                            let firstHigh = min(width, radius + 1)
+                            for x in 0..<firstHigh { sum += src[base + x * channels + c] }
+                            dst[base + c] = sum * inv[0]
+                            for x in 1..<width {
+                                let add = x + radius
+                                if add < width { sum += src[base + add * channels + c] }
+                                let remove = x - radius - 1
+                                if remove >= 0 { sum -= src[base + remove * channels + c] }
+                                dst[base + x * channels + c] = sum * inv[x]
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        var columnSums = [Float](repeating: 0, count: strideRow)
+        rows.withUnsafeBufferPointer { src in
+            out.withUnsafeMutableBufferPointer { dst in
+                columnSums.withUnsafeMutableBufferPointer { sums in
+                    invY.withUnsafeBufferPointer { inv in
+                        let src = src.baseAddress!, dst = dst.baseAddress!, sums = sums.baseAddress!, inv = inv.baseAddress!
+                        let firstHigh = min(height, radius + 1)
+                        for y in 0..<firstHigh {
+                            let base = y * strideRow
+                            for i in 0..<strideRow { sums[i] += src[base + i] }
+                        }
+                        for y in 0..<height {
+                            if y > 0 {
+                                let add = y + radius
+                                if add < height {
+                                    let base = add * strideRow
+                                    for i in 0..<strideRow { sums[i] += src[base + i] }
+                                }
+                                let remove = y - radius - 1
+                                if remove >= 0 {
+                                    let base = remove * strideRow
+                                    for i in 0..<strideRow { sums[i] -= src[base + i] }
+                                }
+                            }
+                            let w = inv[y], base = y * strideRow
+                            for i in 0..<strideRow { dst[base + i] = sums[i] * w }
+                        }
+                    }
+                }
+            }
+        }
+        return out
     }
 
     /// Largest value within a square of `radius`, rows then columns.
@@ -919,7 +1060,8 @@ struct CanvasPlanes {
     /// `texture` (cut at `origin` of the picture) with the hair's share of
     /// every pixel replaced by what lies behind the hair.
     func removingHair(_ texture: Bitmap, origin: (x: Int, y: Int), source: Bitmap, kind: PartParallax.Replacement,
-                      ownership: HeadRegionProfile?) -> Bitmap {
+                      ownership: HeadRegionProfile?, removingFront: Bool = true, removingBack: Bool = true,
+                      removingEyebrow: Bool = true) -> Bitmap {
         var out = texture
         for ty in 0..<texture.height {
             for tx in 0..<texture.width {
@@ -929,8 +1071,10 @@ struct CanvasPlanes {
                 let sourceAlpha = source.alpha(x: sx, y: sy)
                 guard sourceAlpha > 0.02 else { continue }
                 let c = canvasPoint(SIMD2(Float(sx) + 0.5, Float(sy) + 0.5))
-                var v = sample(visibleFront, channels: 1, c).x + sample(visibleBack, channels: 1, c).x
-                if kind == .head && hasEyebrow {
+                var v: Float = 0
+                if removingFront { v += sample(visibleFront, channels: 1, c).x }
+                if removingBack { v += sample(visibleBack, channels: 1, c).x }
+                if kind == .head && removingEyebrow {
                     v += sample(visibleEyebrow, channels: 1, c).x
                 }
                 var behind: SIMD4<Float>
@@ -958,6 +1102,23 @@ struct CanvasPlanes {
             }
         }
         return out
+    }
+
+    /// A copy whose `pulledVisible[tag]` keeps only canvas columns mapping to
+    /// the given picture-x ranges. Used when only one of two candidate pieces
+    /// (an arm) qualified for its own layer, so the other stays on the body.
+    func limitingPulledVisibility(_ tag: String, toPictureXRanges ranges: [ClosedRange<Float>]) -> CanvasPlanes {
+        guard let visible = pulledVisible[tag], !ranges.isEmpty else { return self }
+        let sx = Float(mapping.paddedWidth) / Float(mapping.canvasWidth)
+        var limited = [Float](repeating: 0, count: visible.count)
+        for x in 0..<width {
+            let px = Float(x) * sx - Float(mapping.padX) + Float(mapping.cropX) + sx / 2
+            guard ranges.contains(where: { $0.contains(px) }) else { continue }
+            for y in 0..<height { limited[y * width + x] = visible[y * width + x] }
+        }
+        var copy = self
+        copy.pulledVisible[tag] = limited
+        return copy
     }
 
     /// `texture` with the pulled parts' share of every pixel replaced by what

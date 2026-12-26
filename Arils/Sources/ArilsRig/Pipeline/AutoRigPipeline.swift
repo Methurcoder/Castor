@@ -433,7 +433,11 @@ public struct AutoRigPipeline: RiggingPipeline {
             maskIsAuthoritative: storage.maskIsAuthoritative,
             inpaintedSource: inpaintedSource, poseSweep: options.poseSweepPlan)
         if refinesLayers, let layerRefiner,
-           let refined = try? await layerRefiner.refine(shared, source: storage.source, subjectMask: masks.extraction) {
+           let refined = try? await layerRefiner.refine(
+               shared,
+               source: shared.cleanedSource ?? storage.source,
+               subjectMask: masks.extraction
+           ) {
             shared = refined
         }
         var textures: [String: CGImage] = [:]

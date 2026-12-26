@@ -183,7 +183,11 @@ public final class CodexAppServerSession {
     private var turnContinuation: CheckedContinuation<String, Error>?
     private var threadID: String?
     private var activeTurnID: String?
-    private var activeOperationID: UUID?
+    private var turnGeneration = 0
+    private var activeTurnGeneration = 0
+    private var cancelledTurnGeneration: Int?
+    private var staleTurnIDs: Set<String> = []
+    private var staleTurnIDOrder: [String] = []
     private var threadConfigurationKey: String?
     /// The model to start threads with when Codex's configured default is not
     /// offered to this account (nil: use the configured default).
@@ -196,6 +200,7 @@ public final class CodexAppServerSession {
     private var deltaHandler: ((String) -> Void)?
     private var statusHandler: ((String) -> Void)?
     private var approvalHandler: ((CodexApprovalRequest?) -> Void)?
+    private let serviceProbe: @Sendable (URL) async -> Bool
 
     public nonisolated static func isAllowedServerURL(_ value: String) -> Bool {
         guard let url = URL(string: value),
@@ -217,8 +222,14 @@ public final class CodexAppServerSession {
         onStatus: @escaping (String) -> Void,
         onApproval: @escaping (CodexApprovalRequest?) -> Void
     ) async throws -> String {
-        let operationID=UUID()
-        activeOperationID=operationID
+        try Task.checkCancellation()
+        turnGeneration += 1
+        let generation = turnGeneration
+        activeTurnGeneration = generation
+        if let previousTurnID = activeTurnID {
+            markTurnStale(previousTurnID)
+            activeTurnID = nil
+        }
         deltaHandler = onDelta
         statusHandler = onStatus
         approvalHandler = onApproval
@@ -227,57 +238,85 @@ public final class CodexAppServerSession {
         generatedImage = nil
         lastTurnError = nil
 
-        try await connectIfNeeded(serverURL: serverURL)
+        do {
+            try await connectIfNeeded(serverURL: serverURL)
+        } catch {
+            if error is CancellationError || Task.isCancelled { throw CancellationError() }
+            throw error
+        }
         try Task.checkCancellation()
         if requiresImageGeneration {
             let capability: [String: CodexJSONValue]
             do { capability = try await request(method:"modelProvider/capabilities/read",params:[:]) }
-            catch { throw CodexAppServerError.imageGenerationUnavailable }
+            catch {
+                if Task.isCancelled || error is CancellationError { throw CancellationError() }
+                throw CodexAppServerError.imageGenerationUnavailable
+            }
+            try Task.checkCancellation()
             guard capability["imageGeneration"]?.boolValue == true else { throw CodexAppServerError.imageGenerationUnavailable }
         }
-        let activeThreadID = try await startThreadIfNeeded(
-            workspacePath: workspacePath,
-            personalityInstruction: personalityInstruction
-        )
+        let activeThreadID: String
+        do {
+            activeThreadID = try await startThreadIfNeeded(
+                workspacePath: workspacePath,
+                personalityInstruction: personalityInstruction
+            )
+        } catch {
+            if error is CancellationError || Task.isCancelled { throw CancellationError() }
+            throw error
+        }
 
         try Task.checkCancellation()
         statusHandler?("Codex is working...")
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                turnContinuation = continuation
-                Task { @MainActor in
-                    do {
-                        var input: [CodexJSONValue] = [
-                            .object([
-                                "type": .string("text"),
-                                "text": .string(prompt),
-                                "text_elements": .array([])
-                            ])
-                        ]
-                        if let localImagePath, !localImagePath.isEmpty {
-                            input.append(.object([
-                                "type": .string("localImage"),
-                                "path": .string(localImagePath)
-                            ]))
-                        }
-                        let result = try await request(
-                            method: "turn/start",
-                            params: [
-                                "threadId": .string(activeThreadID),
-                                "input": .array(input)
+        do {
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    turnContinuation = continuation
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        do {
+                            var input: [CodexJSONValue] = [
+                                .object([
+                                    "type": .string("text"),
+                                    "text": .string(prompt),
+                                    "text_elements": .array([])
+                                ])
                             ]
-                        )
-                        activeTurnID = result["turn"]?.objectValue?["id"]?.stringValue
-                    } catch {
-                        finishTurn(with: .failure(error))
+                            if let localImagePath, !localImagePath.isEmpty {
+                                input.append(.object([
+                                    "type": .string("localImage"),
+                                    "path": .string(localImagePath)
+                                ]))
+                            }
+                            let result = try await self.request(
+                                method: "turn/start",
+                                params: [
+                                    "threadId": .string(activeThreadID),
+                                    "input": .array(input)
+                                ]
+                            )
+                            let turnID = result["turn"]?.objectValue?["id"]?.stringValue
+                            self.activateTurn(
+                                turnID: turnID,
+                                threadID: activeThreadID,
+                                generation: generation
+                            )
+                        } catch {
+                            self.failTurnStart(error, generation: generation)
+                        }
                     }
                 }
+            } onCancel: {
+                Task { @MainActor [weak self] in
+                    guard let self, self.activeTurnGeneration == generation else { return }
+                    await self.interruptActiveTurn(generation: generation)
+                }
             }
-        } onCancel: {
-            Task { @MainActor [weak self] in
-                guard let self,self.activeOperationID == operationID else { return }
-                await self.interruptActiveTurn()
+        } catch {
+            if error is CancellationError || Task.isCancelled {
+                throw CancellationError()
             }
+            throw error
         }
     }
 
@@ -362,7 +401,7 @@ public final class CodexAppServerSession {
         if var probe = URLComponents(url: url, resolvingAgainstBaseURL: false) {
             probe.scheme = url.scheme == "wss" ? "https" : "http"
             probe.path = "/readyz"
-            if let probeURL = probe.url, !(await LocalServiceProbe.isRunning(probeURL)) {
+            if let probeURL = probe.url, !(await serviceProbe(probeURL)) {
                 throw CodexAppServerError.serverNotRunning
             }
         }
@@ -623,9 +662,20 @@ public final class CodexAppServerSession {
     }
 
     private func handleNotification(method: String, params: [String: CodexJSONValue]) {
+        let notificationTurnID = Self.notificationTurnID(params)
+        guard Self.shouldDeliverNotification(
+            method: method,
+            params: params,
+            activeTurnID: activeTurnID,
+            staleTurnIDs: staleTurnIDs
+        ) else {
+            return
+        }
         switch method {
         case "turn/started":
-            activeTurnID = params["turn"]?.objectValue?["id"]?.stringValue
+            if let notificationTurnID {
+                activeTurnID = notificationTurnID
+            }
             statusHandler?("Codex is thinking...")
         case "item/agentMessage/delta":
             if let delta = params["delta"]?.stringValue {
@@ -685,43 +735,127 @@ public final class CodexAppServerSession {
         }
     }
 
-    private func interruptActiveTurn() async {
+    private func interruptActiveTurn(generation: Int) async {
+        guard activeTurnGeneration == generation,
+              cancelledTurnGeneration != generation,
+              turnContinuation != nil else {
+            return
+        }
+        cancelledTurnGeneration = generation
         let approval = pendingApproval
         let interruptedThreadID = threadID
         let interruptedTurnID = activeTurnID
         pendingApproval = nil
         approvalHandler?(nil)
-
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            if let approval {
-                try? await sendEnvelope([
-                    "id": approval.requestID,
-                    "result": .object(
-                        Self.approvalResult(
-                            for: approval,
-                            approved: false,
-                            cancelsTurn: true
-                        )
-                    )
-                ])
-            }
-            if let interruptedThreadID, let interruptedTurnID {
-                _ = try? await request(
-                    method: "turn/interrupt",
-                    params: [
-                        "threadId": .string(interruptedThreadID),
-                        "turnId": .string(interruptedTurnID)
-                    ]
-                )
-            }
+        if let interruptedTurnID {
+            markTurnStale(interruptedTurnID)
         }
         finishTurn(with: .failure(CancellationError()))
+
+        if let approval {
+            try? await sendEnvelope([
+                "id": approval.requestID,
+                "result": .object(
+                    Self.approvalResult(
+                        for: approval,
+                        approved: false,
+                        cancelsTurn: true
+                    )
+                )
+            ])
+        }
+        if let interruptedThreadID, let interruptedTurnID {
+            await sendTurnInterrupt(threadID: interruptedThreadID, turnID: interruptedTurnID)
+        }
+    }
+
+    /// A turn whose cancellation arrived before `turn/start` answered still
+    /// starts on the server. Interrupt it as soon as its ID is known and keep
+    /// its notifications from reaching the next turn.
+    private func activateTurn(turnID: String?, threadID: String, generation: Int) {
+        guard activeTurnGeneration == generation,
+              cancelledTurnGeneration != generation else {
+            if let turnID {
+                markTurnStale(turnID)
+                Task { @MainActor [weak self] in
+                    await self?.sendTurnInterrupt(threadID: threadID, turnID: turnID)
+                }
+            }
+            return
+        }
+        activeTurnID = turnID
+    }
+
+    private func failTurnStart(_ error: Error, generation: Int) {
+        guard activeTurnGeneration == generation,
+              cancelledTurnGeneration != generation else {
+            return
+        }
+        if error is CancellationError {
+            finishTurn(with: .failure(CancellationError()))
+        } else {
+            finishTurn(with: .failure(error))
+        }
+    }
+
+    private func sendTurnInterrupt(threadID: String, turnID: String) async {
+        _ = try? await request(
+            method: "turn/interrupt",
+            params: [
+                "threadId": .string(threadID),
+                "turnId": .string(turnID)
+            ]
+        )
+    }
+
+    private func markTurnStale(_ turnID: String) {
+        guard staleTurnIDs.insert(turnID).inserted else { return }
+        staleTurnIDOrder.append(turnID)
+        while staleTurnIDOrder.count > 64 {
+            let removed = staleTurnIDOrder.removeFirst()
+            staleTurnIDs.remove(removed)
+        }
+    }
+
+    /// The turn a notification belongs to, when the app-server includes it.
+    nonisolated static func notificationTurnID(_ params: [String: CodexJSONValue]) -> String? {
+        if let id = params["turn"]?.objectValue?["id"]?.stringValue, !id.isEmpty {
+            return id
+        }
+        if let id = params["turnId"]?.stringValue, !id.isEmpty {
+            return id
+        }
+        if let id = params["turn_id"]?.stringValue, !id.isEmpty {
+            return id
+        }
+        if let id = params["item"]?.objectValue?["turnId"]?.stringValue, !id.isEmpty {
+            return id
+        }
+        return nil
+    }
+
+    /// Drops notifications explicitly tagged with another (or already
+    /// retired) turn while keeping notifications that carry no turn ID.
+    nonisolated static func shouldDeliverNotification(
+        method: String,
+        params: [String: CodexJSONValue],
+        activeTurnID: String?,
+        staleTurnIDs: Set<String>
+    ) -> Bool {
+        guard let turnID = notificationTurnID(params) else { return true }
+        if staleTurnIDs.contains(turnID) { return false }
+        if method == "turn/started" {
+            return activeTurnID == nil || activeTurnID == turnID
+        }
+        return activeTurnID == turnID
     }
 
     private func finishTurn(with result: Result<String, Error>) {
         guard let continuation = turnContinuation else { return }
         turnContinuation = nil
+        if let activeTurnID {
+            markTurnStale(activeTurnID)
+        }
         activeTurnID = nil
         pendingApproval = nil
         approvalHandler?(nil)
@@ -736,5 +870,11 @@ public final class CodexAppServerSession {
         finishTurn(with: .failure(error))
     }
 
-    public init() {}
+    public init() {
+        serviceProbe = { await LocalServiceProbe.isRunning($0) }
+    }
+
+    init(serviceProbe: @escaping @Sendable (URL) async -> Bool) {
+        self.serviceProbe = serviceProbe
+    }
 }

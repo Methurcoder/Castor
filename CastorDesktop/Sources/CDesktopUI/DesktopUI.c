@@ -22,12 +22,16 @@ int castor_choose_file(int save, const char *kind, char *output, size_t capacity
     const WCHAR *filter = save ? (strcmp(kind,"gif")==0 ? L"GIF image (*.gif)\0*.gif\0\0" : strcmp(kind,"json")==0 ? L"Castor character (*.json)\0*.json\0\0" : L"Arils avatar (*.arils)\0*.arils\0\0") :
         strcmp(kind, "pet") == 0 ? L"Castor / Arils (*.json;*.arils)\0*.json;*.arils\0\0" : L"Images (*.png;*.jpg;*.jpeg;*.tif;*.tiff;*.bmp;*.gif)\0*.png;*.jpg;*.jpeg;*.tif;*.tiff;*.bmp;*.gif\0\0";
     OPENFILENAMEW dialog = {0}; dialog.lStructSize = sizeof(dialog);
+    HWND owner = GetActiveWindow();
+    dialog.hwndOwner = owner;
     dialog.lpstrFile = file; dialog.nMaxFile = 32768; dialog.lpstrFilter = filter;
     dialog.lpstrDefExt = save ? (strcmp(kind,"gif")==0 ? L"gif" : strcmp(kind,"json")==0 ? L"json" : L"arils") : NULL;
     dialog.lpstrTitle = save ? UI_TEXT(L"Castor - リグを保存",L"Castor - Save") : UI_TEXT(L"Castor - ファイルを選択",L"Castor - Choose a file");
     dialog.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST |
         (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
+    if (owner) EnableWindow(owner, FALSE);
     BOOL ok = save ? GetSaveFileNameW(&dialog) : GetOpenFileNameW(&dialog);
+    if (owner && IsWindow(owner)) { EnableWindow(owner, TRUE); SetActiveWindow(owner); }
     if (!ok) return CommDlgExtendedError() ? -1 : 0;
     return WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, file, -1, output, (int)capacity, NULL, NULL) ? 1 : -1;
 }
@@ -55,12 +59,13 @@ static int read_edits(MarkerEditor *state) {
     }
     for (int i = 0; i < state->count; ++i) {
         float *r = state->rectangles + i * 4;
+        // Match the shared validator: markers only need finite, at least
+        // 1x1 rectangles inside the image. Tilted/estimated layouts may have
+        // an eye or mouth outside the head box; conventional placement is
+        // guidance, never a veto of a person's confirmation.
         if (r[0] < 0 || r[1] < 0 || r[2] < 1 || r[3] < 1 || r[0] + r[2] > state->width || r[1] + r[3] > state->height) return 0;
-        if (state->count==4 && i && (r[0] < state->rectangles[0] || r[1] < state->rectangles[1] ||
-                  r[0]+r[2] > state->rectangles[0]+state->rectangles[2] ||
-                  r[1]+r[3] > state->rectangles[1]+state->rectangles[3])) return 0;
     }
-    return state->count==1 || state->rectangles[4]+state->rectangles[6]/2 < state->rectangles[8]+state->rectangles[10]/2;
+    return 1;
 }
 static LRESULT CALLBACK marker_proc(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
     MarkerEditor *s = (MarkerEditor *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);

@@ -103,17 +103,25 @@ enum PartResampler {
         if outWidth == inWidth { return planes }
         let c = coefficients(inSize: inWidth, outSize: outWidth, filter: filter)
         var out = [Float](repeating: 0, count: channels * outWidth * height)
+        let rows = channels * height
         planes.withUnsafeBufferPointer { src in
             out.withUnsafeMutableBufferPointer { dst in
                 c.weights.withUnsafeBufferPointer { w in
-                    for row in 0..<(channels * height) {
-                        let srcRow = row * inWidth
-                        let dstRow = row * outWidth
-                        for x in 0..<outWidth {
-                            let start = c.starts[x], count = c.counts[x], base = x * c.kernel
-                            var sum: Float = 0
-                            for k in 0..<count { sum += src[srcRow + start + k] * w[base + k] }
-                            dst[dstRow + x] = eightBit ? min(max(sum.rounded(), 0), 255) : sum
+                    c.starts.withUnsafeBufferPointer { starts in
+                        c.counts.withUnsafeBufferPointer { counts in
+                            let src = src.baseAddress!, dst = dst.baseAddress!, w = w.baseAddress!
+                            let starts = starts.baseAddress!, counts = counts.baseAddress!
+                            let kernel = c.kernel
+                            for row in 0..<rows {
+                                let srcRow = row * inWidth
+                                let dstRow = row * outWidth
+                                for x in 0..<outWidth {
+                                    let start = starts[x], count = counts[x], base = x * kernel
+                                    var sum: Float = 0
+                                    for k in 0..<count { sum += src[srcRow + start + k] * w[base + k] }
+                                    dst[dstRow + x] = eightBit ? min(max(sum.rounded(), 0), 255) : sum
+                                }
+                            }
                         }
                     }
                 }
@@ -130,20 +138,27 @@ enum PartResampler {
         planes.withUnsafeBufferPointer { src in
             out.withUnsafeMutableBufferPointer { dst in
                 c.weights.withUnsafeBufferPointer { w in
-                    for plane in 0..<channels {
-                        let srcPlane = plane * width * inHeight
-                        let dstPlane = plane * width * outHeight
-                        for y in 0..<outHeight {
-                            let start = c.starts[y], count = c.counts[y], base = y * c.kernel
-                            let dstRow = dstPlane + y * width
-                            for x in 0..<width { dst[dstRow + x] = 0 }
-                            for k in 0..<count {
-                                let weight = w[base + k]
-                                let srcRow = srcPlane + (start + k) * width
-                                for x in 0..<width { dst[dstRow + x] += src[srcRow + x] * weight }
-                            }
-                            if eightBit {
-                                for x in 0..<width { dst[dstRow + x] = min(max(dst[dstRow + x].rounded(), 0), 255) }
+                    c.starts.withUnsafeBufferPointer { starts in
+                        c.counts.withUnsafeBufferPointer { counts in
+                            let src = src.baseAddress!, dst = dst.baseAddress!, w = w.baseAddress!
+                            let starts = starts.baseAddress!, counts = counts.baseAddress!
+                            let kernel = c.kernel
+                            for plane in 0..<channels {
+                                let srcPlane = plane * width * inHeight
+                                let dstPlane = plane * width * outHeight
+                                for y in 0..<outHeight {
+                                    let start = starts[y], count = counts[y], base = y * kernel
+                                    let dstRow = dstPlane + y * width
+                                    for x in 0..<width { dst[dstRow + x] = 0 }
+                                    for k in 0..<count {
+                                        let weight = w[base + k]
+                                        let srcRow = srcPlane + (start + k) * width
+                                        for x in 0..<width { dst[dstRow + x] += src[srcRow + x] * weight }
+                                    }
+                                    if eightBit {
+                                        for x in 0..<width { dst[dstRow + x] = min(max(dst[dstRow + x].rounded(), 0), 255) }
+                                    }
+                                }
                             }
                         }
                     }

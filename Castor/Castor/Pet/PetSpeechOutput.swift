@@ -6,9 +6,17 @@ import os
 import CastorCore
 
 struct PetSpeechLanguageContext {
+    /// A short opener ("Sure." etc.) can detect as a different language than
+    /// the rest of the reply. Keep re-evaluating the accumulated text until
+    /// there is enough of it and at least one follow-up sentence before the
+    /// detected language is fixed for the rest of the reply.
+    private static let minimumLanguageSampleLength = 16
+
     private(set) var detectedLanguage: NLLanguage?
     private(set) var systemVoiceLanguage = "en-US"
     private var sample = ""
+    private var observationCount = 0
+    private var isLanguageFixed = false
 
     var neuralLanguageCode: String {
         NeuralSpeechClient.languageCode(for: detectedLanguage)
@@ -19,7 +27,7 @@ struct PetSpeechLanguageContext {
     }
 
     mutating func observe(_ text: String) {
-        guard detectedLanguage == nil else {
+        guard !isLanguageFixed else {
             return
         }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -27,9 +35,15 @@ struct PetSpeechLanguageContext {
             return
         }
 
+        observationCount += 1
         sample += sample.isEmpty ? trimmed : " \(trimmed)"
         detectedLanguage = NeuralSpeechClient.dominantLanguage(for: sample)
         systemVoiceLanguage = PetSpeechOutput.voiceLanguage(for: sample)
+        if observationCount >= 2,
+           sample.count >= Self.minimumLanguageSampleLength,
+           detectedLanguage != nil {
+            isLanguageFixed = true
+        }
     }
 }
 

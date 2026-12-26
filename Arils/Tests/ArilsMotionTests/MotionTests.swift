@@ -633,3 +633,148 @@ private func sineWave(frequency: Double, amplitude: Float, count: Int, sampleRat
     #expect(lowest < -0.05)
     #expect(abs(values[x]!) < 0.01 && abs(values[y]!) < 0.01 && abs(values[pull]!) < 0.01)
 }
+
+@Test func meterLevelKeepsSilenceClosedAndTracksLevel() {
+    let analyzer = LipSyncAnalyzer()
+    analyzer.push(level: 0)
+    let silent = analyzer.currentFrame()
+    #expect(silent != nil && silent!.open < 0.01)
+    analyzer.push(level: 0.2)
+    let quiet = analyzer.currentFrame()
+    analyzer.push(level: 0.75)
+    let loud = analyzer.currentFrame()
+    #expect(quiet != nil && loud != nil)
+    #expect(quiet!.open > silent!.open && loud!.open > quiet!.open)
+    #expect(loud!.open > 0.95 && quiet!.open < 0.5)
+    #expect(quiet!.form == 0 && loud!.form == 0)
+}
+
+@Test func nonFiniteMeterAndAudioInputsStayFinite() {
+    let analyzer = LipSyncAnalyzer()
+    analyzer.push(level: .nan)
+    #expect(analyzer.currentFrame() == nil)
+    analyzer.push(level: .infinity)
+    #expect(analyzer.currentFrame() == nil)
+    let poisoned = (0..<1024).map { index -> Float in
+        switch index % 4 {
+        case 0: .nan
+        case 1: .infinity
+        case 2: -0.4
+        default: 0.4
+        }
+    }
+    analyzer.push(samples: poisoned, sampleRate: 48_000)
+    let frame = analyzer.currentFrame()
+    #expect(frame != nil && frame!.open.isFinite && frame!.form.isFinite)
+    let direct = analyzer.analyze(window: [Float](repeating: .nan, count: 1024), sampleRate: 48_000)
+    #expect(direct.open.isFinite && direct.form.isFinite)
+}
+
+@Test func nonFinitePointerAndHesitationDoNotPoisonMotion() {
+    // Pointer: while it is not a number, the eyes drift back to rest. Without
+    // the check they jump to the far corner (about -0.69) until it recovers.
+    let gaze = makeController()
+    func speaking(_ pointer: SIMD2<Float>) -> MotionInputs {
+        MotionInputs(pointer: pointer, isSpeaking: true, behavior: .speaking, hesitation: 0.2)
+    }
+    _ = run(gaze, seconds: 1, inputs: { _ in speaking(SIMD2(0.9, 0)) })
+    let during = run(gaze, seconds: 1, from: 1, inputs: { _ in speaking(SIMD2(.nan, 0)) })
+    let after = run(gaze, seconds: 1, from: 2, inputs: { _ in speaking(SIMD2(0.9, 0)) })
+    #expect((during + after).allSatisfy { frame in frame.values.allSatisfy { $0.isFinite } })
+    #expect(during.allSatisfy { ($0[.eyeBallX] ?? -1) > -0.4 }, "the eyes jumped away from the pointer")
+    #expect((after.last?[.eyeBallX] ?? 0) > 0.1)
+
+    // Hesitation: one bad frame at a behavior change must not leave the change
+    // pending forever. A listening character tilts its head (about 9.5 degrees).
+    let attitude = makeController()
+    _ = run(attitude, seconds: 0.5, inputs: { _ in MotionInputs(behavior: .idle, hesitation: 0.2) })
+    _ = attitude.update(at: 0.5, inputs: MotionInputs(behavior: .listening, hesitation: .nan))
+    let listening = run(attitude, seconds: 3, from: 0.5 + 1.0 / 60.0, inputs: { _ in
+        MotionInputs(behavior: .listening, hesitation: 0.2)
+    })
+    let tail = listening.suffix(60).map { $0[.angleZ] ?? 0 }
+    #expect(tail.reduce(0, +) / Float(tail.count) > 4, "the listening pose never arrived")
+}
+
+@Test func nonFiniteEyeAspectRatioIsNeutralInFaceTracking() {
+    let input = FaceTrackingInput(yawDegrees: 0, pitchDegrees: 0, rollDegrees: 0,
+                                  leftEyeAspectRatio: .nan, rightEyeAspectRatio: .infinity,
+                                  mouthAspectRatio: .nan, confidence: 1)
+    let bias = FaceTrackingLayer.bias(for: input, blend: 1)
+    #expect(bias.leftEyeOpen == 0 && bias.rightEyeOpen == 0 && bias.mouthOpen == 0)
+}
+
+@Test(arguments: [
+    LipSyncFrame(open: .nan, form: 0.6),
+    LipSyncFrame(open: 0.7, form: .nan),
+    LipSyncFrame(open: 0.7, form: 0.6, smoothing: .nan),
+])
+func oneNonFiniteLipSyncFrameDoesNotStopTheMouth(bad: LipSyncFrame) {
+    // `resolved()` hides NaN as the default, so compare with a mouth that never
+    // saw the bad frame instead of only asking for finite values.
+    func mouth(after first: LipSyncFrame) -> [ParameterID: Float] {
+        let controller = makeController()
+        _ = controller.update(at: 0, inputs: MotionInputs(isSpeaking: true, lipSync: LipSyncFrame(open: 0.7, form: 0.6)))
+        _ = controller.update(at: 1.0 / 60, inputs: MotionInputs(isSpeaking: true, lipSync: first))
+        return run(controller, seconds: 1, from: 2.0 / 60, inputs: { _ in
+            MotionInputs(isSpeaking: true, lipSync: LipSyncFrame(open: 0.7, form: 0.6))
+        }).last ?? [:]
+    }
+    let clean = mouth(after: LipSyncFrame(open: 0.7, form: 0.6)), recovered = mouth(after: bad)
+    #expect(clean[.mouthOpen]! > 0.5 && clean[.mouthForm]! > 0.3)
+    #expect(abs(recovered[.mouthOpen]! - clean[.mouthOpen]!) < 0.02)
+    #expect(abs(recovered[.mouthForm]! - clean[.mouthForm]!) < 0.02)
+}
+
+@Test func timelineAnalysisRefusesNonFiniteRates() {
+    let analyzer = LipSyncAnalyzer()
+    let samples = [Float](repeating: 0.2, count: 4096)
+    for bad in [Double.nan, .infinity] {
+        #expect(analyzer.analyzeTimeline(samples: samples, sampleRate: bad, frameRate: 60).isEmpty)
+        #expect(analyzer.analyzeTimeline(samples: samples, sampleRate: 24_000, frameRate: bad).isEmpty)
+    }
+}
+
+@Test func aSingleBadSampleDoesNotSilenceTheLiveMouth() {
+    let tone = sineWave(frequency: 440, amplitude: 0.3, count: 2048, sampleRate: 44_100)
+    var spoiled = tone
+    spoiled[2000] = .nan
+    let clean = LipSyncAnalyzer(), hit = LipSyncAnalyzer()
+    clean.push(samples: tone, sampleRate: 44_100)
+    hit.push(samples: spoiled, sampleRate: 44_100)
+    let expected = clean.currentFrame(), actual = hit.currentFrame()
+    #expect(expected != nil && actual != nil)
+    #expect(abs(actual!.open - expected!.open) < 0.05 && abs(actual!.form - expected!.form) < 0.1)
+}
+
+@Test(arguments: [
+    SwayChannelSettings(output: .hairFrontSway, frequency: .nan, dampingRatio: 0.25, headDrive: 1, breeze: 0.35),
+    SwayChannelSettings(output: .hairFrontSway, frequency: 1, dampingRatio: .nan, headDrive: 1, breeze: 0.35),
+    SwayChannelSettings(output: .hairFrontSway, frequency: 1, dampingRatio: 0.25, headDrive: .infinity, breeze: 0.35),
+    SwayChannelSettings(output: .hairFrontSway, frequency: 1, dampingRatio: 0.25, headDrive: 1, breeze: .nan),
+    SwayChannelSettings(output: .hairFrontSway, frequency: 30, dampingRatio: -1, headDrive: 1, breeze: 0.35),
+])
+func invalidSwayChannelsAreSanitizedInsteadOfPoisoningMotion(settings: SwayChannelSettings) {
+    let sway = SwaySimulator(channels: [settings], seed: 1)
+    var values = ParameterValues(descriptors: StandardParameters.all)
+    var positions: [Float] = []
+    for frame in 0..<240 {
+        values.clear()
+        sway.update(context: MotionContext(time: Double(frame) / 60, deltaTime: 1 / 60, inputs: MotionInputs()),
+                    headAngularVelocity: frame < 60 ? 10 : 0, impulse: 0, values: &values)
+        positions.append(values.resolved()[.hairFrontSway] ?? .nan)
+    }
+    // `resolved()` turns NaN into the default 0, so finite values alone prove
+    // nothing: a poisoned channel shows up as hair frozen at 0 or at a limit.
+    #expect(positions.allSatisfy { $0.isFinite })
+    #expect(Set(positions).count > 100, "the hair stopped moving")
+    #expect(positions.filter { abs($0) >= 0.999 }.count < 10, "the hair is stuck at its limit")
+}
+
+@Test func saccadesIncludeARunThatEndsAtTheFinalSample() throws {
+    let eyeX = (0..<10).map { Float($0) * 0.1 }
+    let saccades = MotionMetrics.saccades(eyeX: eyeX, eyeY: [Float](repeating: 0, count: 10), frameRate: 60)
+    #expect(saccades.count == 1)
+    let saccade = try #require(saccades.first)
+    #expect(abs(saccade.duration - 9.0 / 60.0) < 1e-6)
+}

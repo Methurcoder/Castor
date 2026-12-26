@@ -61,21 +61,31 @@ final class CastorPetController: NSObject, NSWindowDelegate {
         }
     }
 
-    func showPet() {
+    /// Shows the saved pet. `reloadAsset` rebuilds the pet view from the saved
+    /// asset (after saving/importing a character or changing its settings);
+    /// pass `false` to only bring an existing pet to the front without
+    /// discarding its conversation or reader state.
+    func showPet(reloadAsset: Bool = true) {
         guard let asset = PetCharacterStore.load(), asset.image != nil else {
             return
         }
 
         if let petWindow {
-            setReaderExpanded(false)
-            evasionPresentation.style = asset.resolvedEvasionStyle
-            petWindow.contentView = makeContentView(for: asset)
+            if reloadAsset {
+                setReaderExpanded(false)
+                evasionPresentation.style = asset.resolvedEvasionStyle
+                petWindow.contentView = makeContentView(for: asset)
+            } else {
+                // Keep the existing content view and conversation; only
+                // restore appearance if evasion had ghosted or hidden it.
+                restorePanelAppearance()
+            }
             petWindow.orderFrontRegardless()
             startPassThroughMonitoring()
             if PetEvasionSettingsStore.isEnabled {
                 startEvasionMonitoring()
                 evaluateEvasion()
-            } else {
+            } else if !isReaderExpanded {
                 disableActiveEvasion()
             }
             return
@@ -146,7 +156,7 @@ final class CastorPetController: NSObject, NSWindowDelegate {
         }
         lastEdgeDoubleClickAt = now
 
-        showPet()
+        showPet(reloadAsset: false)
     }
 
     private func isNearScreenEdge(_ point: NSPoint) -> Bool {
@@ -338,7 +348,7 @@ final class CastorPetController: NSObject, NSWindowDelegate {
             obstructed: obstructed,
             homeObstructed: homeObstructed,
             destination: destination,
-            focusedWindowIsFullscreen: isFullscreen && destination == nil,
+            focusedWindowIsFullscreen: isFullscreen,
             manualPlacementProtected: isManualPlacementProtected,
             profile: EvasionProfiles.profile(for: evasionPresentation.style),
             policy: evasionPolicy,

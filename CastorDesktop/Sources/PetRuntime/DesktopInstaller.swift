@@ -265,14 +265,36 @@ public enum DesktopInstaller {
         var request=URLRequest(url:url)
         if offset>0 { request.setValue("bytes=\(offset)-",forHTTPHeaderField:"Range") }
         let task=session.dataTask(with:request)
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void,Error>) in
-                receiver.start(continuation)
-                task.resume()
+        do {
+            try await withTaskCancellationHandler {
+                try Task.checkCancellation()
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void,Error>) in
+                    receiver.start(continuation)
+                    if !Task.isCancelled { task.resume() }
+                }
+            } onCancel: {
+                receiver.cancel(task: task)
             }
-        } onCancel: { task.cancel() }
+        } catch let error as URLError where error.code == .cancelled && Task.isCancelled {
+            throw CancellationError()
+        }
         try Task.checkCancellation()
         guard receiver.status==200||receiver.status==206 else { throw InstallError.downloadFailed(receiver.status) }
+    }
+
+    /// True when `error` reports cancellation by the caller.
+    private static func isCancellationError(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+        return false
+    }
+    /// A cancelled fetch must be rethrown, not treated as a reason to fall back.
+    /// Older download paths could report a cancellation before headers as
+    /// `downloadFailed(0)`, before the URL error was surfaced.
+    private static func isCancelledFetch(_ error: Error) -> Bool {
+        if isCancellationError(error) { return true }
+        if case InstallError.downloadFailed(0) = error { return true }
+        return false
     }
 
     /// Where downloads wait until they are verified and installed. A file
@@ -304,7 +326,11 @@ public enum DesktopInstaller {
                     }
                 }
             }
-            do { try await download(url,part) } catch { watcher?.cancel(); throw error }
+            do { try await download(url,part) } catch {
+                watcher?.cancel()
+                if isCancellationError(error) { throw CancellationError() }
+                throw error
+            }
             // Stop the watcher before the next step, so no late report follows it.
             watcher?.cancel()
             await watcher?.value
@@ -539,14 +565,18 @@ public enum DesktopInstaller {
                 let decoded=try JSONDecoder().decode(UpdateInventory.self,from:data)
                 try decoded.validate()
                 inventory=decoded
-            } catch is CancellationError { throw CancellationError() } catch { inventory=nil }
+            } catch {
+                if isCancelledFetch(error) { throw CancellationError() }
+                inventory=nil
+            }
         }
         var verified: [String:String]?
         if !repair,let inventory,let previous {
             do {
                 verified=try await assembleFromInstalled(inventory,patch:updateFiles?.patch,previous:previous,root:root,stage:stage,
                     into:unpacked,platform:platform,component:component,extract:extract,download:download,progress:progress)
-            } catch is CancellationError { throw CancellationError() } catch {
+            } catch {
+                if isCancelledFetch(error) { throw CancellationError() }
                 // Anything missing or different: use the full package instead.
                 try? manager.removeItem(at:unpacked)
                 verified=nil
@@ -653,12 +683,32 @@ private final class StreamingDownload: NSObject, URLSessionDataDelegate, @unchec
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Void, Error>?
     private var writeError: Error?
+    private var callerCancelled = false
+    private var rejectedRange = false
     private(set) var status = 0
 
     init(handle: FileHandle, offset: UInt64 = 0) { self.handle = handle; self.offset = offset }
 
     func start(_ continuation: CheckedContinuation<Void, Error>) {
-        lock.withLock { self.continuation = continuation }
+        let alreadyCancelled: Bool = lock.withLock {
+            if callerCancelled { return true }
+            self.continuation = continuation
+            return false
+        }
+        if alreadyCancelled { continuation.resume(throwing: CancellationError()) }
+    }
+
+    /// Cancels the task and fails the pending continuation directly, so a
+    /// task cancelled before URLSession reports anything cannot hang it.
+    func cancel(task: URLSessionTask) {
+        let pending: CheckedContinuation<Void, Error>? = lock.withLock {
+            callerCancelled = true
+            let current = self.continuation
+            self.continuation = nil
+            return current
+        }
+        task.cancel()
+        pending?.resume(throwing: CancellationError())
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
@@ -674,6 +724,7 @@ private final class StreamingDownload: NSObject, URLSessionDataDelegate, @unchec
                 if offset == 0 || !range.hasPrefix("bytes \(offset)-") {
                     try handle.truncate(atOffset: 0)
                     code = 0
+                    lock.withLock { rejectedRange = true }
                 }
             }
         } catch {
@@ -692,13 +743,29 @@ private final class StreamingDownload: NSObject, URLSessionDataDelegate, @unchec
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        let (continuation, failure, code) = lock.withLock { () -> (CheckedContinuation<Void, Error>?, Error?, Int) in
+        let (continuation, failure, code, cancelled, rejected) = lock.withLock {
+            () -> (CheckedContinuation<Void, Error>?, Error?, Int, Bool, Bool) in
             defer { self.continuation = nil }
-            return (self.continuation, writeError, status)
+            return (self.continuation, writeError, status, callerCancelled, rejectedRange)
         }
         if let failure { continuation?.resume(throwing: failure) }
+        // A non-zero status that is not 200/206 is the server's answer; the
+        // task ends cancelled only because its body was refused.
+        else if code != 0 && code != 200 && code != 206 {
+            continuation?.resume(throwing: DesktopInstaller.InstallError.downloadFailed(code))
+        }
+        else if cancelled { continuation?.resume(throwing: CancellationError()) }
+        else if rejected { continuation?.resume(throwing: DesktopInstaller.InstallError.downloadFailed(0)) }
+        // Errors (network failure, cancellation) before any response have
+        // status 0; surface them as themselves rather than as HTTP 0.
+        else if let error {
+            if let urlError = error as? URLError, urlError.code == .cancelled {
+                continuation?.resume(throwing: CancellationError())
+            } else {
+                continuation?.resume(throwing: error)
+            }
+        }
         else if code != 200 && code != 206 { continuation?.resume(throwing: DesktopInstaller.InstallError.downloadFailed(code)) }
-        else if let error { continuation?.resume(throwing: error) }
         else { continuation?.resume() }
     }
 }

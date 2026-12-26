@@ -13,16 +13,20 @@ public final class CoreMLInferenceModel: InferenceModel, @unchecked Sendable {
     }
 
     public func run(_ inputs: [String: InferenceTensor], outputs: [String]) throws -> [String: InferenceTensor] {
-        let prediction = try model.prediction(from: try Self.features(inputs))
-        return try Self.results(prediction, outputs: outputs)
+        try autoreleasepool {
+            let prediction = try model.prediction(from: try Self.features(inputs))
+            return try Self.results(prediction, outputs: outputs)
+        }
     }
 
     /// Core ML's batch prediction: one call for all, so the device stays busy.
     public func runBatch(_ inputs: [[String: InferenceTensor]], outputs: [String]) throws -> [[String: InferenceTensor]] {
         guard inputs.count > 1 else { return try inputs.map { try run($0, outputs: outputs) } }
-        let batch = MLArrayBatchProvider(array: try inputs.map { try Self.features($0) })
-        let predictions = try model.predictions(from: batch, options: MLPredictionOptions())
-        return try (0..<predictions.count).map { try Self.results(predictions.features(at: $0), outputs: outputs) }
+        return try autoreleasepool {
+            let batch = MLArrayBatchProvider(array: try inputs.map { try Self.features($0) })
+            let predictions = try model.predictions(from: batch, options: MLPredictionOptions())
+            return try (0..<predictions.count).map { try Self.results(predictions.features(at: $0), outputs: outputs) }
+        }
     }
 
     private static func features(_ inputs: [String: InferenceTensor]) throws -> MLDictionaryFeatureProvider {

@@ -20,6 +20,14 @@ enum ManualRiggingSettingsStore {
         }
     }
 
+    /// The largest picture `RigDocument.validate()` accepts, checked before a
+    /// person places parts on a picture that could not be saved.
+    static let maximumImageSide = 4096
+
+    static func fitsManualRig(width: Int, height: Int) -> Bool {
+        (1...maximumImageSide).contains(width) && (1...maximumImageSide).contains(height)
+    }
+
     /// A pet needs an Arils rig unless manual rigging is enabled, in which case the classic
     /// rig document alone is enough.
     static func canSavePet(

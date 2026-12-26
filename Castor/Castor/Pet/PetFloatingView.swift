@@ -21,7 +21,9 @@ struct PetFloatingView: View {
     @State private var isPetTouched = false
     @State private var isReaderExpanded = false
     @State private var messageDraft = ""
-    @State private var agentPreferences = CastorAgentPreferenceStore.current
+    /// Bumped after editing `CastorAgentPreferenceStore` so SwiftUI refreshes
+    /// the fields below; values are always read from the store directly.
+    @State private var agentPreferencesRevision = 0
     @State private var isWindowVisible = true
     @State private var copiedDiagnostic = false
     @FocusState private var isMessageFocused: Bool
@@ -84,12 +86,6 @@ struct PetFloatingView: View {
         )
         .onDisappear {
             voice.cancel()
-        }
-        .onAppear {
-            agentPreferences = CastorAgentPreferenceStore.current
-        }
-        .onChange(of: agentPreferences) {
-            CastorAgentPreferenceStore.current = agentPreferences
         }
         .onChange(of: evasionPresentation.cueSequence) {
             if evasionPresentation.cueSoundEffect == .systemBeep {
@@ -379,6 +375,25 @@ struct PetFloatingView: View {
         }
     }
 
+    private var agentPreferences: CastorAgentPreferences {
+        _ = agentPreferencesRevision
+        return CastorAgentPreferenceStore.current
+    }
+
+    private func agentPreferenceBinding<Value>(
+        _ keyPath: WritableKeyPath<CastorAgentPreferences, Value>
+    ) -> Binding<Value> {
+        Binding(
+            get: { CastorAgentPreferenceStore.current[keyPath: keyPath] },
+            set: { value in
+                var preferences = CastorAgentPreferenceStore.current
+                preferences[keyPath: keyPath] = value
+                CastorAgentPreferenceStore.current = preferences
+                agentPreferencesRevision &+= 1
+            }
+        )
+    }
+
     private var brainSelector: some View {
         HStack(spacing: 10) {
             Label(
@@ -389,7 +404,7 @@ struct PetFloatingView: View {
             .foregroundStyle(.white.opacity(0.58))
 
             if agentPreferences.routingPolicy == .manual {
-                Picker(L("Brain"), selection: $agentPreferences.selectedBrain) {
+                Picker(L("Brain"), selection: agentPreferenceBinding(\.selectedBrain)) {
                     ForEach(CastorBrain.allCases.filter(\.isImplemented)) { brain in
                         Text(L(brain.label)).tag(brain)
                     }

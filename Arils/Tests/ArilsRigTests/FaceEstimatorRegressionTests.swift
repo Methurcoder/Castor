@@ -342,3 +342,58 @@ private func fillEllipse(
         }
     }
 }
+
+@Test func perAxisScaleMapsRoundedAnalysisLayoutBackToOriginalPixels() throws {
+    let source = Bitmap(width: 1000, height: 3000)
+    let context = try #require(AnalysisContext(bitmap: source, analysisMaxDimension: 256))
+    #expect(context.analysis.width == 85 && context.analysis.height == 256)
+    #expect(abs(context.scaleXToOriginal - CGFloat(1000) / 85) < 1e-9)
+    #expect(abs(context.scaleYToOriginal - CGFloat(3000) / 256) < 1e-9)
+    let layout = FaceLayout(
+        headRect: CGRect(x: 10, y: 100, width: 40, height: 60),
+        eyeLeftRect: CGRect(x: 16, y: 120, width: 6, height: 4),
+        eyeRightRect: CGRect(x: 38, y: 120, width: 6, height: 4),
+        mouthRect: CGRect(x: 26, y: 140, width: 8, height: 3),
+        confidence: 1
+    )
+    let scaled = layout.scaled(x: context.scaleXToOriginal, y: context.scaleYToOriginal)
+    #expect(abs(scaled.headRect.minX - 10 * context.scaleXToOriginal) < 1e-6)
+    #expect(abs(scaled.headRect.minY - 100 * context.scaleYToOriginal) < 1e-6)
+    #expect(abs(scaled.headRect.maxY - 160 * context.scaleYToOriginal) < 1e-6)
+    #expect(abs(scaled.headRect.maxY - 160 * context.scaleToOriginal) > 1)
+}
+
+/// The estimators themselves must use both scales. The same analysis bitmap is
+/// read once at its own size and once as a picture 3x as wide and 2x as tall,
+/// so the second layout must be the first one stretched by exactly that.
+@Test func illustrationEstimatorScalesEachAxisOnItsOwn() async throws {
+    let analysis = SyntheticCharacter.bitmap()
+    try await expectPerAxisLayout(AnimeFaceEstimator(), analysis: analysis, mask: analysis.alphaPlane())
+}
+
+@Test func mascotEstimatorScalesEachAxisOnItsOwn() async throws {
+    let (analysis, mask) = mochi()
+    try await expectPerAxisLayout(MascotFaceEstimator(), analysis: analysis, mask: mask)
+}
+
+private func expectPerAxisLayout(_ estimator: some FaceLayoutEstimating, analysis: Bitmap,
+                                 mask: FloatPlane) async throws {
+    let same = try #require(analysis.cgImage())
+    let stretched = try #require(Bitmap(width: analysis.width * 3, height: analysis.height * 2).cgImage())
+    let one = try #require(await estimator.estimateLayout(
+        context: AnalysisContext(originalImage: same, analysis: analysis), subjectMask: mask))
+    let both = try #require(await estimator.estimateLayout(
+        context: AnalysisContext(originalImage: stretched, analysis: analysis), subjectMask: mask))
+    func check(_ name: String, _ a: CGRect, _ b: CGRect) {
+        #expect(abs(b.minX - a.minX * 3) < 0.01 && abs(b.width - a.width * 3) < 0.01, "\(name) x: \(a) \(b)")
+        #expect(abs(b.minY - a.minY * 2) < 0.01 && abs(b.height - a.height * 2) < 0.01, "\(name) y: \(a) \(b)")
+    }
+    check("head", one.headRect, both.headRect)
+    check("left eye", one.eyeLeftRect, both.eyeLeftRect)
+    check("right eye", one.eyeRightRect, both.eyeRightRect)
+    check("mouth", one.mouthRect, both.mouthRect)
+    #expect(one.eyeLeftLandmarks.count == both.eyeLeftLandmarks.count)
+    for (a, b) in zip(one.eyeLeftLandmarks + one.eyeRightLandmarks, both.eyeLeftLandmarks + both.eyeRightLandmarks) {
+        #expect(abs(b.x - a.x * 3) < 0.01 && abs(b.y - a.y * 2) < 0.01, "eyelid: \(a) \(b)")
+    }
+}

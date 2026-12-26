@@ -134,6 +134,32 @@ public nonisolated enum TrilobiteFaceMetrics {
     }
 }
 
+/// Chooses the camera frames to analyse: at most `targetAnalysisHertz`, and
+/// never while an earlier analysis is still running. Only the newest result is
+/// used, so without the second rule a Mac whose analysis takes longer than the
+/// interval would start the next one first, drop every result and pile up work.
+public nonisolated final class FaceAnalysisGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lastStart: TimeInterval = -.greatestFiniteMagnitude
+    private var isRunning = false
+
+    public init() {}
+
+    /// True when this frame should be analysed; `finish()` must follow.
+    public func begin(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        lock.withLock {
+            guard !isRunning, now - lastStart >= 1 / TrilobiteFaceMetrics.targetAnalysisHertz else { return false }
+            lastStart = now
+            isRunning = true
+            return true
+        }
+    }
+
+    public func finish() {
+        lock.withLock { isRunning = false }
+    }
+}
+
 public nonisolated enum TrilobitePermissionState: String, Sendable {
     case notDetermined
     case granted

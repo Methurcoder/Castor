@@ -50,20 +50,51 @@ public struct DeformableMesh: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        vertices = try container.decode([SIMD2<Float>].self, forKey: .vertices)
-        depths = try container.decodeIfPresent([Float].self, forKey: .depths)
-            ?? [Float](repeating: 0, count: vertices.count)
-        guard depths.count == vertices.count else {
+        let decodedVertices = try container.decode([SIMD2<Float>].self, forKey: .vertices)
+        let decodedDepths = try container.decodeIfPresent([Float].self, forKey: .depths)
+            ?? [Float](repeating: 0, count: decodedVertices.count)
+        guard decodedDepths.count == decodedVertices.count else {
             throw DecodingError.dataCorruptedError(
                 forKey: .depths,
                 in: container,
                 debugDescription: "Depth count must match vertex count"
             )
         }
-        uvs = try container.decode([SIMD2<Float>].self, forKey: .uvs)
-        indices = try container.decode([UInt32].self, forKey: .indices)
-        columns = try container.decode(Int.self, forKey: .columns)
-        rows = try container.decode(Int.self, forKey: .rows)
+        let decodedUVs = try container.decode([SIMD2<Float>].self, forKey: .uvs)
+        guard decodedUVs.count == decodedVertices.count else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .uvs,
+                in: container,
+                debugDescription: "UV count must match vertex count"
+            )
+        }
+        let decodedIndices = try container.decode([UInt32].self, forKey: .indices)
+        guard decodedIndices.count % 3 == 0,
+              decodedIndices.allSatisfy({ Int($0) < decodedVertices.count }) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .indices,
+                in: container,
+                debugDescription: "Indices must describe whole triangles within the vertex array"
+            )
+        }
+        let decodedColumns = try container.decode(Int.self, forKey: .columns)
+        let decodedRows = try container.decode(Int.self, forKey: .rows)
+        guard decodedColumns >= 0, decodedRows >= 0,
+              decodedVertices.allSatisfy({ $0.x.isFinite && $0.y.isFinite }),
+              decodedUVs.allSatisfy({ $0.x.isFinite && $0.y.isFinite }),
+              decodedDepths.allSatisfy(\.isFinite) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .vertices,
+                in: container,
+                debugDescription: "Mesh geometry and grid metadata must be finite and valid"
+            )
+        }
+        vertices = decodedVertices
+        depths = decodedDepths
+        uvs = decodedUVs
+        indices = decodedIndices
+        columns = decodedColumns
+        rows = decodedRows
     }
 
     /// Builds a regular grid covering `rect` with `columns` x `rows` cells.

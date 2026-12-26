@@ -15,7 +15,9 @@ struct CastorSettingsView: View {
     // 起動(とテストランナー)がハングする。ウインドウ表示まで遅延させる。
     @State private var audioInputSettings: AudioInputSettings?
     @State private var neuralSpeechSettings: NeuralSpeechSettings?
-    @State private var agentPreferences = CastorAgentPreferenceStore.current
+    /// Bumped after editing `CastorAgentPreferenceStore` so SwiftUI refreshes
+    /// the fields below; values are always read from the store directly.
+    @State private var agentPreferencesRevision = 0
     @State private var ollamaPrompt = ""
     @State private var isCodexDisclosurePresented = false
     @State private var isClaudeCodeDisclosurePresented = false
@@ -82,13 +84,8 @@ struct CastorSettingsView: View {
             } else {
                 neuralSpeechSettings?.refresh()
             }
-            let current = CastorAgentPreferenceStore.current
-            if current != agentPreferences { agentPreferences = current }
         }
         .onDisappear { AgentLauncher.shared.stopPolling() }
-        .onChange(of: agentPreferences) {
-            CastorAgentPreferenceStore.current = agentPreferences
-        }
         .onChange(of: isPetEvasionEnabled) {
             CastorPetController.shared.setEvasionEnabled(isPetEvasionEnabled)
         }
@@ -273,10 +270,34 @@ struct CastorSettingsView: View {
 
     // MARK: - Brain
 
+    private var agentPreferences: CastorAgentPreferences {
+        _ = agentPreferencesRevision
+        return CastorAgentPreferenceStore.current
+    }
+
+    private func agentPreferenceBinding<Value>(
+        _ keyPath: WritableKeyPath<CastorAgentPreferences, Value>
+    ) -> Binding<Value> {
+        Binding(
+            get: { CastorAgentPreferenceStore.current[keyPath: keyPath] },
+            set: { updateAgentPreference(keyPath, to: $0) }
+        )
+    }
+
+    private func updateAgentPreference<Value>(
+        _ keyPath: WritableKeyPath<CastorAgentPreferences, Value>,
+        to value: Value
+    ) {
+        var preferences = CastorAgentPreferenceStore.current
+        preferences[keyPath: keyPath] = value
+        CastorAgentPreferenceStore.current = preferences
+        agentPreferencesRevision &+= 1
+    }
+
     private var brainTab: some View {
         Form {
             Section {
-                Picker(S("settings.agent.routing"), selection: $agentPreferences.routingPolicy) {
+                Picker(S("settings.agent.routing"), selection: agentPreferenceBinding(\.routingPolicy)) {
                     ForEach(CastorAgentRoutingPolicy.allCases) { policy in
                         Text(L(policy.label)).tag(policy)
                     }
@@ -284,7 +305,7 @@ struct CastorSettingsView: View {
                 .pickerStyle(.segmented)
 
                 if agentPreferences.routingPolicy == .manual {
-                    Picker(S("settings.agent.next_brain"), selection: $agentPreferences.selectedBrain) {
+                    Picker(S("settings.agent.next_brain"), selection: agentPreferenceBinding(\.selectedBrain)) {
                         ForEach(CastorBrain.allCases) { brain in
                             Text(L(brain.label) + (brain.isImplemented ? "" : " " + S("settings.agent.coming_soon_suffix")))
                                 .tag(brain)
@@ -292,7 +313,7 @@ struct CastorSettingsView: View {
                         }
                     }
                 } else {
-                    Picker(S("settings.agent.external_brain"), selection: $agentPreferences.automaticExternalBrain) {
+                    Picker(S("settings.agent.external_brain"), selection: agentPreferenceBinding(\.automaticExternalBrain)) {
                         ForEach(CastorBrain.allCases.filter { $0 != .onDevice }) { brain in
                             Text(L(brain.label) + (brain.isImplemented ? "" : " " + S("settings.agent.coming_soon_suffix")))
                                 .tag(brain)
@@ -311,7 +332,7 @@ struct CastorSettingsView: View {
             }
 
             Section {
-                TextField(S("settings.codex.url"), text: $agentPreferences.codexServerURL, prompt: Text("ws://127.0.0.1:4500"))
+                TextField(S("settings.codex.url"), text: agentPreferenceBinding(\.codexServerURL), prompt: Text("ws://127.0.0.1:4500"))
 
                 AgentLauncherRow(
                     language: language,
@@ -344,7 +365,7 @@ struct CastorSettingsView: View {
             Section {
                 TextField(
                     S("settings.claude.url"),
-                    text: $agentPreferences.claudeCodeBridgeURL,
+                    text: agentPreferenceBinding(\.claudeCodeBridgeURL),
                     prompt: Text("http://127.0.0.1:4510")
                 )
 
@@ -378,7 +399,7 @@ struct CastorSettingsView: View {
 
             Section {
                 HStack {
-                    TextField(S("settings.agent.workspace"), text: $agentPreferences.workspacePath)
+                    TextField(S("settings.agent.workspace"), text: agentPreferenceBinding(\.workspacePath))
                     Button(S("settings.agent.workspace.choose")) {
                         chooseAgentWorkspace()
                     }
@@ -555,7 +576,7 @@ struct CastorSettingsView: View {
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url {
-            agentPreferences.workspacePath = url.path
+            updateAgentPreference(\.workspacePath, to: url.path)
         }
     }
 }

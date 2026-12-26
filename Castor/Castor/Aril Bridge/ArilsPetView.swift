@@ -36,7 +36,10 @@ struct ArilsPetView: View {
     var body: some View {
         ZStack {
             if let engine {
+                // Tie the Metal view to this engine instance so rebuilding
+                // the engine after a settings toggle creates a new view.
                 AvatarView(engine: engine)
+                    .id(ObjectIdentifier(engine))
             } else if loadFailed {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.system(size: 24))
@@ -70,6 +73,7 @@ struct ArilsPetView: View {
     }
 
     private func loadEngine() {
+        loadFailed = false
         do {
             let loaded = try CharacterEngine(
                 archiveData: archiveData,
@@ -82,6 +86,7 @@ struct ArilsPetView: View {
             loaded.pinchesOnDrag = DragPinchSettingsStore.effective(isDragPinchEnabled)
             engine = loaded
         } catch {
+            engine = nil
             loadFailed = true
         }
     }
@@ -128,6 +133,10 @@ enum DragPinchSettingsStore {
 enum WideHeadRangeSettingsStore {
     static let enabledKey = "Pomegranate.Pet.WideHeadRange.v1"
     static let defaultEnabled = false
+
+    static var isEnabled: Bool {
+        UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? defaultEnabled
+    }
 }
 
 /// More natural face motion: hair beside the head, the neck and the shoulders

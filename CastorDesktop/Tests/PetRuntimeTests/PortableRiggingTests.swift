@@ -107,6 +107,40 @@ private func illustration(opaque: Bool = false) throws -> PortableRigImage {
     #expect(try Data(contentsOf: second) == data)
 }
 
+@Test func startupPetFallsBackPastMissingDamagedOrStaleSelections() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("castor-startup-pet-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = PortablePetLibrary(root: root)
+    let draft = try PortableRigBuilder.prepare(illustration())
+    let archive = try PortableRigBuilder.build(image: draft.image, layout: draft.layout)
+    let data = try PortableRigBuilder.savedPetData(image: draft.image, archive: archive)
+    let selected = try library.saveNew(data)
+    let legacyFile = root.appendingPathComponent("legacy.json")
+    try data.write(to: legacyFile)
+    // A valid last pet is kept.
+    #expect(library.startupPet(legacy: legacyFile) == selected)
+    // A selection whose file disappeared does not block startup.
+    try FileManager.default.removeItem(at: selected)
+    #expect(library.startupPet(legacy: legacyFile) == legacyFile)
+    // A damaged LastPet.json falls back to CastorPet.json.
+    let selection = root.appendingPathComponent("LastPet.json")
+    let saved = root.appendingPathComponent("CastorPet.json")
+    try data.write(to: saved)
+    try Data("{broken".utf8).write(to: selection)
+    #expect(library.startupPet(legacy: legacyFile) == saved)
+    // A selection pointing at an unloadable file falls back too.
+    let damaged = root.appendingPathComponent("damaged.json")
+    try Data("not a pet".utf8).write(to: damaged)
+    try JSONEncoder().encode(damaged.path).write(to: selection)
+    #expect(library.startupPet(legacy: legacyFile) == saved)
+    // Without a usable CastorPet.json, the legacy default is used, then nil.
+    try FileManager.default.removeItem(at: saved)
+    #expect(library.startupPet(legacy: legacyFile) == legacyFile)
+    #expect(library.startupPet(legacy: nil) == nil)
+    #expect(library.startupPet(legacy: root.appendingPathComponent("missing.json")) == nil)
+    #expect(try library.selectedFile() == damaged)
+}
+
 @Test func portableLibraryListsNewestFirstDrawsThumbnailsAndKeepsTheShownPet() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     defer { try? FileManager.default.removeItem(at: root) }

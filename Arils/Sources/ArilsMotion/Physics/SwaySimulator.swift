@@ -70,8 +70,17 @@ public final class SwaySimulator {
     }
 
     public init(channels: [SwayChannelSettings], seed: UInt64) {
-        self.channels = channels.map { settings in
-            ChannelState(
+        self.channels = channels.map { raw in
+            // Archived/hand-authored physics descriptions are untrusted input.
+            // Explicit Euler is stable only for modest frequencies and
+            // non-negative damping; non-finite values would poison the state
+            // permanently because clamp does not repair NaN.
+            var settings = raw
+            settings.frequency = raw.frequency.isFinite ? min(max(raw.frequency, 0.05), 12) : 1
+            settings.dampingRatio = raw.dampingRatio.isFinite ? min(max(raw.dampingRatio, 0), 2) : 0.3
+            settings.headDrive = raw.headDrive.isFinite ? min(max(raw.headDrive, -10), 10) : 0
+            settings.breeze = raw.breeze.isFinite ? min(max(raw.breeze, 0), 10) : 0
+            return ChannelState(
                 settings: settings,
                 noise: ValueNoise1D(seed: BitMix.mix(seed ^ BitMix.hash("sway." + settings.output.rawValue)))
             )

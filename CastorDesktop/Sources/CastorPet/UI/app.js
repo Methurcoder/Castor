@@ -801,7 +801,10 @@
     open(initialPage) {
       if (initialPage) page = initialPage;
       ui.showView("settings");
-      send({ type: "settingsLoad" });
+      // Reloading while the user has unsaved edits silently discarded them
+      // on every tab switch; keep the draft until saved or reverted.
+      if (draft && dirty()) render();
+      else send({ type: "settingsLoad" });
     },
     // Messages from the host; returns true when handled.
     receive(message) {

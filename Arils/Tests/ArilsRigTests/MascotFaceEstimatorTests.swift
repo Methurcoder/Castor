@@ -7,7 +7,7 @@ import Testing
 
 /// A mochi: a light oval body with a dark outline, two dark dot eyes with a
 /// highlight, a pink mouth between and below them, pink cheeks outside.
-private func mochi(body: SIMD4<Float> = SIMD4(0.98, 0.95, 0.9, 1), eyes: Bool = true) -> (Bitmap, FloatPlane) {
+func mochi(body: SIMD4<Float> = SIMD4(0.98, 0.95, 0.9, 1), eyes: Bool = true) -> (Bitmap, FloatPlane) {
     let width = 240, height = 160
     var bitmap = Bitmap(width: width, height: height)
     var mask = FloatPlane(width: width, height: height)

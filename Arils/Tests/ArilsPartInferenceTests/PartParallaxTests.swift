@@ -444,3 +444,160 @@ private func pinch(_ part: AvatarPart) -> ClothPinch? {
         #expect(pose.depth > 0, "expected fabric pinch for \(expectedID)")
     }
 }
+
+@Test func boxBlurMatchesTheNaiveWindowMeanForOneAndFourChannels() {
+    let width = 19, height = 13, radius = 2
+    var state: UInt32 = 1
+    func next() -> Float {
+        state = state &* 1664525 &+ 1013904223
+        return Float((state >> 8) % 1000) / 1000
+    }
+    func naive(_ plane: [Float], _ w: Int, _ h: Int, _ channels: Int, _ r: Int) -> [Float] {
+        var out = [Float](repeating: 0, count: w * h * channels)
+        for y in 0..<h {
+            for x in 0..<w {
+                let y0 = max(0, y - r), y1 = min(h, y + r + 1)
+                let x0 = max(0, x - r), x1 = min(w, x + r + 1)
+                for c in 0..<channels {
+                    var sum: Float = 0
+                    for yy in y0..<y1 {
+                        for xx in x0..<x1 { sum += plane[(yy * w + xx) * channels + c] }
+                    }
+                    out[(y * w + x) * channels + c] = sum / Float((y1 - y0) * (x1 - x0))
+                }
+            }
+        }
+        return out
+    }
+    for channels in [1, 4] {
+        let plane = (0..<(width * height * channels)).map { _ in next() }
+        let fast = CanvasPlanes.boxBlur(plane, width: width, height: height, channels: channels, radius: radius)
+        let slow = naive(plane, width, height, channels, radius)
+        #expect(zip(fast, slow).allSatisfy { abs($0 - $1) < 1e-4 })
+    }
+}
+
+@Test func tinyHairStaysOnTheHeadWhenItCannotBecomeALayer() throws {
+    // A 6x2 fringe (12 alpha mass, below the 64 threshold) must not be erased
+    // from the head layer without a hairFrontParts layer to replace it.
+    let tiny = Drawn(order: Drawn.plainOrder, colours: Drawn.plainColours) { tag, x, y in
+        if tag == "front hair" { return (50..<56).contains(x) && (14..<16).contains(y) }
+        return Drawn.plainCovers(tag, x, y)
+    }
+    let (build, summary) = try tiny.applied()
+    #expect(!summary.addedParts.contains(PartParallax.hairFrontID))
+    let head = try #require(build.rig.firstPart(ofKind: .head))
+    let before = try #require(tiny.build.layers[head.id])
+    let after = try #require(build.layers[head.id])
+    let x = 52 - Int(head.rect.minX), y = 15 - Int(head.rect.minY)
+    let original = before.rgba(x: x, y: y), kept = after.rgba(x: x, y: y)
+    #expect(original.w > 0.9 && abs(original.x / original.w - 90 / 255) < 0.04)
+    #expect(kept.w > 0.9 && abs(kept.x / kept.w - 90 / 255) < 0.04 && abs(kept.y / kept.w - 60 / 255) < 0.04)
+}
+
+@Test func anArmBelowTheExtractionThresholdStaysOnTheBody() throws {
+    // Only the viewer-left hand is large enough to become an arm layer. The
+    // right one must be at least a fifth of it: anything smaller counts as a
+    // speck and was never cut from the body, so it could not disappear.
+    let base = Drawn.dressed()
+    let asymmetric = Drawn(order: base.order, colours: base.colours) { tag, x, y in
+        if tag == "bottomwear" { return false }
+        if tag == "handwear" {
+            if (22..<25).contains(x) && (96..<99).contains(y) { return true }
+            return (67..<69).contains(x) && y == 97
+        }
+        return base.covers(tag, x, y)
+    }
+    let (build, summary) = try asymmetric.applied()
+    #expect(summary.addedParts.contains(PartParallax.armLeftID))
+    #expect(!summary.addedParts.contains(PartParallax.armRightID))
+    let body = try #require(build.rig.part(withID: "body"))
+    let bodyLayer = try #require(build.layers["body"])
+    for x in 67..<69 {
+        let kept = bodyLayer.rgba(x: x - Int(body.rect.minX), y: 97 - Int(body.rect.minY))
+        #expect(kept.w > 0.9 && kept.x / kept.w > 0.7, "right hand should remain on the body: \(kept)")
+    }
+    // The left hand did move to its own layer.
+    let moved = bodyLayer.rgba(x: 23 - Int(body.rect.minX), y: 97 - Int(body.rect.minY))
+    #expect(moved.w < 0.1, "left hand should have left the body: \(moved)")
+}
+
+/// The plain character painted on an opaque green wall at four times its size,
+/// with an estimated cut-out: softer at the outline, and too generous over a
+/// narrow gap in the back hair where the wall shows through.
+private func onAGreenWall() -> (picture: Bitmap, mask: FloatPlane, layout: FaceLayout, parts: PartLayers) {
+    let drawn = Drawn(), k = 4
+    let w = Drawn.width * k, h = Drawn.height * k
+    var picture = Bitmap(width: w, height: h)
+    var mask = FloatPlane(width: w, height: h)
+    let wall = SIMD4<Float>(0.1, 0.9, 0.2, 1)
+    func inside(_ x: Int, _ y: Int) -> Bool {
+        x >= 0 && y >= 0 && x < w && y < h && drawn.source.alpha(x: x / k, y: y / k) > 0.5
+    }
+    for y in 0..<h { for x in 0..<w {
+        guard inside(x, y) else { picture.setRGBA(x: x, y: y, wall); continue }
+        let isOutline = !inside(x - 1, y) || !inside(x + 1, y) || !inside(x, y - 1) || !inside(x, y + 1)
+        let cover: Float = isOutline ? 0.7 : 1
+        var colour = drawn.source.rgba(x: x / k, y: y / k) * cover + wall * (1 - cover)
+        var coverage = cover
+        if x / k == 29 && (30..<50).contains(y / k) { colour = wall; coverage = 0.85 }
+        colour.w = 1
+        picture.setRGBA(x: x, y: y, colour)
+        mask[x, y] = coverage
+    }}
+    let f = CGFloat(k)
+    func scaled(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect {
+        CGRect(x: x * f, y: y * f, width: width * f, height: height * f)
+    }
+    let layout = FaceLayout(headRect: scaled(28, 8, 40, 50), eyeLeftRect: scaled(39, 30, 8, 5),
+                            eyeRightRect: scaled(51, 30, 8, 5), mouthRect: scaled(44, 44, 8, 3), confidence: 1)
+    let parts = PartLayers(tags: drawn.parts.tags, width: Drawn.width, height: Drawn.height,
+                           layers: drawn.parts.layers, canvas: drawn.parts.canvas,
+                           mapping: PartCanvasMapping(sourceWidth: w, sourceHeight: h, cropX: 0, cropY: 0, padX: 0, padY: 0,
+                                                      paddedWidth: w, paddedHeight: h,
+                                                      canvasWidth: Drawn.width, canvasHeight: Drawn.height),
+                           headBox: nil, timings: [:])
+    return (picture, mask, layout, parts)
+}
+
+@Test func theDepthLayersDoNotBringTheWallBackIntoTheHair() throws {
+    let (picture, mask, layout, parts) = onAGreenWall()
+    let build = RigLayerBuilder.build(source: picture, analysisMask: mask, extractionMask: mask,
+                                      layout: layout, maskIsAuthoritative: false)
+    let cleaned = try #require(build.cleanedSource)
+    let depth = try FixedPartDepth().estimate(parts)
+    func wallInBackHair(_ source: Bitmap) throws -> Float {
+        let result = try #require(PartParallax.apply(to: build, source: source, parts: parts, depth: depth,
+                                                     drawOrder: PartModelDescription.defaultDrawOrderForTests))
+        let layer = try #require(result.build.layers[PartParallax.hairBackID])
+        var total: Float = 0
+        for y in 0..<layer.height { for x in 0..<layer.width {
+            let p = layer.rgba(x: x, y: y)
+            total += max(0, p.y - max(p.x, p.z) * 1.15)
+        }}
+        return total
+    }
+    // The gap is wall in the picture itself, and gone from the cleaned one.
+    #expect(picture.alpha(x: 29 * 4 + 2, y: 40 * 4) == 1 && cleaned.alpha(x: 29 * 4 + 2, y: 40 * 4) < 0.1)
+    let before = try wallInBackHair(picture), after = try wallInBackHair(cleaned)
+    #expect(before > 100, "the fixture shows no wall to remove: \(before)")
+    #expect(after < before * 0.1, "wall left in the back hair: \(after) of \(before)")
+}
+
+@Test func theCleanedPictureCarriesTheCutOutOnce() throws {
+    let (picture, mask, layout, _) = onAGreenWall()
+    let build = RigLayerBuilder.build(source: picture, analysisMask: mask, extractionMask: mask,
+                                      layout: layout, maskIsAuthoritative: false)
+    let cleaned = try #require(build.cleanedSource)
+    // On the shirt's outline the cut-out is 0.7 and nothing is cleaned: the
+    // edge keeps the standard layers' sharpened coverage, not its square.
+    let x = 30 * 4, y = 100 * 4
+    let body = try #require(build.rig.part(withID: "body"))
+    let layer = try #require(build.layers["body"])
+    let standard = layer.rgba(x: x - Int(body.rect.minX), y: y - Int(body.rect.minY)).w
+    #expect(abs(standard - 0.394) < 0.02)
+    #expect(abs(cleaned.alpha(x: x, y: y) - standard) < 0.02)
+    // A picture with real transparency is used as it is.
+    #expect(RigLayerBuilder.build(source: picture, analysisMask: mask, extractionMask: mask,
+                                  layout: layout, maskIsAuthoritative: true).cleanedSource == nil)
+}

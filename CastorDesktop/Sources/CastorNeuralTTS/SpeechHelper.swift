@@ -49,7 +49,21 @@ import SwiftUI
     }
 
     func start() async {
-        guard process == nil else { return }
+        if let existing = process {
+            if stopping || !existing.isRunning {
+                // A Stop terminates the runtime asynchronously. Wait briefly so
+                // an immediate Load starts a fresh process instead of silently
+                // returning while the old one is still winding down.
+                for _ in 0..<80 where existing.isRunning {
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+            }
+            guard !existing.isRunning else { return }
+            if self.process === existing {
+                self.process = nil
+                running = false
+            }
+        }
         stopping = false
         guard let runtime = Bundle.main.url(forResource: "CastorSpeechRuntime", withExtension: nil),
               FileManager.default.isExecutableFile(atPath: runtime.path) else {
@@ -111,7 +125,7 @@ import SwiftUI
         preparation = Task {
             defer { if current == generation { preparing = false; preparation = nil } }
             await start()
-            guard process?.isRunning == true, !Task.isCancelled else { return }
+            guard !stopping, process?.isRunning == true, !Task.isCancelled else { return }
             status = text("モデルを取得・準備しています。初回は時間と空き容量が必要です。", "Downloading / preparing the model. The first run needs time and free space.")
             do {
                 try await NeuralSpeechTransport().preload(model: "mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit")

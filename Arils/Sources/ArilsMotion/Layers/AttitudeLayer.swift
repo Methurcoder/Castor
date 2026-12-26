@@ -157,7 +157,10 @@ public final class AttitudeLayer: MotionLayer {
 
     public func update(context: MotionContext, values: inout ParameterValues) {
         let time = context.time
-        let hesitation = Interpolation.clamp(context.inputs.hesitation ?? personality.hesitation, 0...1)
+        let fallbackHesitation = personality.hesitation.isFinite
+            ? Interpolation.clamp(personality.hesitation, 0...1) : 0
+        let rawHesitation = context.inputs.hesitation ?? personality.hesitation
+        let hesitation = rawHesitation.isFinite ? Interpolation.clamp(rawHesitation, 0...1) : fallbackHesitation
         let requested = context.inputs.effectiveBehavior
 
         if requested != (pendingBehavior ?? appliedBehavior) {

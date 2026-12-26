@@ -416,6 +416,7 @@ def prepare(output, version, apps, setups=None, neural_helpers=None, installers=
             if source.name != 'CastorSetup.app' or plistlib.loads((source/'Contents/Info.plist').read_bytes()).get('CFBundleExecutable') != 'CastorSetup':
                 raise ValueError('Expected the native CastorSetup.app.')
             check_arch(source/'Contents/MacOS/CastorSetup', platform)
+            check_private_home(source)
             files = []
             for p in sorted(source.rglob('*')):
                 if p.is_symlink():

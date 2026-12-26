@@ -38,6 +38,8 @@ public final class PetPlayer {
     public var playbackSpeechEnergy:Float?
     public var behavior: MotionBehavior = .idle
     private var textureScaleBucket = 0
+    /// How many times textures were rebuilt for a new scale (internal for tests).
+    private(set) var texturePreparationCount = 0
 
     // Pointer state for gaze and petting.
     private var lastPointer: SIMD2<Float>?
@@ -260,8 +262,11 @@ public final class PetPlayer {
     /// half a screen pixel (sharp, without shimmer).
     private func prepareTextures(scale: Float) {
         let factor = max(1, Int((0.5 / max(scale, 1e-3)).rounded(.down)))
-        guard factor != textureScaleBucket || textures.isEmpty else { return }
+        // Scale 1 is still a valid bucket, and initial bucket 0 differs from it.
+        // Do not retry a failed decode every frame: rebuild only on scale changes.
+        guard factor != textureScaleBucket else { return }
         textureScaleBucket = factor
+        texturePreparationCount += 1
         textures = [:]
         for (id, png) in pngs {
             textures[id] = PetTexture(png: png)?.reduced(by: factor)

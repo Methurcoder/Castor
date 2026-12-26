@@ -291,20 +291,29 @@ public final class PartDecomposer: @unchecked Sendable {
         let spec = description.refiner
         let coarse = Self.factorUp(small, width: smallWidth, height: smallHeight, toWidth: W, toHeight: H)
         let plane = W * H
-        var maxAlpha: Float = 0
-        for i in 0..<plane { maxAlpha = max(maxAlpha, coarse[3 * plane + i]) }
-        guard maxAlpha >= spec.cull else { return (coarse, 0) }
-
         var other = [Float](repeating: 0, count: plane)
-        for i in 0..<plane {
-            let a = coarse[3 * plane + i]
-            if isBodyHead {
-                other[i] = top1[i]
-            } else {
-                // numpy.isclose(top1, a): |top1 - a| <= 1e-8 + 1e-5 * |a|
-                other[i] = abs(top1[i] - a) <= 1e-8 + 1e-5 * abs(a) ? top2[i] : top1[i]
+        var maxAlpha: Float = 0
+        coarse.withUnsafeBufferPointer { coarseP in
+            top1.withUnsafeBufferPointer { top1P in
+                top2.withUnsafeBufferPointer { top2P in
+                    other.withUnsafeMutableBufferPointer { otherP in
+                        let c = coarseP.baseAddress!, t1 = top1P.baseAddress!, t2 = top2P.baseAddress!
+                        let o = otherP.baseAddress!, alpha = c + 3 * plane
+                        for i in 0..<plane {
+                            let a = alpha[i]
+                            if a > maxAlpha { maxAlpha = a }
+                            if isBodyHead {
+                                o[i] = t1[i]
+                            } else {
+                                // numpy.isclose(top1, a): |top1 - a| <= 1e-8 + 1e-5 * |a|
+                                o[i] = abs(t1[i] - a) <= 1e-8 + 1e-5 * abs(a) ? t2[i] : t1[i]
+                            }
+                        }
+                    }
+                }
             }
         }
+        guard maxAlpha >= spec.cull else { return (coarse, 0) }
 
         let tile = spec.tile, overlap = spec.overlap
         let paddedHeight = H + max(0, tile - H), paddedWidth = W + max(0, tile - W)
@@ -317,48 +326,33 @@ public final class PartDecomposer: @unchecked Sendable {
             let v = (Float(x) + 0.5) / factor
             return (v - v.rounded(.down)) * 2 - 1
         }
-        let ys = Self.tilePositions(paddedHeight, tile: tile, overlap: overlap)
-        let xs = Self.tilePositions(paddedWidth, tile: tile, overlap: overlap)
-        var accumulated = [Float](repeating: 0, count: 4 * paddedWidth * paddedHeight)
-        var weights = [Float](repeating: 0, count: paddedWidth * paddedHeight)
         let tilePlane = tile * tile
+        var weights = [Float](repeating: 0, count: paddedWidth * paddedHeight)
         // Pack every tile that has something in it, then run them as one batch.
-        var jobs: [(x0: Int, y0: Int, feather: [Float])] = []
-        var batch: [[String: InferenceTensor]] = []
-        for (yi, y0) in ys.enumerated() {
-            for (xi, x0) in xs.enumerated() {
-                let feather = Self.feather(tile: tile, overlap: overlap, top: yi == 0, bottom: yi == ys.count - 1,
-                                           left: xi == 0, right: xi == xs.count - 1)
-                var tileMax: Float = 0
-                for ty in 0..<tile {
-                    let py = y0 + ty, sy = min(py, H - 1)
-                    for tx in 0..<tile {
-                        let px = x0 + tx
-                        weights[py * paddedWidth + px] += feather[ty * tile + tx]
-                        tileMax = max(tileMax, coarse[3 * plane + sy * W + min(px, W - 1)])
-                    }
-                }
-                if tileMax < spec.cull { continue }
-                var buffer = [Float](repeating: 0, count: 12 * tilePlane)
-                for ty in 0..<tile {
-                    let sy = min(y0 + ty, H - 1)
-                    for tx in 0..<tile {
-                        let sx = min(x0 + tx, W - 1)
-                        let s = sy * W + sx, t = ty * tile + tx
-                        for c in 0..<4 {
-                            buffer[c * tilePlane + t] = source[c * plane + s]
-                            buffer[(4 + c) * tilePlane + t] = coarse[c * plane + s]
+        let prepared: (jobs: [RefinerJob], batch: [[String: InferenceTensor]])
+        prepared = source.withUnsafeBufferPointer { srcP in
+            coarse.withUnsafeBufferPointer { coarseP in
+                other.withUnsafeBufferPointer { otherP in
+                    sum.withUnsafeBufferPointer { sumP in
+                        phaseX.withUnsafeBufferPointer { pxP in
+                            phaseY.withUnsafeBufferPointer { pyP in
+                                weights.withUnsafeMutableBufferPointer { weightsP in
+                                    Self.prepareRefinerTiles(
+                                        source: srcP.baseAddress!, coarse: coarseP.baseAddress!,
+                                        other: otherP.baseAddress!, sum: sumP.baseAddress!,
+                                        phaseX: pxP.baseAddress!, phaseY: pyP.baseAddress!,
+                                        width: W, height: H, paddedWidth: paddedWidth, paddedHeight: paddedHeight,
+                                        tile: tile, overlap: overlap, cull: spec.cull,
+                                        weights: weightsP.baseAddress!, inputName: spec.input)
+                                }
+                            }
                         }
-                        buffer[8 * tilePlane + t] = other[s]
-                        buffer[9 * tilePlane + t] = sum[s]
-                        buffer[10 * tilePlane + t] = phaseY[y0 + ty]
-                        buffer[11 * tilePlane + t] = phaseX[x0 + tx]
                     }
                 }
-                jobs.append((x0, y0, feather))
-                batch.append([spec.input: InferenceTensor(shape: [1, 12, tile, tile], values: buffer)])
             }
         }
+        let jobs = prepared.jobs
+        var batch = prepared.batch
         let modelStarted = Date()
         var results: [[String: InferenceTensor]] = []
         let chunk = max(1, refinerBatch)
@@ -367,30 +361,150 @@ public final class PartDecomposer: @unchecked Sendable {
         }
         modelSeconds += Date().timeIntervalSince(modelStarted)
         batch = []
+        let paddedPlane = paddedWidth * paddedHeight
+        var accumulated = [Float](repeating: 0, count: 4 * paddedPlane)
         for (job, result) in zip(jobs, results) {
             guard let out = result[spec.output]?.values, out.count == 4 * tilePlane else {
                 throw PartDecompositionError.unexpectedOutput("refined tile")
             }
-            for c in 0..<4 {
-                for ty in 0..<tile {
-                    let row = (c * paddedHeight + job.y0 + ty) * paddedWidth + job.x0
-                    for tx in 0..<tile {
-                        accumulated[row + tx] += out[c * tilePlane + ty * tile + tx] * job.feather[ty * tile + tx]
+            out.withUnsafeBufferPointer { outP in
+                job.feather.withUnsafeBufferPointer { featherP in
+                    accumulated.withUnsafeMutableBufferPointer { accP in
+                        let outB = outP.baseAddress!, f = featherP.baseAddress!, acc = accP.baseAddress!
+                        for c in 0..<4 {
+                            let outC = outB + c * tilePlane
+                            let accC = acc + c * paddedPlane
+                            for ty in 0..<tile {
+                                let outRow = outC + ty * tile
+                                let fRow = f + ty * tile
+                                let accRow = accC + (job.y0 + ty) * paddedWidth + job.x0
+                                for tx in 0..<tile { accRow[tx] += outRow[tx] * fRow[tx] }
+                            }
+                        }
                     }
                 }
             }
         }
         let ran = jobs.count
         var fine = [Float](repeating: 0, count: 4 * plane)
-        for c in 0..<4 {
-            for y in 0..<H {
-                for x in 0..<W {
-                    let p = y * paddedWidth + x
-                    fine[c * plane + y * W + x] = accumulated[c * paddedWidth * paddedHeight + p] / max(weights[p], 1e-6)
+        accumulated.withUnsafeBufferPointer { accP in
+            weights.withUnsafeBufferPointer { weightsP in
+                fine.withUnsafeMutableBufferPointer { fineP in
+                    let acc = accP.baseAddress!, w = weightsP.baseAddress!, dst = fineP.baseAddress!
+                    for y in 0..<H {
+                        let pRow = y * paddedWidth, dRow = y * W
+                        for x in 0..<W {
+                            let p = pRow + x
+                            let weight = w[p]
+                            let denom = weight > 1e-6 ? weight : 1e-6
+                            let d = dRow + x
+                            for c in 0..<4 { dst[c * plane + d] = acc[c * paddedPlane + p] / denom }
+                        }
+                    }
                 }
             }
         }
         return (fine, ran)
+    }
+
+    struct RefinerJob {
+        var x0: Int
+        var y0: Int
+        var feather: [Float]
+    }
+
+    private static func prepareRefinerTiles(
+        source: UnsafePointer<Float>, coarse: UnsafePointer<Float>, other: UnsafePointer<Float>, sum: UnsafePointer<Float>,
+        phaseX: UnsafePointer<Float>, phaseY: UnsafePointer<Float>,
+        width W: Int, height H: Int, paddedWidth: Int, paddedHeight: Int,
+        tile: Int, overlap: Int, cull: Float,
+        weights: UnsafeMutablePointer<Float>, inputName: String
+    ) -> (jobs: [RefinerJob], batch: [[String: InferenceTensor]]) {
+        let plane = W * H, tilePlane = tile * tile
+        let ys = tilePositions(paddedHeight, tile: tile, overlap: overlap)
+        let xs = tilePositions(paddedWidth, tile: tile, overlap: overlap)
+        var jobs: [RefinerJob] = []
+        var batch: [[String: InferenceTensor]] = []
+        for (yi, y0) in ys.enumerated() {
+            for (xi, x0) in xs.enumerated() {
+                let feather = feather(tile: tile, overlap: overlap, top: yi == 0, bottom: yi == ys.count - 1,
+                                      left: xi == 0, right: xi == xs.count - 1)
+                var tileMax: Float = 0
+                feather.withUnsafeBufferPointer { featherP in
+                    let f = featherP.baseAddress!
+                    let alpha = coarse + 3 * plane
+                    for ty in 0..<tile {
+                        let py = y0 + ty
+                        let weightRow = weights + py * paddedWidth + x0
+                        let fRow = f + ty * tile
+                        let alphaRow = alpha + min(py, H - 1) * W
+                        for tx in 0..<tile {
+                            weightRow[tx] += fRow[tx]
+                            let v = alphaRow[min(x0 + tx, W - 1)]
+                            if v > tileMax { tileMax = v }
+                        }
+                    }
+                }
+                if tileMax < cull { continue }
+                var buffer = [Float](repeating: 0, count: 12 * tilePlane)
+                buffer.withUnsafeMutableBufferPointer { bufferP in
+                    let b = bufferP.baseAddress!
+                    let copyW = max(0, min(tile, W - x0))
+                    for c in 0..<4 {
+                        let sPlane = source + c * plane + x0
+                        let cPlane = coarse + c * plane + x0
+                        let sOut = b + c * tilePlane
+                        let cOut = b + (4 + c) * tilePlane
+                        for ty in 0..<tile {
+                            let sy = min(y0 + ty, H - 1)
+                            let sRow = sPlane + sy * W, cRow = cPlane + sy * W
+                            let sDst = sOut + ty * tile, cDst = cOut + ty * tile
+                            if copyW > 0 {
+                                sDst.update(from: sRow, count: copyW)
+                                cDst.update(from: cRow, count: copyW)
+                                if copyW < tile {
+                                    let sLast = sRow[copyW - 1], cLast = cRow[copyW - 1]
+                                    for tx in copyW..<tile { sDst[tx] = sLast; cDst[tx] = cLast }
+                                }
+                            } else {
+                                let sZero = sRow[0], cZero = cRow[0]
+                                for tx in 0..<tile { sDst[tx] = sZero; cDst[tx] = cZero }
+                            }
+                        }
+                    }
+                    let oOut = b + 8 * tilePlane, sumOut = b + 9 * tilePlane
+                    for ty in 0..<tile {
+                        let sy = min(y0 + ty, H - 1)
+                        let oRow = other + sy * W + x0, sumRow = sum + sy * W + x0
+                        let oDst = oOut + ty * tile, sumDst = sumOut + ty * tile
+                        if copyW > 0 {
+                            oDst.update(from: oRow, count: copyW)
+                            sumDst.update(from: sumRow, count: copyW)
+                            if copyW < tile {
+                                let oLast = oRow[copyW - 1], sLast = sumRow[copyW - 1]
+                                for tx in copyW..<tile { oDst[tx] = oLast; sumDst[tx] = sLast }
+                            }
+                        } else {
+                            let oZero = oRow[0], sZero = sumRow[0]
+                            for tx in 0..<tile { oDst[tx] = oZero; sumDst[tx] = sZero }
+                        }
+                    }
+                    let pyOut = b + 10 * tilePlane, pxOut = b + 11 * tilePlane
+                    for ty in 0..<tile {
+                        let v = phaseY[y0 + ty]
+                        let row = pyOut + ty * tile
+                        for tx in 0..<tile { row[tx] = v }
+                    }
+                    for tx in 0..<tile {
+                        let v = phaseX[x0 + tx]
+                        for ty in 0..<tile { pxOut[ty * tile + tx] = v }
+                    }
+                }
+                jobs.append(RefinerJob(x0: x0, y0: y0, feather: feather))
+                batch.append([inputName: InferenceTensor(shape: [1, 12, tile, tile], values: buffer)])
+            }
+        }
+        return (jobs, batch)
     }
 
     /// Refiner tiles per batch call. Batching keeps the GPU busy (2.5 s
@@ -425,13 +539,29 @@ public final class PartDecomposer: @unchecked Sendable {
                            width W: Int, height H: Int) -> [UInt8] {
         let plane = W * H
         var out = [UInt8](repeating: 0, count: plane * 4)
-        for i in 0..<plane {
-            let w = transmission[i] * visible[i]
-            for c in 0..<3 {
-                let value = w * source[c * plane + i] + (1 - w) * fine[c * plane + i]
-                out[i * 4 + c] = UInt8(min(max(value * 255 + 0.5, 0), 255))
+        fine.withUnsafeBufferPointer { fineP in
+            source.withUnsafeBufferPointer { sourceP in
+                transmission.withUnsafeBufferPointer { transmissionP in
+                    visible.withUnsafeBufferPointer { visibleP in
+                        out.withUnsafeMutableBufferPointer { outP in
+                            let fine = fineP.baseAddress!, source = sourceP.baseAddress!
+                            let transmission = transmissionP.baseAddress!, visible = visibleP.baseAddress!
+                            let out = outP.baseAddress!
+                            let f1 = fine + plane, f2 = fine + 2 * plane, f3 = fine + 3 * plane
+                            let s1 = source + plane, s2 = source + 2 * plane
+                            for i in 0..<plane {
+                                let w = transmission[i] * visible[i]
+                                let iw = 1 - w
+                                let o = i * 4
+                                out[o] = UInt8(min(max((w * source[i] + iw * fine[i]) * 255 + 0.5, 0), 255))
+                                out[o + 1] = UInt8(min(max((w * s1[i] + iw * f1[i]) * 255 + 0.5, 0), 255))
+                                out[o + 2] = UInt8(min(max((w * s2[i] + iw * f2[i]) * 255 + 0.5, 0), 255))
+                                out[o + 3] = UInt8(min(max(f3[i] * 255 + 0.5, 0), 255))
+                            }
+                        }
+                    }
+                }
             }
-            out[i * 4 + 3] = UInt8(min(max(fine[3 * plane + i] * 255 + 0.5, 0), 255))
         }
         return out
     }
@@ -531,12 +661,21 @@ public final class PartDecomposer: @unchecked Sendable {
         var x1 = x, y1 = y, x2 = x + w, y2 = y + h
         if w < iw / 2 {
             let px = min(iw - x - w, x, w / 5)
-            x1 = min(max(x - px, 0), iw); x2 = min(max(x + w + px, 0), iw)
+            x1 -= px
+            x2 += px
         }
         if h < ih / 2 {
             let py = min(ih - y - h, y, h / 5)
-            y1 = min(max(y - py, 0), ih); y2 = min(max(y + h + py, 0), ih)
+            y1 -= py
+            y2 += py
         }
+        // A rounded fitted frame can map its last row or column just past the
+        // canvas even when the head spans at least half the frame. Clamp both
+        // branches so the crop always stays inside the canvas.
+        x1 = min(max(x1, 0), iw)
+        x2 = min(max(x2, 0), iw)
+        y1 = min(max(y1, 0), ih)
+        y2 = min(max(y2, 0), ih)
         return (x1, y1, x2, y2)
     }
 

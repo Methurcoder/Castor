@@ -2214,3 +2214,40 @@ private nonisolated enum OllamaClientStubResponse {
     case success(String, statusCode: Int = 200)
     case failure(Error)
 }
+
+/// A 30 fps camera on a simulated clock. Returns how many analyses started and
+/// how many of them were still the newest when they finished (only those are used).
+private func simulatedFaceAnalyses(seconds: Double, analysisTime: Double) -> (started: Int, used: Int, overlapped: Bool) {
+    let gate = FaceAnalysisGate()
+    var running: [(id: Int, end: Double)] = []
+    var started = 0, used = 0, overlapped = false
+    for frame in 0..<Int(seconds * 30) {
+        let now = Double(frame) / 30
+        for analysis in running where analysis.end <= now {
+            if analysis.id == started { used += 1 }
+            gate.finish()
+        }
+        running.removeAll { $0.end <= now }
+        guard gate.begin(now: now) else { continue }
+        if !running.isEmpty { overlapped = true }
+        started += 1
+        running.append((started, now + analysisTime))
+    }
+    return (started, used, overlapped)
+}
+
+@Test func slowFaceAnalysisStillDeliversResults() {
+    // Longer than the 1/7 s interval, as on a busy or older Mac.
+    for analysisTime in [0.16, 0.25, 0.6] {
+        let result = simulatedFaceAnalyses(seconds: 10, analysisTime: analysisTime)
+        #expect(!result.overlapped, "a second analysis started while one was running")
+        #expect(result.used >= result.started - 1 && result.used >= Int(10 / (analysisTime + 0.07)),
+                "analysis \(analysisTime) s: \(result.used) of \(result.started) used")
+    }
+}
+
+@Test func quickFaceAnalysisKeepsToItsRate() {
+    let result = simulatedFaceAnalyses(seconds: 10, analysisTime: 0.01)
+    #expect(result.started <= Int(10 * TrilobiteFaceMetrics.targetAnalysisHertz) + 1)
+    #expect(result.started >= 50 && result.used >= result.started - 1)
+}

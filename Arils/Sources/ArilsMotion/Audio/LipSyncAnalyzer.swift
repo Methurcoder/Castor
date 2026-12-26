@@ -99,7 +99,9 @@ public final class LipSyncAnalyzer: @unchecked Sendable {
         self.sampleRate = sampleRate
         self.externalLevel = nil
         for sample in samples {
-            ring[writeIndex] = sample
+            // A single non-finite PCM sample must not poison the ringing
+            // window and later frames' openness/form.
+            ring[writeIndex] = sample.isFinite ? sample : 0
             writeIndex = (writeIndex + 1) % ring.count
         }
         ringCount = min(ring.count, ringCount + samples.count)
@@ -108,13 +110,14 @@ public final class LipSyncAnalyzer: @unchecked Sendable {
 
     /// Meter-only path: a pre-normalized 0...1 level (no spectral analysis).
     public func push(level: Float) {
+        guard level.isFinite else { return }
         lock.lock()
         defer { lock.unlock() }
         externalLevel = Interpolation.clamp(level, 0...1)
         lastPushUptime = ProcessInfo.processInfo.systemUptime
     }
 
-    /// nil while silent/stale — the motion layer treats that as "mouth closed".
+    /// nil while silent/stale — the motion layer treats that as "closed".
     public func currentFrame() -> LipSyncFrame? {
         lock.lock()
         defer { lock.unlock() }
@@ -123,9 +126,12 @@ public final class LipSyncAnalyzer: @unchecked Sendable {
         guard age <= Self.staleAfter else { return nil }
 
         if let level = externalLevel {
-            // Meter levels arrive as the host's linear map of -50...0 dB.
-            let absolute = Interpolation.smoothstep(0.02, 0.75, level)
-            return LipSyncFrame(open: adaptiveOpen(absolute: absolute, decibels: -50 + 50 * level, now: now), form: 0)
+            // The host already normalized its meter to 0...1. Automatic gain
+            // is for raw PCM: with its -45 dBFS peak floor the meter's own
+            // 0...1 map put silence (-50 dBFS) above the relative gain window
+            // and opened the mouth at ~0.88 even at level 0.
+            let open = Interpolation.smoothstep(0.02, 0.75, level)
+            return LipSyncFrame(open: open, form: 0)
         }
         guard ringCount >= Self.windowSize / 2 else { return nil }
 
@@ -171,6 +177,7 @@ public final class LipSyncAnalyzer: @unchecked Sendable {
 
     public func analyze(window: [Float], sampleRate: Double) -> LipSyncFrame {
         precondition(window.count == Self.windowSize)
+        let window = window.map { $0.isFinite ? $0 : 0 }
 
         // Openness from RMS over the newest quarter (~5 ms resolution beats
         // a full-window average for attack sharpness).
@@ -233,7 +240,8 @@ public final class LipSyncAnalyzer: @unchecked Sendable {
         sampleRate: Double,
         frameRate: Double = 60
     ) -> [LipSyncFrame] {
-        guard !samples.isEmpty, sampleRate > 0, frameRate > 0 else { return [] }
+        guard !samples.isEmpty, sampleRate.isFinite, sampleRate > 0,
+              frameRate.isFinite, frameRate > 0 else { return [] }
         let frameCount = Int(ceil(Double(samples.count) / sampleRate * frameRate))
         var frames: [LipSyncFrame] = []
         frames.reserveCapacity(frameCount)

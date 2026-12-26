@@ -165,6 +165,10 @@ struct ImageRiggingView: View {
                     buildsImmediately: false,
                     build: { correctedLayout in
                         isFaceAlignmentPresented = false
+                        if arilsEngine != nil || qualityEngine != nil
+                            || buildTask != nil || heaterWaitTask != nil || buildStartedAt != nil {
+                            invalidateBuiltArilsRigs()
+                        }
                         arilsFaceLayout = correctedLayout
                         arilsSelectedCandidate = pendingArilsCandidate ?? arilsSelectedCandidate
                         statusText = "Face alignment confirmed."
@@ -229,6 +233,7 @@ struct ImageRiggingView: View {
                 if isArilsPreviewOn, arilsPreviewMode.isQuality, let qualityEngine {
                     VStack(spacing: 8) {
                         QualityAvatarView(engine: qualityEngine)
+                            .id(ObjectIdentifier(qualityEngine))
                             .onChange(of: isDragPinchEnabled) {
                                 qualityEngine.front.pinchesOnDrag = DragPinchSettingsStore.effective(isDragPinchEnabled)
                                 qualityEngine.side.pinchesOnDrag = DragPinchSettingsStore.effective(isDragPinchEnabled)
@@ -282,6 +287,7 @@ struct ImageRiggingView: View {
                     // Arils runs its own display loop; the classic preview
                     // stack (image + overlay + renderer) is fully replaced.
                     AvatarView(engine: arilsEngine)
+                        .id(ObjectIdentifier(arilsEngine))
                         .padding(16)
                         .onChange(of: isDragPinchEnabled) { arilsEngine.pinchesOnDrag = DragPinchSettingsStore.effective(isDragPinchEnabled) }
                 } else if let image, let document, isManualRiggingEnabled {
@@ -610,6 +616,13 @@ struct ImageRiggingView: View {
     }
 
     private func importImageData(_ importedImage: NSImage, imageName: String?) {
+        if isManualRiggingEnabled {
+            guard let cg = importedImage.cgImage(forProposedRect: nil, context: nil, hints: nil),
+                  ManualRiggingSettingsStore.fitsManualRig(width: cg.width, height: cg.height) else {
+                statusText = "Manual rigging supports images up to 4096 x 4096 pixels."
+                return
+            }
+        }
         arilsImageGeneration = UUID()
         qualitySideImageGeneration = UUID()
         image = importedImage
@@ -643,6 +656,9 @@ struct ImageRiggingView: View {
         isQualityAutoTurnOn = true
         buildTask?.cancel()
         buildTask = nil
+        heaterWaitTask?.cancel()
+        heaterWaitTask = nil
+        heaterStartedAt = nil
         endBuildProgress()
         repairNote = nil
         creationStep = .face
@@ -752,12 +768,17 @@ struct ImageRiggingView: View {
     }
 
     private var canSavePet: Bool {
-        ManualRiggingSettingsStore.canSavePet(
+        guard ManualRiggingSettingsStore.canSavePet(
             hasImage: image != nil,
             hasDocument: document != nil,
             hasArilsRig: arilsEngine != nil || qualityEngine != nil,
             manualRiggingEnabled: isManualRiggingEnabled
-        )
+        ) else { return false }
+        if isManualRiggingEnabled, arilsEngine == nil, qualityEngine == nil {
+            guard let cg = image?.cgImage(forProposedRect: nil, context: nil, hints: nil),
+                  ManualRiggingSettingsStore.fitsManualRig(width: cg.width, height: cg.height) else { return false }
+        }
+        return true
     }
 
     private func buildConfirmedArilsPreview(
@@ -808,7 +829,10 @@ struct ImageRiggingView: View {
                 // stays as built either way.
                 let engine = CharacterEngine(
                     avatar: avatar,
-                    configuration: .init(followingHair: NaturalFaceMotionSettingsStore.isEnabled)
+                    configuration: .init(
+                        extendedHeadRange: WideHeadRangeSettingsStore.isEnabled,
+                        followingHair: NaturalFaceMotionSettingsStore.isEnabled
+                    )
                 )
                 // The preview pinches the cloth only when the desktop pet would.
                 engine.pinchesOnDrag = DragPinchSettingsStore.isEnabled
@@ -835,11 +859,12 @@ struct ImageRiggingView: View {
     private func importQualitySide(_ result: Result<URL, Error>) {
         do {
             let url = try result.get()
-            guard url.startAccessingSecurityScopedResource() else {
-                statusText = "Could not access the side reference image."
-                return
+            let didStartAccessing = url.startAccessingSecurityScopedResource()
+            defer {
+                if didStartAccessing {
+                    url.stopAccessingSecurityScopedResource()
+                }
             }
-            defer { url.stopAccessingSecurityScopedResource() }
             guard let sideImage = NSImage(contentsOf: url),
                   let frontImage = image,
                   let frontCG = frontImage.cgImage(forProposedRect: nil, context: nil, hints: nil),
@@ -1131,7 +1156,10 @@ struct ImageRiggingView: View {
                 finishBuildProgress(record: usesSeeThrough ? nil : .quality)
                 let engine = try QualityCharacterEngine(
                     archive: archive,
-                    configuration: .init(followingHair: NaturalFaceMotionSettingsStore.isEnabled)
+                    configuration: .init(
+                        extendedHeadRange: WideHeadRangeSettingsStore.isEnabled,
+                        followingHair: NaturalFaceMotionSettingsStore.isEnabled
+                    )
                 )
                 engine.automaticTurn = isQualityAutoTurnOn
                 engine.front.pinchesOnDrag = DragPinchSettingsStore.isEnabled
@@ -1372,10 +1400,12 @@ struct ImageRiggingView: View {
         switch mode {
         case .standard:
             guard arilsEngine != nil else {
+                arilsPreviewMode = .standard
                 isArilsPreviewOn = false
                 statusText = "Build a Standard Arils rig first."
                 return
             }
+            arilsPreviewMode = .standard
             isArilsPreviewOn = true
         case .quality2D, .quality3D:
             guard qualityEngine != nil else {
@@ -1383,7 +1413,7 @@ struct ImageRiggingView: View {
                 statusText = "Build a 2D Quality pair first."
                 return
             }
-            qualityEngine?.hybrid3DEnabled = mode == .quality3D
+            ArilsPreviewMode.choose(mode, current: &arilsPreviewMode, engine: qualityEngine)
             isArilsPreviewOn = true
             statusText = mode == .quality3D
                 ? "3D Quality: depth turn + profile crossfade."
@@ -1394,14 +1424,17 @@ struct ImageRiggingView: View {
     private func importRig(_ result: Result<URL, Error>) {
         do {
             let url = try result.get()
-            guard url.startAccessingSecurityScopedResource() else {
-                statusText = "Could not access the selected JSON."
-                return
+            let didStartAccessing = url.startAccessingSecurityScopedResource()
+            defer {
+                if didStartAccessing {
+                    url.stopAccessingSecurityScopedResource()
+                }
             }
-            defer { url.stopAccessingSecurityScopedResource() }
 
             let data = try Data(contentsOf: url)
-            document = try RigDocument.decodeJSON(data)
+            let decoded = try RigDocument.decodeJSON(data)
+            try decoded.validate()
+            document = decoded
             selectedPartID = document?.parts.first?.id
             isRigApplied = false
             statusText = "Loaded rig JSON. Re-import the matching image if needed."
@@ -1429,12 +1462,27 @@ struct ImageRiggingView: View {
         }
     }
 
+    /// The pet ships with whatever Arils rigs were built for this image, but
+    /// "Front only" in the side step means the pet should not turn to the side
+    /// view, so the Quality archive is left out for both saving and GIF export.
+    private func selectedPetArchives() throws -> (arils: Data?, quality: Data?) {
+        let arilsArchiveData = try arilsEngine?.archiveData()
+        let qualityArchiveData = arilsPreviewMode == .standard && arilsEngine != nil
+            ? nil
+            : try qualityEngine?.archive.data()
+        return (arilsArchiveData, qualityArchiveData)
+    }
+
     private func sharePetGIF() {
         guard canSavePet, let image, let document else { return }
         do {
-            let asset = SavedPetCharacter(document: document, imageData: image.tiffRepresentation,
-                arilsArchiveData: try arilsEngine?.archiveData(),
-                qualityArchiveData: try qualityEngine?.archive.data())
+            let archives = try selectedPetArchives()
+            let asset = SavedPetCharacter(
+                document: document,
+                imageData: image.tiffRepresentation,
+                arilsArchiveData: archives.arils,
+                qualityArchiveData: archives.quality
+            )
             PetGIFShareWindow.shared.show(asset: asset)
         } catch {
             statusText = "GIF用のキャラクターを読み込めませんでした: \(error.localizedDescription)"
@@ -1451,12 +1499,9 @@ struct ImageRiggingView: View {
             // the two-view Quality archive when available (the pet prefers it),
             // the standard archive as fallback, and always the classic
             // RiggedCharacterRenderer document for old-path compatibility.
-            let arilsArchiveData = try arilsEngine?.archiveData()
-            // "Front only" in the side step means the pet should not turn to
-            // the side view, so the Quality archive is left out.
-            let qualityArchiveData = arilsPreviewMode == .standard && arilsEngine != nil
-                ? nil
-                : try qualityEngine?.archive.data()
+            let archives = try selectedPetArchives()
+            let arilsArchiveData = archives.arils
+            let qualityArchiveData = archives.quality
             try PetCharacterStore.save(
                 image: image,
                 document: document,
@@ -1584,31 +1629,56 @@ extension ImageRiggingView {
     fileprivate func cancelBuild() {
         buildTask?.cancel()
         buildTask = nil
+        heaterWaitTask?.cancel()
+        heaterWaitTask = nil
+        heaterStartedAt = nil
         isArilsRigging = false
         endBuildProgress()
         statusText = "Build was cancelled."
+    }
+
+    /// Drops any built rig and in-flight build so a corrected face layout is
+    /// rebuilt before it can be shown or saved.
+    fileprivate func invalidateBuiltArilsRigs() {
+        buildTask?.cancel()
+        buildTask = nil
+        heaterWaitTask?.cancel()
+        heaterWaitTask = nil
+        heaterStartedAt = nil
+        endBuildProgress()
+        arilsEngine = nil
+        qualityEngine = nil
+        arilsPreviewMode = .standard
+        isArilsPreviewOn = false
+        isArilsRigging = false
+        arilsPreparedInput = nil
+        repairNote = nil
     }
 
     fileprivate func startBuild() {
         guard let faceLayout = arilsFaceLayout else { return }
         if hiddenRepair == .seeThrough, SeeThroughRequirements.meetsRequirements, seeThroughStatus == .loading {
             // Boil first, then build with See-through once the helper is ready.
+            let frontGeneration = arilsImageGeneration
             withAnimation(.easeOut(duration: 0.2)) { heaterStartedAt = Date() }
             heaterWaitTask?.cancel()
             heaterWaitTask = Task { @MainActor in
                 while !Task.isCancelled {
                     let status = await SeeThroughInpainting.status()
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled,
+                          frontGeneration == arilsImageGeneration else { return }
                     if status != seeThroughStatus { seeThroughStatus = status }
                     if status != .loading { break }
                     try? await Task.sleep(for: .seconds(1.5))
                 }
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled,
+                      frontGeneration == arilsImageGeneration else { return }
                 heaterWaitTask = nil
                 withAnimation(.easeOut(duration: 0.2)) { heaterStartedAt = nil }
+                guard let currentFaceLayout = arilsFaceLayout else { return }
                 // Ready → See-through; anything else → the standard repair,
                 // which `isSeeThroughSelected` picks on its own.
-                buildConfirmedArilsPreview(selecting: arilsSelectedCandidate, faceLayout: faceLayout)
+                buildConfirmedArilsPreview(selecting: arilsSelectedCandidate, faceLayout: currentFaceLayout)
             }
             return
         }
@@ -1987,7 +2057,7 @@ extension ImageRiggingView {
 
     private func turnOption(_ mode: ArilsPreviewMode, title: String, detail: String) -> some View {
         choiceRow(title: title, detail: detail, selected: arilsPreviewMode == mode) {
-            arilsPreviewMode = mode
+            ArilsPreviewMode.choose(mode, current: &arilsPreviewMode, engine: qualityEngine)
         }
     }
 }
@@ -2699,12 +2769,21 @@ private struct QualityPairAssessmentSheet: View {
     }
 }
 
-private enum ArilsPreviewMode: Hashable {
+enum ArilsPreviewMode: Hashable {
     case standard
     case quality2D
     case quality3D
 
     var isQuality: Bool {
         self == .quality2D || self == .quality3D
+    }
+
+    /// Selects how the head turns. The built Quality pair is told as well: its
+    /// setting drives the preview and is what gets saved with the character.
+    static func choose(_ mode: ArilsPreviewMode, current: inout ArilsPreviewMode, engine: QualityCharacterEngine?) {
+        current = mode
+        if mode.isQuality {
+            engine?.hybrid3DEnabled = mode == .quality3D
+        }
     }
 }

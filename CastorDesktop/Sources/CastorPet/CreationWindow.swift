@@ -20,9 +20,12 @@ final class CreationWindow {
     static var isOpen: Bool { current != nil }
 
     private static let lock = NSLock()
-    private static var queue: [() -> Void] = []
+    private static var queue: [(token: UUID, work: () -> Void)] = []
     private static var draining = false
 
+    /// Identifies this window instance; queued work from a closed window must
+    /// not be delivered to the next one.
+    private let token = UUID()
     private var language: SettingsDisplayLanguage
     private let onCreated: (PetAsset) -> Void
     private let onSettings: () -> SettingsDisplayLanguage?
@@ -70,10 +73,11 @@ final class CreationWindow {
                                     currentPreferences: currentPreferences, applyPreferences: applyPreferences)
         window.initialView = view
         current = window
+        let token = window.token
         let status = castor_webview_open("Castor", nativePath(ui), nativePath(data), 1180, 800, castor_system_dark(), { json, _ in
             guard let json, let data = String(cString: json).data(using: .utf8),
                   let message = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
-            CreationWindow.enqueue { CreationWindow.current?.handle(message) }
+            CreationWindow.enqueue(token) { CreationWindow.current?.handle(message) }
         }, nil)
         guard status == 1 else { current = nil; return false }
         window.timer = SetTimer(nil, 0, 40, { _, _, _, _ in CreationWindow.drain() })
@@ -92,8 +96,8 @@ final class CreationWindow {
         url.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? url.path
     }
 
-    private static func enqueue(_ work: @escaping () -> Void) {
-        lock.lock(); queue.append(work); lock.unlock()
+    private static func enqueue(_ token: UUID, _ work: @escaping () -> Void) {
+        lock.lock(); queue.append((token, work)); lock.unlock()
     }
 
     private static func drain() {
@@ -109,12 +113,18 @@ final class CreationWindow {
         while true {
             lock.lock(); let items = queue; queue.removeAll(); lock.unlock()
             if items.isEmpty { return }
-            items.forEach { $0() }
+            for item in items {
+                // Drop work queued by a closed window, such as its late "closed".
+                guard let window = current, window.token == item.token else { continue }
+                item.work()
+            }
         }
     }
 
     private func finish() {
         task?.cancel(); task = nil; generation += 1
+        let token = self.token
+        CreationWindow.lock.withLock { CreationWindow.queue.removeAll { $0.token == token } }
         if timer != 0 { _ = KillTimer(nil, timer); timer = 0 }
         if CreationWindow.current === self { CreationWindow.current = nil }
     }
@@ -195,14 +205,15 @@ final class CreationWindow {
                         completion: @escaping (Result<T, Error>) -> Void) {
         generation += 1
         let ticket = generation
+        let token = self.token
         post(["type": "busy", "text": busyText])
         let done = Box(completion)
         task = Task.detached(priority: .userInitiated) {
             let result: Result<T, Error>
             do { result = .success(try await operation()) } catch { result = .failure(error) }
             let boxed = Box(result)
-            CreationWindow.enqueue {
-                guard let window = CreationWindow.current, window.generation == ticket else { return }
+            CreationWindow.enqueue(token) {
+                guard let window = CreationWindow.current, window.token == token, window.generation == ticket else { return }
                 window.task = nil
                 done.value(boxed.value)
             }
@@ -216,7 +227,7 @@ final class CreationWindow {
         do { source = try PortableRigImage(data: data) } catch { fail(error); return }
         run(say("キャラクターを切り抜いて、顔の位置を推定しています…", "Cutting out the character and finding the face…"), {
             let prepared = try await LayeredRigging.prepare(source, selecting: candidate)
-            return (prepared, prepared.preview.pngData().base64EncodedString())
+            return (prepared, LayeredRigging.previewPNG(prepared).base64EncodedString())
         }) { [self] result in
             switch result {
             case .success(let (prepared, png)):
@@ -283,8 +294,11 @@ final class CreationWindow {
             ? say("絵を部位に分けて、奥行きをつけています…", "Splitting the drawing into parts and adding depth…")
             : say("頭・体・目・口のレイヤーと可動範囲を作成しています…", "Building the head, body, eye and mouth layers…")
         run(text, {
+            try Task.checkCancellation()
             let asset = PetAsset.standard(try LayeredRigging.build(prepared, markers: markers, repair: repair))
+            try Task.checkCancellation()
             let data = try LayeredRigging.savedPetData(source: prepared.source, asset: asset)
+            try Task.checkCancellation()
             _ = try PortablePetLibrary(root: WindowsRiggingFlow.directory).saveNew(data, name: name)
             return asset
         }) { [self] result in
@@ -373,7 +387,7 @@ final class CreationWindow {
             case "openSetup", "openUpdater": try WindowsRiggingFlow.openSetup()
             case "openHelper": try WindowsRiggingFlow.startSpeechHelper()
             case "recognition": post(["type": "recognition", "text": WindowsVoiceFlow.recognitionStatus(language: language)])
-            case "micPrivacy": _ = "ms-settings:privacy-microphone".withCString { castor_open_url($0) }
+            case "micPrivacy": _ = castor_open_microphone_settings()
             default: break
             }
         } catch { fail(error) }
@@ -395,11 +409,15 @@ final class CreationWindow {
              "selected": entry.file.standardizedFileURL.path == shown]
         }])
         let files = entries.map(\.file)
+        let token = self.token
         Task.detached(priority: .utility) {
             for file in files {
                 guard let png = try? library.thumbnail(for: file) else { continue }
                 let message = Box(["type": "thumbnail", "id": file.lastPathComponent, "data": "data:image/png;base64," + png.base64EncodedString()])
-                CreationWindow.enqueue { CreationWindow.current?.post(message.value) }
+                CreationWindow.enqueue(token) {
+                    guard let window = CreationWindow.current, window.token == token else { return }
+                    window.post(message.value)
+                }
             }
         }
     }

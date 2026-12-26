@@ -7,7 +7,12 @@ import CoreGraphics
 public struct AnalysisContext: @unchecked Sendable {
     public let originalBitmap: Bitmap?
     public let analysis: Bitmap
+    /// Legacy uniform scale (the X scale). Prefer `scaleXToOriginal` and
+    /// `scaleYToOriginal`: the downscaled analysis bitmap rounds its width and
+    /// height independently, so the two axes can differ slightly.
     public let scaleToOriginal: CGFloat
+    public let scaleXToOriginal: CGFloat
+    public let scaleYToOriginal: CGFloat
     public let imageWidth: Int
     public let imageHeight: Int
 #if canImport(CoreGraphics)
@@ -15,7 +20,9 @@ public struct AnalysisContext: @unchecked Sendable {
     public init(originalImage: CGImage, analysis: Bitmap, originalBitmap: Bitmap? = nil) {
         self.originalImage = originalImage; self.originalBitmap = originalBitmap; self.analysis = analysis
         imageWidth = originalImage.width; imageHeight = originalImage.height
-        scaleToOriginal = analysis.width > 0 ? CGFloat(imageWidth) / CGFloat(analysis.width) : 1
+        let x = analysis.width > 0 ? CGFloat(imageWidth) / CGFloat(analysis.width) : 1
+        let y = analysis.height > 0 ? CGFloat(imageHeight) / CGFloat(analysis.height) : 1
+        scaleXToOriginal = x; scaleYToOriginal = y; scaleToOriginal = x
     }
 #endif
     public init?(bitmap: Bitmap, analysisMaxDimension: Int = 256) {
@@ -27,7 +34,9 @@ public struct AnalysisContext: @unchecked Sendable {
 #else
         self.originalBitmap = bitmap; self.analysis = analysis
         imageWidth = bitmap.width; imageHeight = bitmap.height
-        scaleToOriginal = CGFloat(imageWidth) / CGFloat(max(1, analysis.width))
+        let x = CGFloat(imageWidth) / CGFloat(max(1, analysis.width))
+        let y = CGFloat(imageHeight) / CGFloat(max(1, analysis.height))
+        scaleXToOriginal = x; scaleYToOriginal = y; scaleToOriginal = x
 #endif
     }
     public var decodedOriginalBitmap: Bitmap? {

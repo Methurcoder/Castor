@@ -142,6 +142,19 @@ public enum MotionMetrics {
                 runStart = nil
             }
         }
+        // A run still in progress at the final sample is a saccade too.
+        if let start = runStart {
+            let end = count - 1
+            let amplitude = hypot(eyeX[end] - eyeX[start], eyeY[end] - eyeY[start])
+            if amplitude >= minimumAmplitude {
+                result.append(Saccade(
+                    start: Double(start) / frameRate,
+                    duration: Double(end - start) / frameRate,
+                    amplitude: amplitude,
+                    peakVelocity: peak
+                ))
+            }
+        }
         return result
     }
 

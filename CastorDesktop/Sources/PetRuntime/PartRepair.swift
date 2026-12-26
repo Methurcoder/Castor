@@ -11,6 +11,7 @@ import Foundation
 public enum PortablePartRepair {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var cached: (directory: URL, decomposer: PartDecomposer)?
+    nonisolated(unsafe) private static var cachedDepth: (directory: URL?, parts: String, estimator: any PartDepthEstimating)?
 
     /// The 3D component is installed and ONNX Runtime can load it.
     public static var isAvailable: Bool {
@@ -50,10 +51,20 @@ public enum PortablePartRepair {
     /// for the model to read them.
     public static func depthEstimator(selection: PartDepthSelection = .automatic) -> any PartDepthEstimating {
         let parts = PartModelFiles.locate(runtime: .onnx)?.description
-        return PartDepth.estimator(selection: selection, files: PartDepthFiles.locate(runtime: .onnx)) { files in
+        let files = PartDepthFiles.locate(runtime: .onnx)
+        let directory = files?.directory
+        let partsKey = "\(parts?.name ?? "")/\(parts?.version ?? "")"
+        lock.lock()
+        defer { lock.unlock() }
+        if let cachedDepth, cachedDepth.directory == directory, cachedDepth.parts == partsKey {
+            return cachedDepth.estimator
+        }
+        let estimator = PartDepth.estimator(selection: selection, files: files) { files in
             guard let parts, let url = files.onnxModel, let model = PortableML.openModel(at: url) else { return nil }
             return try PartDepthModel(description: files.description, model: model, parts: parts)
         }
+        cachedDepth = (directory, partsKey, estimator)
+        return estimator
     }
 
     /// The picture with the area a turning head reveals filled from the parts
@@ -76,9 +87,12 @@ public enum PortablePartRepair {
     /// `build` when the component is missing or anything fails.
     static func parallax(_ build: RigLayerBuild, _ prepared: PreparedPortableRig, parts: PartLayers?) -> RigLayerBuild {
         do {
-            guard let result = try decomposer().parallax(build, source: prepared.bitmap,
-                                                         subjectMask: prepared.masks.extraction, parts: parts,
-                                                         depth: depthEstimator(), isCancelled: { Task.isCancelled })
+            let source = build.cleanedSource ?? prepared.bitmap
+            guard let result = try decomposer().parallax(
+                build, source: source,
+                subjectMask: build.cleanedSource == nil ? prepared.masks.extraction : nil,
+                parts: parts,
+                depth: depthEstimator(), isCancelled: { Task.isCancelled })
             else { return build }
             return result.build
         } catch {

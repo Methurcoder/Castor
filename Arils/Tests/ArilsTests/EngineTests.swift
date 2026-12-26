@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Metal
 import Foundation
@@ -621,4 +622,54 @@ private func expectNeckAligned(
     engine.expression = .automatic
     for i in 154..<200 { _ = engine.parameters(at: Double(i) / 60) }
     #expect((engine.parameters(at: 3.4)[.eyeLeftOpen] ?? 0) > 0.5)
+}
+
+@Test @MainActor func qualityContainerHitTestingUsesContainerCoordinatesForTheSideView() async throws {
+    let archive = try await AutoRigPipeline().makeQualityArchive(
+        front: syntheticCharacterImage(), side: syntheticCharacterImage(),
+        sideDirection: .right, sideFileName: "side.png"
+    )
+    let quality = try QualityCharacterEngine(archive: archive)
+    quality.automaticTurn = false
+    quality.hybrid3DEnabled = false
+    quality.viewTurn = 1
+    let container = quality.makeView()
+    container.frame = CGRect(x: 0, y: 0, width: 400, height: 400)
+    let wrapper = NSView(frame: CGRect(x: 0, y: 0, width: 400, height: 400))
+    wrapper.addSubview(container)
+    container.layoutSubtreeIfNeeded()
+    let side = try #require(container.subviews.last)
+    #expect(abs(side.frame.minX) > 1)
+
+    // Find a point on the profile where the fixed container routes the hit
+    // to the side view, while the old child-local conversion misses it.
+    var discriminating = false
+    for xi in 1..<20 {
+        for yi in 1..<20 {
+            let point = CGPoint(x: side.frame.minX + side.frame.width * CGFloat(xi) / 20,
+                                y: side.frame.minY + side.frame.height * CGFloat(yi) / 20)
+            let hit = container.hitTest(point)
+            let routed = hit === side || hit?.isDescendant(of: side) == true
+            let oldStyle = side.hitTest(container.convert(point, to: side))
+            let oldHit = oldStyle === side || oldStyle?.isDescendant(of: side) == true
+            if routed && !oldHit { discriminating = true }
+        }
+    }
+    #expect(discriminating)
+}
+
+@Test @MainActor func qualityEngineModeToggleUpdatesPersistedPresentationMode() async throws {
+    var archive = try await AutoRigPipeline().makeQualityArchive(
+        front: syntheticCharacterImage(), side: syntheticCharacterImage(),
+        sideDirection: .right, sideFileName: "side.png"
+    )
+    archive.preferredPresentationMode = .threeD
+    let quality = try QualityCharacterEngine(archive: archive)
+    #expect(quality.hybrid3DEnabled)
+    quality.hybrid3DEnabled = false
+    #expect(quality.archive.preferredPresentationMode == .twoD)
+    #expect(try QualityAvatarArchive(data: quality.archive.data()).preferredPresentationMode == .twoD)
+    quality.hybrid3DEnabled = true
+    #expect(quality.archive.preferredPresentationMode == .threeD)
+    #expect(try QualityAvatarArchive(data: quality.archive.data()).preferredPresentationMode == .threeD)
 }

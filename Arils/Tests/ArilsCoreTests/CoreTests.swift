@@ -198,3 +198,25 @@ import Testing
     values.clear()
     #expect(values.resolved()[.angleX] == 0)
 }
+
+@Test func decodingAMeshRejectsMismatchedUVsAndOutOfRangeIndices() throws {
+    let valid = DeformableMesh.grid(rect: CGRect(x: 0, y: 0, width: 20, height: 20), columns: 1, rows: 1)
+    let data = try JSONEncoder().encode(valid)
+    #expect(try JSONDecoder().decode(DeformableMesh.self, from: data) == valid)
+
+    func mutated(_ change: (inout [String: Any]) -> Void) throws -> Data {
+        var object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        change(&object)
+        return try JSONSerialization.data(withJSONObject: object)
+    }
+    let shortUVs = try mutated { object in
+        var uvs = try! #require(object["uvs"] as? [Any])
+        uvs.removeLast()
+        object["uvs"] = uvs
+    }
+    #expect(throws: (any Error).self) { try JSONDecoder().decode(DeformableMesh.self, from: shortUVs) }
+    let badIndex = try mutated { $0["indices"] = [0, 1, 99] }
+    #expect(throws: (any Error).self) { try JSONDecoder().decode(DeformableMesh.self, from: badIndex) }
+    let badGrid = try mutated { $0["columns"] = -1 }
+    #expect(throws: (any Error).self) { try JSONDecoder().decode(DeformableMesh.self, from: badGrid) }
+}

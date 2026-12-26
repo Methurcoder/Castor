@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreGraphics
 import Foundation
 import Observation
 import Vision
@@ -19,8 +20,8 @@ final class TrilobiteEngine {
     private var audioInput: AVCaptureDeviceInput?
     private var videoOutput: AVCaptureVideoDataOutput?
     private var audioOutput: AVCaptureAudioDataOutput?
-    private var lastFaceAnalysis = Date.distantPast
     private var latestFaceAnalysisID = 0
+    private let faceAnalysisGate = FaceAnalysisGate()
     private var smoothedAudioLevel = 0.0
     private var smoothedFaceAnalysisDurationMilliseconds = 0.0
     private(set) var conversationAudioCaptureActive = false
@@ -35,8 +36,15 @@ final class TrilobiteEngine {
     init(notificationCenter: NotificationCenter = .default, defaults: UserDefaults = .standard) {
         self.notificationCenter = notificationCenter
         self.defaults = defaults
-        videoDelegate.onSample = { [weak self] sampleBuffer in
-            self?.processVideo(sampleBuffer)
+        videoDelegate.onSample = { [weak self, gate = faceAnalysisGate] sampleBuffer in
+            // Choose frames here on `videoQueue` so skipped ones never create a
+            // main-actor task. Vision runs off the main thread; only the
+            // snapshot update returns to MainActor.
+            guard gate.begin() else { return }
+            let sample = FaceAnalysisSample(buffer: sampleBuffer)
+            Task { @MainActor [weak self] in
+                self?.processVideo(sample)
+            }
         }
         audioDelegate.onSample = { [weak self] sampleBuffer in
             self?.processAudio(sampleBuffer)
@@ -263,98 +271,45 @@ final class TrilobiteEngine {
         }
     }
 
-    private func processVideo(_ sampleBuffer: CMSampleBuffer) {
-        let now = Date()
-        let analysisInterval = 1 / TrilobiteFaceMetrics.targetAnalysisHertz
-        guard now.timeIntervalSince(lastFaceAnalysis) >= analysisInterval else {
-            return
-        }
-        lastFaceAnalysis = now
+    private func processVideo(_ sample: FaceAnalysisSample) {
         latestFaceAnalysisID += 1
         let analysisID = latestFaceAnalysisID
-
-        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
-            Task { @MainActor in
-                self.clearFace(analysisID: analysisID)
+        Task.detached(priority: .userInitiated) { [weak self, gate = faceAnalysisGate] in
+            let outcome = analyzeFaceSample(sample.buffer)
+            await MainActor.run { [weak self] in
+                self?.applyFaceAnalysis(outcome, analysisID: analysisID)
             }
-            return
-        }
-
-        let startedAt = ProcessInfo.processInfo.systemUptime
-        let request = VNDetectFaceLandmarksRequest { [weak self] request, _ in
-            let durationMilliseconds = (
-                ProcessInfo.processInfo.systemUptime - startedAt
-            ) * 1_000
-            Task { @MainActor in
-                self?.handleFaceResults(
-                    request.results as? [VNFaceObservation],
-                    analysisID: analysisID,
-                    durationMilliseconds: durationMilliseconds
-                )
-            }
-        }
-
-        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up)
-        do {
-            try handler.perform([request])
-        } catch {
-            let durationMilliseconds = (
-                ProcessInfo.processInfo.systemUptime - startedAt
-            ) * 1_000
-            Task { @MainActor in
-                self.recordFaceAnalysisDuration(durationMilliseconds)
-                self.clearFace(analysisID: analysisID)
-            }
+            // Only after the result is in: the next analysis must not make
+            // this one look out of date.
+            gate.finish()
         }
     }
 
-    private func handleFaceResults(
-        _ faces: [VNFaceObservation]?,
-        analysisID: Int,
-        durationMilliseconds: Double
-    ) {
-        guard analysisID == latestFaceAnalysisID else {
-            return
+    private func applyFaceAnalysis(_ outcome: FaceAnalysisOutcome, analysisID: Int) {
+        // A result that arrives after the camera was turned off must not bring
+        // the face back.
+        guard analysisID == latestFaceAnalysisID, snapshot.cameraEnabled else { return }
+        if let duration = outcome.durationMilliseconds {
+            recordFaceAnalysisDuration(duration)
         }
-        recordFaceAnalysisDuration(durationMilliseconds)
-
-        guard let face = faces?.max(by: { $0.boundingBox.width * $0.boundingBox.height < $1.boundingBox.width * $1.boundingBox.height }) else {
+        guard let face = outcome.face else {
             clearFace(analysisID: analysisID)
             return
         }
-
-        let box = face.boundingBox
-        let centerX = box.midX
-        let centerY = box.midY
         snapshot.faceDetected = true
-        snapshot.faceBoundingBox = box
-        snapshot.faceArea = box.width * box.height
-        snapshot.gazeX = (centerX - 0.5) * 28
-        snapshot.gazeY = (0.5 - centerY) * 18
-        snapshot.faceYawDegrees = Self.degrees(face.yaw)
-        snapshot.facePitchDegrees = Self.degrees(face.pitch)
-        snapshot.faceRollDegrees = Self.degrees(face.roll)
-        snapshot.leftEyeAspectRatio = Self.aspectRatio(face.landmarks?.leftEye)
-        snapshot.rightEyeAspectRatio = Self.aspectRatio(face.landmarks?.rightEye)
-        snapshot.mouthAspectRatio = Self.aspectRatio(face.landmarks?.outerLips)
-        snapshot.faceTrackingConfidence = Double(face.confidence)
-        snapshot.faceLandmarksAvailable = face.landmarks != nil
+        snapshot.faceBoundingBox = face.boundingBox
+        snapshot.faceArea = Double(face.boundingBox.width * face.boundingBox.height)
+        snapshot.gazeX = (Double(face.boundingBox.midX) - 0.5) * 28
+        snapshot.gazeY = (0.5 - Double(face.boundingBox.midY)) * 18
+        snapshot.faceYawDegrees = face.yawDegrees
+        snapshot.facePitchDegrees = face.pitchDegrees
+        snapshot.faceRollDegrees = face.rollDegrees
+        snapshot.leftEyeAspectRatio = face.leftEyeAspectRatio
+        snapshot.rightEyeAspectRatio = face.rightEyeAspectRatio
+        snapshot.mouthAspectRatio = face.mouthAspectRatio
+        snapshot.faceTrackingConfidence = face.confidence
+        snapshot.faceLandmarksAvailable = face.landmarksAvailable
         snapshot.updatedAt = .now
-    }
-
-    private static func degrees(_ radians: NSNumber?) -> Double {
-        guard let radians else {
-            return 0
-        }
-        let value = radians.doubleValue
-        return value.isFinite ? value * 180 / .pi : 0
-    }
-
-    private static func aspectRatio(_ region: VNFaceLandmarkRegion2D?) -> Double {
-        guard let region, region.pointCount >= 2 else {
-            return 0
-        }
-        return TrilobiteFaceMetrics.aspectRatio(points: region.normalizedPoints)
     }
 
     private func recordFaceAnalysisDuration(_ durationMilliseconds: Double) {
@@ -510,4 +465,76 @@ private final class TrilobiteAudioDelegate: NSObject, AVCaptureAudioDataOutputSa
     ) {
         onSample?(sampleBuffer)
     }
+}
+
+
+/// Wrapper so the capture sample can cross from `videoQueue` to MainActor
+/// under strict concurrency; it is only read by the Vision request.
+private nonisolated struct FaceAnalysisSample: @unchecked Sendable {
+    let buffer: CMSampleBuffer
+}
+
+private nonisolated struct FaceMeasurement: Sendable {
+    var boundingBox: CGRect
+    var yawDegrees: Double
+    var pitchDegrees: Double
+    var rollDegrees: Double
+    var leftEyeAspectRatio: Double
+    var rightEyeAspectRatio: Double
+    var mouthAspectRatio: Double
+    var confidence: Double
+    var landmarksAvailable: Bool
+}
+
+private nonisolated struct FaceAnalysisOutcome: Sendable {
+    /// nil only for a sample without a pixel buffer (the old path cleared the
+    /// face without recording a duration).
+    var durationMilliseconds: Double?
+    var face: FaceMeasurement?
+}
+
+private nonisolated func analyzeFaceSample(_ sampleBuffer: CMSampleBuffer) -> FaceAnalysisOutcome {
+    guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
+        return FaceAnalysisOutcome(durationMilliseconds: nil, face: nil)
+    }
+    let startedAt = ProcessInfo.processInfo.systemUptime
+    let request = VNDetectFaceLandmarksRequest()
+    let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up)
+    do {
+        try handler.perform([request])
+        let duration = (ProcessInfo.processInfo.systemUptime - startedAt) * 1_000
+        guard let faces = request.results,
+              let face = faces.max(by: {
+                  $0.boundingBox.width * $0.boundingBox.height
+                      < $1.boundingBox.width * $1.boundingBox.height
+              }) else {
+            return FaceAnalysisOutcome(durationMilliseconds: duration, face: nil)
+        }
+        let measurement = FaceMeasurement(
+            boundingBox: face.boundingBox,
+            yawDegrees: faceDegrees(face.yaw),
+            pitchDegrees: faceDegrees(face.pitch),
+            rollDegrees: faceDegrees(face.roll),
+            leftEyeAspectRatio: faceAspectRatio(face.landmarks?.leftEye),
+            rightEyeAspectRatio: faceAspectRatio(face.landmarks?.rightEye),
+            mouthAspectRatio: faceAspectRatio(face.landmarks?.outerLips),
+            confidence: Double(face.confidence),
+            landmarksAvailable: face.landmarks != nil
+        )
+        return FaceAnalysisOutcome(durationMilliseconds: duration, face: measurement)
+    } catch {
+        let duration = (ProcessInfo.processInfo.systemUptime - startedAt) * 1_000
+        return FaceAnalysisOutcome(durationMilliseconds: duration, face: nil)
+    }
+}
+
+private nonisolated func faceDegrees(_ radians: NSNumber?) -> Double {
+    guard let radians else { return 0 }
+    let value = radians.doubleValue
+    return value.isFinite ? value * 180 / .pi : 0
+}
+
+private nonisolated func faceAspectRatio(_ region: VNFaceLandmarkRegion2D?) -> Double {
+    guard let region, region.pointCount >= 2 else { return 0 }
+    return TrilobiteFaceMetrics.aspectRatio(points: region.normalizedPoints)
 }

@@ -462,6 +462,11 @@ private final class QualityAvatarContainerView: NSView {
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        sideView.alphaValue > 0.5 ? sideView.hitTest(convert(point, to: sideView)) : frontView.hitTest(convert(point, to: frontView))
+        // `hitTest` receives a point in the superview's coordinate system.
+        // The child views expect a point in this container's coordinate
+        // system (their superview), so convert once to local space instead of
+        // converting to each child (which shifted the side view's hit area).
+        let local = convert(point, from: superview)
+        return sideView.alphaValue > 0.5 ? sideView.hitTest(local) : frontView.hitTest(local)
     }
 }

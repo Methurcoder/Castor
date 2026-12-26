@@ -176,8 +176,8 @@ enum NativeInstall {
         guard let installBase=installRoot ?? (try? installationRoot(component:app.component)) else{return}
         DesktopInstallLayout.removeLaunchEntry(app,root:installBase,launchFolder:launchFolder)
 #elseif os(Windows)
-        guard let base=try? root,let _=installRoot ?? (try? installationRoot(component:app.component)) else{return}
         guard app.component==nil else {return}
+        guard let base=try? (installRoot ?? installationRoot(component:app.component)) else {return}
         let file=base.appendingPathComponent(app.folder).appendingPathComponent("CastorPet.exe")
         _ = file.path.withCString {file in base.path.withCString {castor_pet_shortcut(file,$0,1)}}
 #endif

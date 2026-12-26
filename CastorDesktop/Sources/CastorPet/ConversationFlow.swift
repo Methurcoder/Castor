@@ -131,7 +131,7 @@ enum WindowsConversationFlow {
                 if let action = try WindowsRiggingFlow.option(title: ja ? "音声認識" : "Speech recognition", items: ja ? ["認識エンジンと診断を表示", "Windowsのマイク設定を開く"] : ["Show recognizers and diagnostics", "Open Windows microphone privacy settings"]) {
                     if action == 0 {
                         _ = try WindowsRiggingFlow.text(title: ja ? "音声認識の状態" : "Recognition status", value: WindowsVoiceFlow.recognitionStatus(language: language), readOnly: true)
-                    } else { _ = "ms-settings:privacy-microphone".withCString { castor_open_url($0) } }
+                    } else { _ = castor_open_microphone_settings() }
                 }
             case 23 where DesktopPreferences.offersPinchOnDrag: edited.pinchOnDrag.toggle()
             case saveItem: return edited

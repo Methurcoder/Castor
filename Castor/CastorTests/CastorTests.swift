@@ -438,6 +438,17 @@ struct CastorTests {
         #expect(context.systemVoiceLanguage == "ja-JP")
     }
 
+    @Test func speechLanguageContextReevaluatesShortNonNativeOpener() {
+        var context = PetSpeechLanguageContext()
+        context.observe("Sure.")
+        #expect(context.detectedLanguage != .japanese)
+
+        context.observe("これは日本語の返答です。今日はいい天気ですね。")
+        #expect(context.detectedLanguage == .japanese)
+        #expect(context.neuralLanguageCode == "Japanese")
+        #expect(context.systemVoiceLanguage == "ja-JP")
+    }
+
     @Test func systemEngineSkipsNeuralSpeechAttempt() {
         #expect(!PetSpeechOutput.shouldAttemptNeuralVoice(engine: .system))
         #expect(PetSpeechOutput.shouldAttemptNeuralVoice(engine: .qwen))
@@ -889,6 +900,19 @@ struct ArilBridgePersistenceTests {
         #expect(!ManualRiggingSettingsStore.defaultEnabled)
     }
 
+    @Test func manualRigImageLimitMatchesWhatCanBeSaved() {
+        // The screen and the saved document must agree, or a person could place
+        // every part and only then learn that the picture is too large.
+        for (width, height) in [(4096, 4096), (1, 4096), (4097, 100), (100, 4097), (0, 100)] {
+            let document = RigDocument.starter(imageName: nil, imageSize: CGSize(width: width, height: height))
+            let canBeSaved = (try? document.validate()) != nil
+            #expect(ManualRiggingSettingsStore.fitsManualRig(width: width, height: height) == canBeSaved,
+                    "\(width) x \(height)")
+        }
+        #expect(ManualRiggingSettingsStore.fitsManualRig(width: 4096, height: 4096))
+        #expect(!ManualRiggingSettingsStore.fitsManualRig(width: 4097, height: 4096))
+    }
+
     @Test func savedPetCharacterDecodesLegacyOfficialPetAsNoCharacter() throws {
         // Pets saved while official characters existed carry only these keys. They must keep
         // decoding (not throw) and resolve to "nothing to show" so the pet stays hidden.
@@ -930,6 +954,36 @@ struct PortablePetImportTests {
         #expect(imported.document == nil)
         #expect(imported.image != nil)
         #expect(imported.arilsArchiveData == (try archive.data()))
+    }
+
+    @Test func choosingHowTheHeadTurnsReachesTheQualityEngineAndItsArchive() throws {
+        let png = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQVR4nGP4YCTXgIwZSBcAAMORHAGxU9i3AAAAAElFTkSuQmCC"))
+        let rect = CGRect(x: 0, y: 0, width: 4, height: 4)
+        let part = AvatarPart(id: "surface", kind: .body, rect: rect, zOrder: 0,
+                              mesh: .grid(rect: rect, columns: 1, rows: 1))
+        let view = AvatarArchive(rig: AvatarRig(imageWidth: 4, imageHeight: 4,
+            parts: [part], parameters: StandardParameters.all), texturePNGs: [part.id: png])
+        let engine = try QualityCharacterEngine(archive: QualityAvatarArchive(
+            front: view, side: view, sideDirection: .right,
+            assessment: QualityPairAssessment(sameCharacterConfidence: 1, faceReadabilityConfidence: 1, warnings: []),
+            preferredPresentationMode: .threeD
+        ))
+        func saved() throws -> QualityPresentationMode {
+            try QualityAvatarArchive(data: engine.archive.data()).preferredPresentationMode
+        }
+
+        var mode = ArilsPreviewMode.quality3D
+        ArilsPreviewMode.choose(.quality2D, current: &mode, engine: engine)
+        #expect(mode == .quality2D && !engine.hybrid3DEnabled)
+        #expect(try saved() == .twoD)
+
+        // "Front only" leaves the pair as it was; it is just not saved.
+        ArilsPreviewMode.choose(.standard, current: &mode, engine: engine)
+        #expect(mode == .standard && !engine.hybrid3DEnabled)
+
+        ArilsPreviewMode.choose(.quality3D, current: &mode, engine: engine)
+        #expect(mode == .quality3D && engine.hybrid3DEnabled)
+        #expect(try saved() == .threeD)
     }
 
     @Test func rejectsIncompleteOrCorruptedImportedPets() throws {

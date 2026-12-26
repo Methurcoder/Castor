@@ -32,8 +32,8 @@ public final class LipSyncLayer: MotionLayer {
         let targetForm: Float
 
         if let frame = context.inputs.lipSync {
-            targetOpen = Interpolation.clamp(frame.open, 0...1)
-            targetForm = Interpolation.clamp(frame.form, -1...1)
+            targetOpen = frame.open.isFinite ? Interpolation.clamp(frame.open, 0...1) : 0
+            targetForm = frame.form.isFinite ? Interpolation.clamp(frame.form, -1...1) : 0
         } else if context.inputs.isSpeaking {
             // Procedural fallback: noise bursts at syllable rate (~5-8 Hz)
             // gated so pauses between "words" appear naturally.
@@ -47,7 +47,8 @@ public final class LipSyncLayer: MotionLayer {
             targetForm = 0
         }
 
-        let smoothing = Interpolation.clamp(context.inputs.lipSync?.smoothing ?? 1, 0.05...1)
+        let rawSmoothing = context.inputs.lipSync?.smoothing ?? 1
+        let smoothing = rawSmoothing.isFinite ? Interpolation.clamp(rawSmoothing, 0.05...1) : 1
         openEnvelope.attack = Self.attack * smoothing
         openEnvelope.release = Self.release * smoothing
         let open = openEnvelope.step(toward: targetOpen, deltaTime: dt)

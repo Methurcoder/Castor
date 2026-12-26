@@ -73,74 +73,81 @@ final class ArilsAIAdjustmentCoordinator {
             pendingApproval = nil
         }
 
-        let response: String
-        switch provider {
-        case .ollama:
-            status = "ローカルの画像対応モデルを確認しています…"
-            let studioModels = (try? await lmStudioClient.visionModels()) ?? []
-            try Task.checkCancellation()
-            if let model=OllamaSession.resolvedModelName(availableModels:studioModels,preferredModel:LMStudioModelSelectionStore.selectedModel) {
-                status="LM Studioで画像を確認しています…"
-                response=try await lmStudioClient.arilsFaceLayoutAdjustment(model:model,prompt:instructions,imageBase64:pngData.base64EncodedString())
-                break
-            }
-            let models = try await ollamaClient.models()
-            guard let model = OllamaSession.resolvedModelName(
-                availableModels: models,
-                preferredModel: OllamaModelSelectionStore.selectedModel
-            ) else {
-                throw ArilsAIAdjustmentError.noOllamaModel
-            }
-            response = try await ollamaClient.arilsFaceLayoutAdjustment(
-                model: model,
-                prompt: instructions,
-                imageBase64: pngData.base64EncodedString()
-            )
-        case .codex, .claudeCode:
-            let packet = try makeReviewPacket(imageData: pngData, instructions: instructions)
-            defer { try? FileManager.default.removeItem(at: packet) }
-            let prompt = """
-            Perform operation \(ArilsAIAdjustmentParser.operation).
-            Read REQUEST.md and visually inspect source.png in the current working directory.
-            Return only the requested JSON object. Do not modify any file.
-            """
-            if provider == .codex {
-                status = "Asking Codex to inspect the alignment..."
-                response = try await codex.send(
-                    prompt: prompt,
-                    serverURL: CastorAgentPreferenceStore.current.codexServerURL,
-                    workspacePath: packet.path,
-                    personalityInstruction: "Act as a conservative image-rig alignment reviewer.",
-                    localImagePath: packet.appending(path: "source.png").path,
-                    onDelta: { [weak self] _ in self?.status = "Receiving the Codex proposal..." },
-                    onStatus: { [weak self] status in self?.status = status },
-                    onApproval: { [weak self] approval in
-                        self?.pendingApproval = approval.map(CastorAgentApprovalRequest.codex)
-                    }
+        do {
+            let response: String
+            switch provider {
+            case .ollama:
+                status = "ローカルの画像対応モデルを確認しています…"
+                let studioModels = (try? await lmStudioClient.visionModels()) ?? []
+                try Task.checkCancellation()
+                if let model=OllamaSession.resolvedModelName(availableModels:studioModels,preferredModel:LMStudioModelSelectionStore.selectedModel) {
+                    status="LM Studioで画像を確認しています…"
+                    response=try await lmStudioClient.arilsFaceLayoutAdjustment(model:model,prompt:instructions,imageBase64:pngData.base64EncodedString())
+                    break
+                }
+                let models = try await ollamaClient.models()
+                guard let model = OllamaSession.resolvedModelName(
+                    availableModels: models,
+                    preferredModel: OllamaModelSelectionStore.selectedModel
+                ) else {
+                    throw ArilsAIAdjustmentError.noOllamaModel
+                }
+                response = try await ollamaClient.arilsFaceLayoutAdjustment(
+                    model: model,
+                    prompt: instructions,
+                    imageBase64: pngData.base64EncodedString()
                 )
-            } else {
-                status = "Asking Claude Code to inspect the alignment..."
-                response = try await claudeCode.send(
-                    prompt: prompt,
-                    bridgeURL: CastorAgentPreferenceStore.current.claudeCodeBridgeURL,
-                    workspacePath: packet.path,
-                    personalityInstruction: "Act as a conservative image-rig alignment reviewer.",
-                    onDelta: { [weak self] _ in self?.status = "Receiving the Claude Code proposal..." },
-                    onStatus: { [weak self] status in self?.status = status },
-                    onApproval: { [weak self] approval in
-                        self?.pendingApproval = approval.map(CastorAgentApprovalRequest.claudeCode)
-                    }
-                )
+            case .codex, .claudeCode:
+                let packet = try makeReviewPacket(imageData: pngData, instructions: instructions)
+                defer { try? FileManager.default.removeItem(at: packet) }
+                let prompt = """
+                Perform operation \(ArilsAIAdjustmentParser.operation).
+                Read REQUEST.md and visually inspect source.png in the current working directory.
+                Return only the requested JSON object. Do not modify any file.
+                """
+                if provider == .codex {
+                    status = "Asking Codex to inspect the alignment..."
+                    response = try await codex.send(
+                        prompt: prompt,
+                        serverURL: CastorAgentPreferenceStore.current.codexServerURL,
+                        workspacePath: packet.path,
+                        personalityInstruction: "Act as a conservative image-rig alignment reviewer.",
+                        localImagePath: packet.appending(path: "source.png").path,
+                        onDelta: { [weak self] _ in self?.status = "Receiving the Codex proposal..." },
+                        onStatus: { [weak self] status in self?.status = status },
+                        onApproval: { [weak self] approval in
+                            self?.pendingApproval = approval.map(CastorAgentApprovalRequest.codex)
+                        }
+                    )
+                } else {
+                    status = "Asking Claude Code to inspect the alignment..."
+                    response = try await claudeCode.send(
+                        prompt: prompt,
+                        bridgeURL: CastorAgentPreferenceStore.current.claudeCodeBridgeURL,
+                        workspacePath: packet.path,
+                        personalityInstruction: "Act as a conservative image-rig alignment reviewer.",
+                        onDelta: { [weak self] _ in self?.status = "Receiving the Claude Code proposal..." },
+                        onStatus: { [weak self] status in self?.status = status },
+                        onApproval: { [weak self] approval in
+                            self?.pendingApproval = approval.map(CastorAgentApprovalRequest.claudeCode)
+                        }
+                    )
+                }
             }
-        }
 
-        try Task.checkCancellation()
-        status = "Validating the proposed markers..."
-        return try ArilsAIAdjustmentParser.parse(
-            response,
-            imageSize: imageSize,
-            provider: provider
-        )
+            try Task.checkCancellation()
+            status = "Validating the proposed markers..."
+            return try ArilsAIAdjustmentParser.parse(
+                response,
+                imageSize: imageSize,
+                provider: provider
+            )
+        } catch {
+            // Cancel and disconnect race with the in-flight turn; report cancellation
+            // so the UI does not present a dropped connection as a failure.
+            if error is CancellationError || Task.isCancelled { throw CancellationError() }
+            throw error
+        }
     }
 
     func generateUprightImage(image: NSImage, prompt: String) async throws -> NSImage {
@@ -152,17 +159,22 @@ final class ArilsAIAdjustmentCoordinator {
         defer {try? FileManager.default.removeItem(at:packet)}
         isWorking=true;pendingApproval=nil
         defer {isWorking=false;pendingApproval=nil}
-        let generated=try await codex.generateImage(prompt:prompt,serverURL:CastorAgentPreferenceStore.current.codexServerURL,
-            workspacePath:packet.path,localImagePath:packet.appendingPathComponent("source.png").path,
-            onStatus:{[weak self] in self?.status=$0},
-            onApproval:{[weak self] in self?.pendingApproval=$0.map(CastorAgentApprovalRequest.codex)})
-        try Task.checkCancellation()
-        guard let source=CGImageSourceCreateWithData(generated as CFData,[kCGImageSourceShouldCache:false] as CFDictionary),
-              let properties=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
-              let width=properties[kCGImagePropertyPixelWidth] as? Int,let height=properties[kCGImagePropertyPixelHeight] as? Int,
-              width>0,height>0,width<=4096,height<=4096,
-              let pixels=CGImageSourceCreateImageAtIndex(source,0,nil) else {throw ArilsAIAdjustmentError.imageEncodingFailed}
-        return NSImage(cgImage:pixels,size:.zero)
+        do {
+            let generated=try await codex.generateImage(prompt:prompt,serverURL:CastorAgentPreferenceStore.current.codexServerURL,
+                workspacePath:packet.path,localImagePath:packet.appendingPathComponent("source.png").path,
+                onStatus:{[weak self] in self?.status=$0},
+                onApproval:{[weak self] in self?.pendingApproval=$0.map(CastorAgentApprovalRequest.codex)})
+            try Task.checkCancellation()
+            guard let source=CGImageSourceCreateWithData(generated as CFData,[kCGImageSourceShouldCache:false] as CFDictionary),
+                  let properties=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
+                  let width=properties[kCGImagePropertyPixelWidth] as? Int,let height=properties[kCGImagePropertyPixelHeight] as? Int,
+                  width>0,height>0,width<=4096,height<=4096,
+                  let pixels=CGImageSourceCreateImageAtIndex(source,0,nil) else {throw ArilsAIAdjustmentError.imageEncodingFailed}
+            return NSImage(cgImage:pixels,size:.zero)
+        } catch {
+            if error is CancellationError || Task.isCancelled { throw CancellationError() }
+            throw error
+        }
     }
 
     func resolvePendingApproval(approved: Bool) {

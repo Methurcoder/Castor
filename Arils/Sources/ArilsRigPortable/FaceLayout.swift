@@ -73,12 +73,18 @@ public struct FaceLayout: Sendable, Equatable {
     }
 
     public func scaled(by factor: CGFloat) -> FaceLayout {
+        scaled(x: factor, y: factor)
+    }
+
+    /// Maps analysis-bitmap pixels back to original pixels with each axis's
+    /// own scale (the analysis bitmap rounds width and height independently).
+    public func scaled(x scaleX: CGFloat, y scaleY: CGFloat) -> FaceLayout {
         func scale(_ rect: CGRect) -> CGRect {
             CGRect(
-                x: rect.minX * factor,
-                y: rect.minY * factor,
-                width: rect.width * factor,
-                height: rect.height * factor
+                x: rect.minX * scaleX,
+                y: rect.minY * scaleY,
+                width: rect.width * scaleX,
+                height: rect.height * scaleY
             )
         }
         return FaceLayout(
@@ -87,8 +93,8 @@ public struct FaceLayout: Sendable, Equatable {
             eyeRightRect: scale(eyeRightRect),
             mouthRect: scale(mouthRect),
             confidence: confidence,
-            eyeLeftLandmarks: eyeLeftLandmarks.map { CGPoint(x: $0.x * factor, y: $0.y * factor) },
-            eyeRightLandmarks: eyeRightLandmarks.map { CGPoint(x: $0.x * factor, y: $0.y * factor) },
+            eyeLeftLandmarks: eyeLeftLandmarks.map { CGPoint(x: $0.x * scaleX, y: $0.y * scaleY) },
+            eyeRightLandmarks: eyeRightLandmarks.map { CGPoint(x: $0.x * scaleX, y: $0.y * scaleY) },
             eyeLeftHidden: eyeLeftHidden,
             eyeRightHidden: eyeRightHidden
         )

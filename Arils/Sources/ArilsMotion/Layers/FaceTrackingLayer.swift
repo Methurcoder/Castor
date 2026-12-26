@@ -44,25 +44,24 @@ public final class FaceTrackingLayer: MotionLayer {
 
         // Pose is intentionally attenuated: camera motion is a secondary
         // performance layer, not a replacement for authored gaze/idle motion.
-        let yaw = finiteClamp(input.yawDegrees, -24...24) * 0.55 * weight
-        let pitch = finiteClamp(input.pitchDegrees, -16...16) * 0.45 * weight
-        let roll = finiteClamp(input.rollDegrees, -18...18) * 0.45 * weight
+        let yaw: Float = input.yawDegrees.isFinite ? finiteClamp(input.yawDegrees, -24...24) * 0.55 * weight : 0
+        let pitch: Float = input.pitchDegrees.isFinite ? finiteClamp(input.pitchDegrees, -16...16) * 0.45 * weight : 0
+        let roll: Float = input.rollDegrees.isFinite ? finiteClamp(input.rollDegrees, -18...18) * 0.45 * weight : 0
 
         // Vision contour ratios vary with illustration/lighting. The neutral
         // anchors and gains therefore leave a broad dead-ish center and only
         // contribute a bounded delta to blink/lip-sync bases.
-        let leftEye = finiteClamp(
-            (finiteClamp(input.leftEyeAspectRatio, 0...1) - 0.25) * 3.2,
-            -0.75...0.18
-        ) * weight
-        let rightEye = finiteClamp(
-            (finiteClamp(input.rightEyeAspectRatio, 0...1) - 0.25) * 3.2,
-            -0.75...0.18
-        ) * weight
-        let mouth = finiteClamp(
-            (finiteClamp(input.mouthAspectRatio, 0...1.5) - 0.18) * 1.15,
-            0...0.55
-        ) * weight
+        // A missing/non-finite landmark ratio is neutral, not a closed eye or
+        // closed mouth: finiteClamp maps NaN to the lower bound otherwise.
+        let leftEye: Float = input.leftEyeAspectRatio.isFinite
+            ? finiteClamp((finiteClamp(input.leftEyeAspectRatio, 0...1) - 0.25) * 3.2, -0.75...0.18) * weight
+            : 0
+        let rightEye: Float = input.rightEyeAspectRatio.isFinite
+            ? finiteClamp((finiteClamp(input.rightEyeAspectRatio, 0...1) - 0.25) * 3.2, -0.75...0.18) * weight
+            : 0
+        let mouth: Float = input.mouthAspectRatio.isFinite
+            ? finiteClamp((finiteClamp(input.mouthAspectRatio, 0...1.5) - 0.18) * 1.15, 0...0.55) * weight
+            : 0
 
         return Bias(
             yawDegrees: yaw,

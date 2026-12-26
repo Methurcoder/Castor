@@ -1107,3 +1107,41 @@ private func part(
         #expect(simd_distance(result[index], mesh.vertices[index] + expected) < 0.0001)
     }
 }
+
+@Test func poseLimitsDecodeThroughTheSanitizingInitializer() throws {
+    let data = Data(#"{"minimumYawDegrees":-20,"maximumYawDegrees":-10,"minimumPitchDegrees":10,"maximumPitchDegrees":-10}"#.utf8)
+    let limits = try JSONDecoder().decode(ValidatedPoseLimits.self, from: data)
+    #expect(limits.minimumYawDegrees == -20 && limits.maximumYawDegrees == 0)
+    #expect(limits.minimumPitchDegrees == 0 && limits.maximumPitchDegrees == 0)
+    let valid = ValidatedPoseLimits(minimumYawDegrees: -12, maximumYawDegrees: 18,
+                                    minimumPitchDegrees: -4, maximumPitchDegrees: 7)
+    let roundTrip = try JSONDecoder().decode(ValidatedPoseLimits.self, from: JSONEncoder().encode(valid))
+    #expect(roundTrip == valid)
+}
+
+@Test func twoDimensionalIntegrityMetricsCountNonFiniteVertices() {
+    let rect = CGRect(x: 10, y: 10, width: 80, height: 80)
+    let part = AvatarPart(id: "part", kind: .body, rect: rect, zOrder: 0,
+                          mesh: .grid(rect: rect, columns: 1, rows: 1))
+    let rig = AvatarRig(imageWidth: 100, imageHeight: 100, parts: [part], parameters: [])
+    var vertices = part.mesh.vertices
+    vertices[1].x = .nan
+    let metrics = RigIntegrityMetrics.measure(rig: rig, evaluatedVertices: [part.id: vertices])
+    #expect(metrics.nonFiniteVertexCount == 1)
+}
+
+@Test func threeDimensionalIntegrityMetricsRejectHugeAndInfiniteVerticesWithoutTrapping() {
+    let rect = CGRect(x: 10, y: 10, width: 80, height: 80)
+    let part = AvatarPart(id: "part", kind: .body, rect: rect, zOrder: 0,
+                          mesh: .grid(rect: rect, columns: 1, rows: 1))
+    let rig = AvatarRig(imageWidth: 100, imageHeight: 100, parts: [part], parameters: [])
+    let reference = [part.id: part.mesh.vertices.map { SIMD3<Float>($0.x, $0.y, 0) }]
+    var huge = reference
+    huge[part.id]?[0] = SIMD3<Float>(1e30, 1e30, 0)
+    let hugeMetrics = RigIntegrityMetrics.measure(rig: rig, evaluatedVertices: huge, referenceVertices: reference, rasterResolution: 64)
+    #expect(hugeMetrics.meshInversionCount >= 0)
+    var infinite = reference
+    infinite[part.id]?[1] = SIMD3<Float>(.infinity, 0, 0)
+    let infiniteMetrics = RigIntegrityMetrics.measure(rig: rig, evaluatedVertices: infinite, referenceVertices: reference, rasterResolution: 64)
+    #expect(infiniteMetrics.nonFiniteVertexCount == 1)
+}
