@@ -1,6 +1,9 @@
 import Foundation
 
 import ArilsCore
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
 
 /// Settings for one sway oscillator (mirrors the rig's `SwayChannel`; the
 /// umbrella module maps between them so ArilsMotion stays rig-agnostic).
@@ -51,6 +54,7 @@ public final class SwaySimulator {
 
     private var channels: [ChannelState]
     private static let maxStep: Float = 1.0 / 60.0
+    private let backend: CoreBackend
 
     /// Rest position per degree of head roll: a positive roll turns the head
     /// clockwise, which swings hanging tips the other way; gravity pulls them
@@ -69,7 +73,8 @@ public final class SwaySimulator {
         }
     }
 
-    public init(channels: [SwayChannelSettings], seed: UInt64) {
+    public init(channels: [SwayChannelSettings], seed: UInt64, backend: CoreBackend = .automatic) {
+        self.backend = backend
         self.channels = channels.map { raw in
             // Archived/hand-authored physics descriptions are untrusted input.
             // Explicit Euler is stable only for modest frequencies and
@@ -116,6 +121,17 @@ public final class SwaySimulator {
                 + impulse * 0.7
                 + tilt * Self.gravity(channel.settings.output)
 
+            #if CASTOR_RUST_CORE
+            if backend.runsRust(.sway) {
+                let status = castor_motion_sway_step(&channel.position, &channel.velocity, channel.settings.frequency,
+                                                     channel.settings.dampingRatio, drive, context.deltaTime)
+                if status == 0 {
+                    values.add(channel.settings.output, channel.position)
+                    channels[index] = channel
+                    continue
+                }
+            }
+            #endif
             var remaining = min(context.deltaTime, 0.5)
             while remaining > 0 {
                 let dt = min(remaining, Self.maxStep)

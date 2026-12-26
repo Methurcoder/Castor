@@ -2,6 +2,10 @@
 import CoreGraphics
 #endif
 import Foundation
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
+import ArilsCore
 
 /// One disconnected foreground region that can be independently auto-rigged.
 /// Bounds are normalized to the original image, so hosts can draw a selection
@@ -31,8 +35,37 @@ public enum SubjectCandidates {
 
     private static let threshold: Float = 0.25
 
-    private static func detect(in mask: FloatPlane) -> [Component] {
+    private static func detect(in mask: FloatPlane, backend: CoreBackend) -> [Component] {
         guard mask.width > 0, mask.height > 0 else { return [] }
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.subjectCandidates) {
+            var count = 0
+            let probe = mask.values.withUnsafeBufferPointer {
+                castor_rig_subject_components($0.baseAddress, UInt32(mask.width), UInt32(mask.height), nil, 0, &count)
+            }
+            if probe == 0 {
+                var raw = [UInt64](repeating: 0, count: max(1, count) * 6)
+                let status = mask.values.withUnsafeBufferPointer { m in
+                    raw.withUnsafeMutableBufferPointer { r in
+                        castor_rig_subject_components(m.baseAddress, UInt32(mask.width), UInt32(mask.height),
+                                                      r.baseAddress, count, &count)
+                    }
+                }
+                if status == 0 {
+                    var components: [Component] = []
+                    components.reserveCapacity(count)
+                    for k in 0..<count {
+                        let base: Int = k * 6
+                        let id = Int(raw[base]), pixels = Int(raw[base + 1])
+                        let minX = Int(raw[base + 2]), minY = Int(raw[base + 3])
+                        let maxX = Int(raw[base + 4]), maxY = Int(raw[base + 5])
+                        components.append(Component(id: id, pixelCount: pixels, minX: minX, minY: minY, maxX: maxX, maxY: maxY))
+                    }
+                    return components
+                }
+            }
+        }
+        #endif
         let count = mask.width * mask.height
         var labels = [Int](repeating: -1, count: count)
         var components: [Component] = []
@@ -79,8 +112,8 @@ public enum SubjectCandidates {
         return components
     }
 
-    public static func candidates(in mask: FloatPlane) -> [RiggingSubjectCandidate] {
-        let components = detect(in: mask)
+    public static func candidates(in mask: FloatPlane, backend: CoreBackend = .automatic) -> [RiggingSubjectCandidate] {
+        let components = detect(in: mask, backend: backend)
         let minimumArea = max(16, mask.width * mask.height / 250)
         let retained = components.filter { $0.pixelCount >= minimumArea }
         let visible = retained.isEmpty ? components : retained
@@ -103,8 +136,22 @@ public enum SubjectCandidates {
         }
     }
 
-    public static func mask(in source: FloatPlane, selecting candidateID: Int) -> FloatPlane? {
-        let components = detect(in: source)
+    public static func mask(in source: FloatPlane, selecting candidateID: Int,
+                            backend: CoreBackend = .automatic) -> FloatPlane? {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.subjectCandidates), candidateID >= 0 {
+            var out = [Float](repeating: 0, count: source.values.count)
+            var found: UInt8 = 0
+            let status = source.values.withUnsafeBufferPointer { m in
+                out.withUnsafeMutableBufferPointer { r in
+                    castor_rig_select_subject(m.baseAddress, UInt32(source.width), UInt32(source.height),
+                                              UInt64(candidateID), r.baseAddress, r.count, &found)
+                }
+            }
+            if status == 0 { return found != 0 ? FloatPlane(width: source.width, height: source.height, values: out) : nil }
+        }
+        #endif
+        let components = detect(in: source, backend: .swift)
         guard components.contains(where: { $0.id == candidateID }) else { return nil }
         let width = source.width
         var labels = [Int](repeating: -1, count: source.values.count)
@@ -149,8 +196,24 @@ public enum SubjectCandidates {
 public extension SubjectCandidates {
     static func extractionMask(
         _ extraction: FloatPlane,
-        supportedBy selectedAnalysis: FloatPlane
+        supportedBy selectedAnalysis: FloatPlane,
+        backend: CoreBackend = .automatic
     ) -> FloatPlane {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.subjectCandidates) {
+            var out = [Float](repeating: 0, count: extraction.values.count)
+            let status = extraction.values.withUnsafeBufferPointer { e in
+                selectedAnalysis.values.withUnsafeBufferPointer { s in
+                    out.withUnsafeMutableBufferPointer { r in
+                        castor_rig_supported_extraction_mask(e.baseAddress, UInt32(extraction.width), UInt32(extraction.height),
+                                                             s.baseAddress, UInt32(selectedAnalysis.width),
+                                                             UInt32(selectedAnalysis.height), r.baseAddress, r.count)
+                    }
+                }
+            }
+            if status == 0 { return FloatPlane(width: extraction.width, height: extraction.height, values: out) }
+        }
+        #endif
         guard extraction.width > 0, extraction.height > 0,
               selectedAnalysis.width > 0, selectedAnalysis.height > 0 else {
             return FloatPlane(width: extraction.width, height: extraction.height)

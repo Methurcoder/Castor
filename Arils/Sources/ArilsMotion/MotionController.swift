@@ -1,6 +1,13 @@
 import Foundation
+#if canImport(OSLog)
+import OSLog
+#endif
 
 import ArilsCore
+
+#if canImport(OSLog)
+private let rustMotionLogger = Logger(subsystem: "dev.pomegranate.prototype", category: "RustCore")
+#endif
 
 /// Orchestrates all motion layers into one parameter frame per update call.
 ///
@@ -76,7 +83,20 @@ public final class MotionController {
     /// springs and schedulers when updates resume.
     private static let maxDeltaTime: Float = 1.0 / 15.0
 
-    public init(descriptors: [ParameterDescriptor], configuration: Configuration = Configuration()) {
+    #if CASTOR_RUST_CORE
+    /// The shared Rust controller (CastorCoreRS/castor-motion), when chosen.
+    /// Dropped after an error so the rest of the session runs in Swift.
+    private var rust: RustMotion?
+    #endif
+
+    public convenience init(descriptors: [ParameterDescriptor], configuration: Configuration = Configuration()) {
+        self.init(descriptors: descriptors, configuration: configuration, backend: .automatic)
+    }
+
+    public init(descriptors: [ParameterDescriptor], configuration: Configuration, backend: CoreBackend) {
+        #if CASTOR_RUST_CORE
+        self.rust = backend.runsRust(.motion) ? RustMotion(descriptors: descriptors, configuration: configuration) : nil
+        #endif
         let seed = configuration.seed
         let personality = configuration.personality.sanitized
         self.breathing = BreathingLayer(seed: seed)
@@ -103,33 +123,62 @@ public final class MotionController {
 
     /// Forces a sneeze to start on the next update.
     public func requestSneeze() {
+        #if CASTOR_RUST_CORE
+        if let rust { rust.requestSneeze(); return }
+        #endif
         sneeze.requestSneeze()
     }
 
     /// Forces a micro-action to start on the next update (ignored when
     /// micro-actions are disabled).
     public func requestMicroAction(_ kind: MicroActionLayer.Kind) {
+        #if CASTOR_RUST_CORE
+        if let rust { rust.requestMicroAction(kind); return }
+        #endif
         microActions?.request(kind)
     }
 
     /// Micro-actions started so far (empty when disabled).
     public var microActionHistory: [(kind: MicroActionLayer.Kind, start: Double)] {
-        microActions?.history ?? []
+        #if CASTOR_RUST_CORE
+        if let rust { return rust.microActionHistory }
+        #endif
+        return microActions?.history ?? []
     }
 
     /// Nods made so far (speech phrasing and listening backchannel).
     public var nodCount: Int {
-        speechGesture.nodCount
+        #if CASTOR_RUST_CORE
+        if let rust { return rust.nodCount }
+        #endif
+        return speechGesture.nodCount
     }
 
     /// The behavior whose posture is currently being held or approached.
     public var appliedBehavior: MotionBehavior {
-        attitude.appliedBehavior
+        #if CASTOR_RUST_CORE
+        if let rust { return rust.appliedBehavior }
+        #endif
+        return attitude.appliedBehavior
     }
 
     /// Computes the parameter frame for `time`. Call once per rendered frame
     /// with monotonically nondecreasing times.
     public func update(at time: Double, inputs rawInputs: MotionInputs = MotionInputs()) -> [ParameterID: Float] {
+        #if CASTOR_RUST_CORE
+        if let rust {
+            if let resolved = rust.update(at: time, inputs: rawInputs) { return resolved }
+            // The core reported an error (a caught panic poisons its handle).
+            // Keep the character moving: switch this controller to Swift and
+            // leave a log entry for diagnosing the fallback.
+            self.rust = nil
+            #if canImport(OSLog)
+            rustMotionLogger.notice("Rust motion core failed; switching this controller to the Swift implementation")
+            #else
+            FileHandle.standardError.write(Data("Rust motion core failed; switching this controller to the Swift implementation\n".utf8))
+            #endif
+        }
+        #endif
         let rawDelta = Float(time - (lastTime ?? time))
         let deltaTime = Interpolation.clamp(rawDelta, 0...Self.maxDeltaTime)
         if lastTime == nil {

@@ -7,6 +7,9 @@ import simd
 #endif
 
 import ArilsCore
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
 
 /// Per-part textures cut from the source image (each cropped to its part rect).
 public struct ExtractedLayers: Sendable {
@@ -37,7 +40,25 @@ public enum LayerFactory {
     /// the mouth interior's height (`mouthCavityRect`), and the form widens or
     /// narrows it. Closed and neutral is the drawing exactly, so a pet at
     /// rest keeps the mouth it was drawn with.
-    public static func mouthWarpKeyforms(mesh: DeformableMesh) -> [WarpKeyformKey] {
+    public static func mouthWarpKeyforms(mesh: DeformableMesh, backend: CoreBackend = .automatic) -> [WarpKeyformKey] {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.mouthKeyforms) {
+            let count = mesh.vertices.count
+            let flat: [Float] = mesh.vertices.flatMap { [$0.x, $0.y] } + [0]
+            var out = [Float](repeating: 0, count: max(1, count * 10))
+            let status = flat.withUnsafeBufferPointer { v in
+                out.withUnsafeMutableBufferPointer { o in castor_rig_mouth_warp_offsets(v.baseAddress, count, o.baseAddress, o.count) }
+            }
+            if status == 0 {
+                let keys: [(Float, Float)] = [(0, -1), (0, 1), (1, -1), (1, 1), (0.5, 0)]
+                return keys.enumerated().map { k, key in
+                    WarpKeyformKey(parameterXValue: key.0, parameterYValue: key.1, vertexOffsets: (0..<count).map { i in
+                        SIMD2(out[(k * count + i) * 2], out[(k * count + i) * 2 + 1])
+                    })
+                }
+            }
+        }
+        #endif
         let minX = mesh.vertices.map(\.x).min() ?? 0
         let maxX = mesh.vertices.map(\.x).max() ?? minX
         let minY = mesh.vertices.map(\.y).min() ?? 0
@@ -102,11 +123,30 @@ public enum LayerFactory {
         source: Bitmap,
         subjectMask: FloatPlane,
         plan: PartPlan,
-        sharpenMaskEdges: Bool = false
+        sharpenMaskEdges: Bool = false,
+        backend: CoreBackend = .automatic
     ) -> Bitmap? {
         guard source.width > 1, source.height > 1 else {
             return nil
         }
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.layers) {
+            var out = [UInt8](repeating: 0, count: source.width * source.height * 4)
+            var found: UInt8 = 0
+            let status = withRustPlan(plan) { rawPlan in
+                source.pixels.withUnsafeBufferPointer { p in
+                    subjectMask.values.withUnsafeBufferPointer { m in
+                        out.withUnsafeMutableBufferPointer { o in
+                            castor_rig_occlusion_repair_mask(p.baseAddress, p.count, UInt32(source.width), UInt32(source.height),
+                                                             m.baseAddress, UInt32(subjectMask.width), UInt32(subjectMask.height),
+                                                             rawPlan, sharpenMaskEdges ? 1 : 0, o.baseAddress, o.count, &found)
+                        }
+                    }
+                }
+            }
+            if status == 0 { return found != 0 ? Bitmap(width: source.width, height: source.height, pixels: out) : nil }
+        }
+        #endif
 
         let headProfile = HeadRegionProfile(plan: plan)
         let envelope = underpaintEnvelope(for: plan)
@@ -154,13 +194,80 @@ public enum LayerFactory {
     ///   pixels, so a gentle cut would leave a bright fringe around the
     ///   character; a steep remap makes edge pixels commit to in or out.
     ///   Keep false for real alpha channels, whose anti-aliasing is correct.
+    #if CASTOR_RUST_CORE
+    /// Calls `body` with the plan in castor-rig's layout (landmark buffers live for the call).
+    static func withRustPlan(_ plan: PartPlan, _ body: (UnsafePointer<CastorLayerPlan>) -> Int32) -> Int32 {
+        func rect(_ r: CGRect) -> (Double, Double, Double, Double) {
+            (Double(r.origin.x), Double(r.origin.y), Double(r.size.width), Double(r.size.height))
+        }
+        let envelope = underpaintEnvelope(for: plan)
+        let left: [Double] = plan.eyeLeftLandmarks.flatMap { [Double($0.x), Double($0.y)] } + [0]
+        let right: [Double] = plan.eyeRightLandmarks.flatMap { [Double($0.x), Double($0.y)] } + [0]
+        return left.withUnsafeBufferPointer { l in
+            right.withUnsafeBufferPointer { r in
+                var raw = CastorLayerPlan(
+                    image_width: UInt32(max(0, plan.imageWidth)), image_height: UInt32(max(0, plan.imageHeight)),
+                    subject: rect(plan.subjectRect), head: rect(plan.headRect),
+                    eye_left: rect(plan.eyeLeftRect), eye_right: rect(plan.eyeRightRect), mouth: rect(plan.mouthRect),
+                    collar_height: Double(plan.collarHeight),
+                    eye_left_landmarks: l.baseAddress, eye_left_landmark_count: plan.eyeLeftLandmarks.count,
+                    eye_right_landmarks: r.baseAddress, eye_right_landmark_count: plan.eyeRightLandmarks.count,
+                    horizontal_opaque_depth: envelope.horizontalOpaqueDepth,
+                    horizontal_extent: envelope.horizontalExtent,
+                    vertical_extent: envelope.verticalExtent)
+                return body(&raw)
+            }
+        }
+    }
+    #endif
+
     public static func extract(
         source: Bitmap,
         subjectMask: FloatPlane,
         plan: PartPlan,
         sharpenMaskEdges: Bool = false,
-        inpaintedSource: Bitmap? = nil
+        inpaintedSource: Bitmap? = nil,
+        backend: CoreBackend = .automatic
     ) -> ExtractedLayers {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.layers) {
+            var handle: OpaquePointer?
+            let inpaint = inpaintedSource?.pixels ?? [0]
+            let status = withRustPlan(plan) { rawPlan in
+                source.pixels.withUnsafeBufferPointer { p in
+                    subjectMask.values.withUnsafeBufferPointer { m in
+                        inpaint.withUnsafeBufferPointer { i in
+                            castor_rig_extract_layers(p.baseAddress, p.count, UInt32(source.width), UInt32(source.height),
+                                                      m.baseAddress, UInt32(subjectMask.width), UInt32(subjectMask.height),
+                                                      rawPlan, sharpenMaskEdges ? 1 : 0,
+                                                      inpaintedSource == nil ? nil : i.baseAddress,
+                                                      inpaintedSource == nil ? 0 : i.count,
+                                                      UInt32(inpaintedSource?.width ?? 0), UInt32(inpaintedSource?.height ?? 0),
+                                                      &handle)
+                        }
+                    }
+                }
+            }
+            if status == 0, let handle {
+                defer { castor_rig_layers_destroy(handle) }
+                func layer(_ index: Int) -> Bitmap {
+                    var w: UInt32 = 0, h: UInt32 = 0
+                    var bytes: UnsafePointer<UInt8>?
+                    guard castor_rig_layers_get(handle, index, &w, &h, &bytes) == 0 else { return Bitmap(width: 0, height: 0) }
+                    let count = Int(w) * Int(h) * 4
+                    let pixels = count == 0 || bytes == nil ? [] : Array(UnsafeBufferPointer(start: bytes, count: count))
+                    return Bitmap(width: Int(w), height: Int(h), pixels: pixels)
+                }
+                // castor-rig (phase 0) still returns only the original six
+                // layers; the mouth interior and pupil split added on the
+                // Swift side are not implemented there yet (recorded as a
+                // base-side new feature in the migration parity table).
+                return ExtractedLayers(body: layer(0), neckSeam: layer(1), head: layer(2),
+                                       eyeLeft: layer(3), eyeRight: layer(4), mouth: layer(5),
+                                       mouthCavity: Bitmap(width: 0, height: 0))
+            }
+        }
+        #endif
         let width = source.width
         let height = source.height
 

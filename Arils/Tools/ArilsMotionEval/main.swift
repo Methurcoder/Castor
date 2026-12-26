@@ -434,8 +434,15 @@ do {
                 MotionInputs(pointer: SIMD2(0.3 + Float(sin(time * 5)) * 0.25, 0.1))
             }
             blinkRates.append(Float(MotionMetrics.blinks(openness: eyeOpenness(watched), frameRate: 60).count))
-            let target = (0..<watched.frames.count).map { Float(0.3 + sin(Double($0) / 60 * 5) * 0.25) * 0.88 * (1 - 0.5 * 0.55) }
-            let away = zip(watched.series(.eyeBallX), target).filter { abs($0.0 - $0.1) > 0.3 }.count
+            // Typed in steps: older compilers time out on the one-line version.
+            let gazeFalloff: Float = 1 - 0.5 * 0.55
+            let target: [Float] = (0..<watched.frames.count).map { frame -> Float in
+                let phase: Double = Double(frame) / 60 * 5
+                let wave = Float(0.3 + sin(phase) * 0.25)
+                return wave * 0.88 * gazeFalloff
+            }
+            let eyeBallX: [Float] = watched.series(.eyeBallX)
+            let away = zip(eyeBallX, target).filter { pair -> Bool in abs(pair.0 - pair.1) > 0.3 }.count
             aversion.append(Float(away) / Float(watched.frames.count))
         }
         record("personality.\(name).latencyMs", Double(MotionMetrics.mean(latencies)), "\(name): time to 50 % of thinking pose ms", format: "%.0f")

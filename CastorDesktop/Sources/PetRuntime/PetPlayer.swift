@@ -5,6 +5,16 @@ import Foundation
 #if canImport(simd)
 import simd
 #endif
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
+#if canImport(OSLog)
+import OSLog
+#endif
+
+#if canImport(OSLog)
+private let petRasterLogger = Logger(subsystem: "dev.pomegranate.prototype", category: "RustCore")
+#endif
 
 /// Plays an Arils avatar without any platform UI: motion, deformation and a
 /// CPU rasterizer into a premultiplied BGRA canvas. The platform shell owns
@@ -15,6 +25,12 @@ import simd
 /// the same way on every platform. Depth rigs use the same opaque/feather passes and depth bias as Metal.
 /// Flat rigs retain their painter-order blend.
 public final class PetPlayer {
+    /// Which rasterizer draws the frame (`CoreBackend`, module `.raster`).
+    /// Both write the same bytes; the Rust one (CastorCoreRS/castor-raster)
+    /// exists only when CASTOR_RUST_CORE is set, and `.automatic` stays Swift
+    /// until the module is verified and listed in `CoreModule.rustByDefault`.
+    nonisolated(unsafe) public static var defaultRasterBackend: CoreBackend = .automatic
+
     public let rig: AvatarRig
     private let controller: MotionController
     private let evaluator: DeformationEvaluator3D
@@ -38,6 +54,20 @@ public final class PetPlayer {
     public var playbackSpeechEnergy:Float?
     public var behavior: MotionBehavior = .idle
     private var textureScaleBucket = 0
+    private let rasterBackend: CoreBackend
+    #if CASTOR_RUST_CORE
+    private var rust: RustRaster?
+    #endif
+
+    /// Whether frames are drawn by the shared Rust rasterizer.
+    public var usesRustRasterizer: Bool {
+        #if CASTOR_RUST_CORE
+        return rust != nil
+        #else
+        return false
+        #endif
+    }
+
     /// How many times textures were rebuilt for a new scale (internal for tests).
     private(set) var texturePreparationCount = 0
 
@@ -61,7 +91,13 @@ public final class PetPlayer {
     /// `wideHeadMovement` lets the head turn about twice as far and the body
     /// follow (the macOS beta setting of the same name).
     /// `followingHair` adds the beta side hair layer (see `FollowingHair`) as the pet loads.
-    public init(archive: AvatarArchive, wideHeadMovement: Bool = false, followingHair: Bool = false) {
+    public convenience init(archive: AvatarArchive, wideHeadMovement: Bool = false, followingHair: Bool = false) {
+        self.init(archive: archive, wideHeadMovement: wideHeadMovement, followingHair: followingHair,
+                  rasterBackend: Self.defaultRasterBackend)
+    }
+
+    public init(archive: AvatarArchive, wideHeadMovement: Bool = false, followingHair: Bool = false,
+                rasterBackend: CoreBackend) {
         let archive = followingHair ? FollowingHairArchive.apply(to: archive) : archive
         let (rig, dropped) = archive.repairedRig()
         self.rig = rig
@@ -82,6 +118,10 @@ public final class PetPlayer {
         drawOrder = rig.partsInDrawOrder
         headRect = rig.firstPart(ofKind: .head)?.rect
             ?? CGRect(x: 0, y: 0, width: rig.imageWidth, height: rig.imageHeight / 3)
+        self.rasterBackend = rasterBackend
+        #if CASTOR_RUST_CORE
+        if rasterBackend.runsRust(.raster) { rust = RustRaster(parts: drawOrder) }
+        #endif
     }
 
     public var imageSize: SIMD2<Float> { SIMD2(Float(rig.imageWidth), Float(rig.imageHeight)) }
@@ -214,17 +254,8 @@ public final class PetPlayer {
         let patch = surface.pose.flatMap { SurfacePatch(pose: $0, vertices: vertices, projection: projection) }
         var refined = [String: SurfacePatch.Mesh]()
 
-        let count = canvas.width * canvas.height * 4
-        if accumulation.count != count { accumulation = [Float](repeating: 0, count: count) }
-        for i in accumulation.indices { accumulation[i] = 0 }
-
-        if depthBuffer.count != canvas.width * canvas.height {
-            depthBuffer = [Float](repeating: 1, count: canvas.width * canvas.height)
-        }
-        for i in depthBuffer.indices { depthBuffer[i] = 1 }
-        let passes: [RasterPass] = usesDepth ? [.opaque, .feather] : [.flat]
         // Project once; the opaque and feather passes use exactly the same vertices.
-        let drawableParts = drawOrder.filter { textures[$0.id] != nil }
+        let drawableParts = drawOrder.filter { hasTexture($0.id) }
         let projected: [String: [SIMD3<Float>]] = Dictionary(drawableParts.enumerated().compactMap { index, part in
             guard let original = vertices[part.id] else { return nil }
             let mesh = patch?.deform(original, partID: part.id, uvs: part.mesh.uvs, indices: part.mesh.indices)
@@ -236,6 +267,35 @@ public final class PetPlayer {
                 return SIMD3(xy.x, xy.y, p.z)
             })
         }, uniquingKeysWith: { first, _ in first })
+        // Whole-view opacity is applied AFTER depth/alpha classification, as
+        // NSView alpha / Windows click-through fades the complete pet.
+        let viewOpacity = opacity.isFinite ? min(max(opacity, 0), 1) : 1
+        #if CASTOR_RUST_CORE
+        if let rust {
+            if rust.render(parts: drawableParts, projected: projected, usesDepth: usesDepth,
+                           viewOpacity: viewOpacity, into: &canvas) {
+                return
+            }
+            // The Rust rasterizer failed (a panic is reported as an error and
+            // poisons its handle). Drop it and finish the frame with Swift;
+            // textures were reduced inside the Rust rasterizer, so rebuild the
+            // Swift copies at the current scale first.
+            self.rust = nil
+            loadSwiftTextures(factor: textureScaleBucket)
+            #if canImport(OSLog)
+            petRasterLogger.notice("Rust rasterizer failed; switching this player to the Swift implementation")
+            #endif
+        }
+        #endif
+        let count = canvas.width * canvas.height * 4
+        if accumulation.count != count { accumulation = [Float](repeating: 0, count: count) }
+        for i in accumulation.indices { accumulation[i] = 0 }
+
+        if depthBuffer.count != canvas.width * canvas.height {
+            depthBuffer = [Float](repeating: 1, count: canvas.width * canvas.height)
+        }
+        for i in depthBuffer.indices { depthBuffer[i] = 1 }
+        let passes: [RasterPass] = usesDepth ? [.opaque, .feather] : [.flat]
         for pass in passes {
             for part in drawableParts {
                 guard let texture = textures[part.id], let screen = projected[part.id] else { continue }
@@ -245,10 +305,7 @@ public final class PetPlayer {
                           width: canvas.width, height: canvas.height, pass: pass)
             }
         }
-        // Whole-view opacity is applied AFTER depth/alpha classification, as
-        // NSView alpha / Windows click-through fades the complete pet.
-        let opacity = opacity.isFinite ? min(max(opacity, 0), 1) : 1
-
+        let opacity = viewOpacity
         for i in 0..<(canvas.width * canvas.height) {
             let a = min(1, max(0, accumulation[i * 4 + 3] * opacity))
             canvas.bgra[i * 4] = UInt8(min(1, max(0, accumulation[i * 4 + 2] * opacity)) * 255 + 0.5)
@@ -267,10 +324,41 @@ public final class PetPlayer {
         guard factor != textureScaleBucket else { return }
         textureScaleBucket = factor
         texturePreparationCount += 1
+        #if CASTOR_RUST_CORE
+        if let rust {
+            if rust.prepareTextures(pngs: pngs, factor: factor) { return }
+            // Rust failed (panic reported as an error): switch this player to
+            // Swift for the rest of its lifetime.
+            self.rust = nil
+            #if canImport(OSLog)
+            petRasterLogger.notice("Rust rasterizer failed while preparing textures; switching this player to the Swift implementation")
+            #endif
+        }
+        #endif
+        loadSwiftTextures(factor: factor)
+    }
+
+    /// Decodes and reduces every texture with the Swift/OS decoder. Also used
+    /// when a Rust rasterizer fails mid-lifetime and its textures are gone.
+    private func loadSwiftTextures(factor: Int) {
         textures = [:]
         for (id, png) in pngs {
             textures[id] = PetTexture(png: png)?.reduced(by: factor)
         }
+    }
+
+    private var hasPreparedTextures: Bool {
+        #if CASTOR_RUST_CORE
+        if let rust { return rust.hasAnyTexture }
+        #endif
+        return !textures.isEmpty
+    }
+
+    private func hasTexture(_ id: String) -> Bool {
+        #if CASTOR_RUST_CORE
+        if let rust { return rust.hasTexture(id) }
+        #endif
+        return textures[id] != nil
     }
 
     private enum RasterPass { case flat, opaque, feather }

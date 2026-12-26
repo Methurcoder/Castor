@@ -1,3 +1,4 @@
+import ArilsCore
 import ArilsPlayer
 import Foundation
 
@@ -25,6 +26,17 @@ public enum PetGIFClip {
         }
     }
     public static func make(asset: PetAsset, options: PetGIFClipOptions, maximumBytes: Int = 5_000_000) async throws -> PetGIFClipResult {
+        do {
+            return try await encode(asset: asset, options: options, maximumBytes: maximumBytes, backend: .automatic)
+        } catch GIFStream.StreamError.backendFailure {
+            // A Rust error (a caught panic is reported as one) poisons that
+            // writer; re-encode the clip with the Swift writer and keep going.
+            return try await encode(asset: asset, options: options, maximumBytes: maximumBytes, backend: .swift)
+        }
+    }
+
+    private static func encode(asset: PetAsset, options: PetGIFClipOptions, maximumBytes: Int,
+                               backend: CoreBackend) async throws -> PetGIFClipResult {
         guard options.background.count == 3 else { throw ExportError.invalidBackground }
         let duration = min(max(options.duration, 3), 5)
         for (dimension, fps) in [(384, 20), (320, 20), (256, 10)] {
@@ -35,7 +47,7 @@ public enum PetGIFClip {
             let size = CGSize(width: player.front.rig.imageWidth, height: player.front.rig.imageHeight)
             player.front.imageFrame = QualityRegistrationLayout.aspectFitRect(imageSize: size,
                 in: CGRect(x: 0, y: 0, width: dimension, height: dimension))
-            var writer = GIFStream(width: dimension, height: dimension), preview: [PetCanvas] = []
+            var writer = try GIFStream(width: dimension, height: dimension, backend: backend), preview: [PetCanvas] = []
             var canvas = PetCanvas(width: dimension, height: dimension)
             for frame in 0..<(duration * fps) {
                 try Task.checkCancellation()
@@ -58,12 +70,12 @@ public enum PetGIFClip {
                     }
                     canvas.bgra[i + 3] = 255
                 }
-                preview.append(writer.append(canvas, delay: 100 / fps))
-                if writer.data.count + 1 > maximumBytes { break }
+                preview.append(try writer.append(canvas, delay: 100 / fps))
+                if writer.byteCount + 1 > maximumBytes { break }
                 await Task.yield()
             }
-            if preview.count == duration * fps, writer.data.count + 1 <= maximumBytes {
-                return PetGIFClipResult(data: writer.finish(), dimension: dimension, fps: fps, frames: preview)
+            if preview.count == duration * fps, writer.byteCount + 1 <= maximumBytes {
+                return PetGIFClipResult(data: try writer.finish(), dimension: dimension, fps: fps, frames: preview)
             }
         }
         throw ExportError.tooLarge
