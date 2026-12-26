@@ -1,0 +1,77 @@
+name: Castor Rust core checks
+
+on:
+  pull_request:
+    paths:
+      - "CastorCoreRS/**"
+      - "CastorDesktop/**"
+      - "Arils/**"
+      - "CastorCore/**"
+      - "scripts/build-castor-core-rs.py"
+      - "scripts/tests/test_castor_core_rs.py"
+      - ".github/workflows/castor-rust-core-check.yml"
+  push:
+    paths:
+      - "CastorCoreRS/**"
+      - "CastorDesktop/**"
+      - "Arils/**"
+      - "CastorCore/**"
+      - "scripts/build-castor-core-rs.py"
+      - "scripts/tests/test_castor_core_rs.py"
+      - ".github/workflows/castor-rust-core-check.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust-core:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            python: python3
+            mode: "0"
+          - os: macos-26
+            python: python3
+            mode: "1"
+          - os: windows-2022
+            python: python
+            mode: "0"
+          - os: windows-2022
+            python: python
+            mode: "1"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CASTOR_RUST_CORE: ${{ matrix.mode }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: compnerd/gha-setup-swift@bbae8ce86bac5a3449f3992b3d88bc4ca25f2057
+        if: runner.os == 'Windows'
+        with:
+          swift-version: swift-6.4.1-release
+          swift-build: 6.4.1-RELEASE
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-15
+        if: matrix.mode == '1'
+        with:
+          toolchain: 1.100.1
+      - name: Test the Rust core
+        if: matrix.mode == '1'
+        working-directory: CastorCoreRS
+        run: cargo test
+      - name: Stage the Rust static library
+        if: matrix.mode == '1'
+        run: ${{ matrix.python }} scripts/build-castor-core-rs.py
+      - name: Check the Rust/Swift contract
+        run: ${{ matrix.python }} scripts/tests/test_castor_core_rs.py
+      - name: Test the shared runtime (macOS)
+        if: runner.os == 'macOS'
+        run: swift test --package-path CastorDesktop
+      - name: Test the shared runtime (Windows)
+        if: runner.os == 'Windows'
+        run: swift test --package-path CastorDesktop --scratch-path "$env:RUNNER_TEMP/CastorDesktop"
+      - name: Test Arils with the selected backend
+        if: runner.os == 'macOS'
+        run: swift test --package-path Arils

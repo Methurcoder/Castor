@@ -15,14 +15,17 @@ jobs:
     env:
       CASTOR_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - uses: compnerd/gha-setup-swift@bbae8ce86bac5a3449f3992b3d88bc4ca25f2057
         with:
           swift-version: swift-6.4.1-release
           swift-build: 6.4.1-RELEASE
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-15
+        with:
+          toolchain: 1.100.1
       - name: Build app and GUI setup with required runtime DLLs
         run: python scripts/build-castor-app.py --output "$env:RUNNER_TEMP/CastorApp" --scratch "$env:RUNNER_TEMP/CastorAppBuild"
       - name: Add the ML models (ONNX exports at pinned weights) and ONNX Runtime
