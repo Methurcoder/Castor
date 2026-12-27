@@ -170,6 +170,44 @@ func drawEye(_ image: inout Bitmap, _ r: CGRect, _ random: inout Random) {
     }
 }
 
+
+/// A randomized dot-eyed round mascot so every seed exercises a found layout
+/// (and occasionally the nil path).
+func mascot(_ random: inout Random) -> (Bitmap, FloatPlane) {
+    let width = 160, height = 106
+    let cx = 80 + random.f(-4, 4), cy = 55 + random.f(-3, 3)
+    let rx = random.f(50, 58), ry = random.f(36, 43)
+    let body = SIMD3(random.f(0.9, 1.0), random.f(0.86, 0.97), random.f(0.8, 0.95))
+    let eyeSep = rx * random.f(0.32, 0.42)
+    let eyeY = cy - ry * random.f(0.05, 0.22)
+    let eyeRX = random.f(5, 8), eyeRY = random.f(5.5, 8.5)
+    let drawEyes = random.chance(0.85)
+    let mouthY = cy + ry * random.f(0.2, 0.35)
+    let mouthRX = random.f(4.5, 7), mouthRY = random.f(3, 5)
+    var bitmap = Bitmap(width: width, height: height)
+    var mask = FloatPlane(width: width, height: height)
+    func ellipse(_ x: Int, _ y: Int, _ ex: Float, _ ey: Float, _ erx: Float, _ ery: Float) -> Float {
+        let dx = (Float(x) + 0.5 - ex) / erx, dy = (Float(y) + 0.5 - ey) / ery
+        return dx * dx + dy * dy
+    }
+    for y in 0..<height {
+        for x in 0..<width {
+            let d = ellipse(x, y, cx, cy, rx, ry)
+            guard d <= 1 else { bitmap.setRGBA(x: x, y: y, SIMD4(0.93, 0.9, 0.88, 1)); continue }
+            mask[x, y] = 1
+            var c = d > 0.9 ? SIMD3<Float>(0.35, 0.22, 0.18) : body
+            if drawEyes {
+                for side: Float in [-1, 1] where ellipse(x, y, cx + side * eyeSep, eyeY, eyeRX, eyeRY) <= 1 {
+                    c = SIMD3(0.25, 0.15, 0.12)
+                }
+            }
+            if ellipse(x, y, cx, mouthY, mouthRX, mouthRY) <= 1 { c = SIMD3(0.9, 0.5, 0.5) }
+            bitmap.setRGBA(x: x, y: y, SIMD4(c.x, c.y, c.z, 1))
+        }
+    }
+    return (bitmap, mask)
+}
+
 func compare(_ full: Bitmap, _ random: inout Random) async {
     // A random crop, shrunk to a random size: many shapes, quick to run.
     let cropW = random.i(full.width / 2, full.width), cropH = random.i(full.height / 2, full.height)
@@ -260,6 +298,14 @@ func compare(_ full: Bitmap, _ random: inout Random) async {
             return dx * dx + dy * dy <= 1
         }
         h.bitmap(image)
+    }
+    let (mascotBitmap, mascotMask) = mascot(&random)
+    let mascotScaleY: CGFloat? = random.chance(0.5) ? 1.35 : nil
+    check("mascotFace") { b, h in
+        h.layout(MascotFaceEstimator.layout(
+            bitmap: mascotBitmap, subjectMask: mascotMask,
+            scaleToOriginal: 1.5, scaleYToOriginal: mascotScaleY,
+            imageWidth: 240, imageHeight: mascotScaleY == nil ? 159 : 143, backend: b))
     }
     check("matteCleanup.apply") { b, h in
         let r = MatteCleanup.apply(source: opaque, mask: vision, plan: plan, backend: b)

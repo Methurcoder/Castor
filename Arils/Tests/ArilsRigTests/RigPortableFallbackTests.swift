@@ -425,6 +425,63 @@ private func layersEqual(_ a: ExtractedLayers, _ b: ExtractedLayers) -> Bool {
     #expect(counts.rust == 0 && counts.fallback == 0)
 }
 
+private func mascotFixture() -> (Bitmap, FloatPlane) {
+    let width = 180, height = 120
+    var bitmap = Bitmap(width: width, height: height)
+    var mask = FloatPlane(width: width, height: height)
+    func ellipse(_ x: Int, _ y: Int, _ cx: Float, _ cy: Float, _ rx: Float, _ ry: Float) -> Float {
+        let dx = (Float(x) + 0.5 - cx) / rx, dy = (Float(y) + 0.5 - cy) / ry
+        return dx * dx + dy * dy
+    }
+    for y in 0..<height {
+        for x in 0..<width {
+            let d = ellipse(x, y, 90, 62, 72, 48)
+            guard d <= 1 else { bitmap.setRGBA(x: x, y: y, SIMD4(0.93, 0.9, 0.88, 1)); continue }
+            mask[x, y] = 1
+            var color = d > 0.9 ? SIMD4<Float>(0.35, 0.22, 0.18, 1) : SIMD4(0.98, 0.95, 0.9, 1)
+            if ellipse(x, y, 63, 57, 6, 7) <= 1 || ellipse(x, y, 117, 57, 6, 7) <= 1 {
+                color = SIMD4(0.25, 0.15, 0.12, 1)
+            }
+            if ellipse(x, y, 90, 72, 6, 4) <= 1 { color = SIMD4(0.9, 0.5, 0.5, 1) }
+            bitmap.setRGBA(x: x, y: y, color)
+        }
+    }
+    return (bitmap, mask)
+}
+
+@Test func rustRigMascotFaceRecordsFallbackAndSuccessOnce() {
+    let (bitmap, mask) = mascotFixture()
+    let swift = MascotFaceEstimator.layout(bitmap: bitmap, subjectMask: mask, scaleToOriginal: 1.5,
+                                           scaleYToOriginal: 1.4, imageWidth: 270, imageHeight: 168, backend: .swift)
+    #expect(swift != nil)
+    RustRigTestHooks.failNext(.mascotFace)
+    var failed: FaceLayout?
+    var counts = capture(.mascotFace) {
+        failed = MascotFaceEstimator.layout(bitmap: bitmap, subjectMask: mask, scaleToOriginal: 1.5,
+                                            scaleYToOriginal: 1.4, imageWidth: 270, imageHeight: 168, backend: .rust)
+    }
+    #expect(counts.rust == 0 && counts.fallback == 1, "mascotFace: \(counts)")
+    #expect(failed == swift)
+    counts = capture(.mascotFace) {
+        _ = MascotFaceEstimator.layout(bitmap: bitmap, subjectMask: mask, scaleToOriginal: 1.5,
+                                       scaleYToOriginal: 1.4, imageWidth: 270, imageHeight: 168, backend: .rust)
+    }
+    #expect(counts.rust == 1 && counts.fallback == 0)
+    counts = capture(.mascotFace) {
+        _ = MascotFaceEstimator.layout(bitmap: bitmap, subjectMask: mask, scaleToOriginal: 1.5,
+                                       scaleYToOriginal: 1.4, imageWidth: 270, imageHeight: 168, backend: .swift)
+    }
+    #expect(counts.rust == 0 && counts.fallback == 0)
+    // Nil is a successful Rust result, not a fallback.
+    var empty = mask
+    for i in empty.values.indices { empty.values[i] = 0 }
+    counts = capture(.mascotFace) {
+        #expect(MascotFaceEstimator.layout(bitmap: bitmap, subjectMask: empty, scaleToOriginal: 1,
+                                           imageWidth: 180, imageHeight: 120, backend: .rust) == nil)
+    }
+    #expect(counts.rust == 1 && counts.fallback == 0)
+}
+
 @Test func rustRigBModulesRecordSuccessOnceAndManualSwiftBackendStaysSwift() {
     let source = fixtureBitmap(width: 32, height: 32)
     let mask = fixtureMask(width: 32, height: 32)

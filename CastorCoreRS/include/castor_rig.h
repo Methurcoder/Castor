@@ -225,6 +225,16 @@ int32_t castor_rig_landmark_layout(double width, double height, const double *bb
                                    double *out_rects, float *out_confidence, uint8_t *out_found,
                                    uint8_t *out_hidden);
 
+/// MascotFaceEstimator.layout: head, left eye, right eye, mouth rects (16
+/// doubles, original pixels), confidence, two six-point lid landmark sets
+/// (12 doubles each) and `out_found` (0 = nil). `has_scale_y` 0 uses scale_x
+/// for both axes.
+int32_t castor_rig_mascot_layout(const uint8_t *pixels, size_t pixel_length, uint32_t width, uint32_t height,
+                                 const float *mask, size_t mask_length, uint32_t mask_width, uint32_t mask_height,
+                                 double scale_x, double scale_y, uint8_t has_scale_y, int64_t image_width,
+                                 int64_t image_height, double *out_rects, float *out_confidence,
+                                 double *out_left_landmarks, double *out_right_landmarks, uint8_t *out_found);
+
 /// MatteCleanup.apply: `head_rect` is head x, y, width, height (4 doubles).
 /// Writes width*height*4 source bytes and the cleaned mask into `out_mask`
 /// (capacity `out_mask_capacity`, dimensions reported through the out pointers;

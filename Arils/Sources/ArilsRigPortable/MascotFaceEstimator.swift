@@ -2,6 +2,10 @@
 import CoreGraphics
 #endif
 import Foundation
+import ArilsCore
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
 
 /// Face layout for mascot-style characters: a light round body whose face is
 /// two dark dot eyes and a small mouth, often a single "one head tall" shape.
@@ -27,8 +31,14 @@ public struct MascotFaceEstimator: FaceLayoutEstimating {
     /// Tallest silhouette, as height over width, still treated as a mascot.
     static let maximumAspect: Float = 1.6
     public var estimatorSourceLabel: String { Self.sourceLabel }
+    /// `.automatic` uses the shared Rust core (castor-rig) when it is linked.
+    public var backend: CoreBackend = .automatic
 
     public init() {}
+
+    public init(backend: CoreBackend) {
+        self.backend = backend
+    }
 
     public func estimateLayout(context: AnalysisContext, subjectMask: FloatPlane) async -> FaceLayout? {
         Self.layout(
@@ -37,7 +47,8 @@ public struct MascotFaceEstimator: FaceLayoutEstimating {
             scaleToOriginal: context.scaleXToOriginal,
             scaleYToOriginal: context.scaleYToOriginal,
             imageWidth: context.imageWidth,
-            imageHeight: context.imageHeight
+            imageHeight: context.imageHeight,
+            backend: backend
         )
     }
 
@@ -82,16 +93,62 @@ public struct MascotFaceEstimator: FaceLayoutEstimating {
         return blobs
     }
 
-    static func layout(
+    public static func layout(
         bitmap: Bitmap,
         subjectMask: FloatPlane,
         scaleToOriginal: CGFloat,
         scaleYToOriginal: CGFloat? = nil,
         imageWidth: Int,
-        imageHeight: Int
+        imageHeight: Int,
+        backend: CoreBackend = .automatic
     ) -> FaceLayout? {
         let width = bitmap.width
         let height = bitmap.height
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.mascotFace) {
+            var rects = [Double](repeating: 0, count: 16)
+            var confidence: Float = 0
+            var leftLandmarks = [Double](repeating: 0, count: 12)
+            var rightLandmarks = [Double](repeating: 0, count: 12)
+            var found: UInt8 = 0
+            let scaleX = Double(scaleToOriginal)
+            let scaleY = Double(scaleYToOriginal ?? scaleToOriginal)
+            let hasScaleY: UInt8 = scaleYToOriginal == nil ? 0 : 1
+            let status = rustRigStatus(.mascotFace) {
+                bitmap.pixels.withUnsafeBufferPointer { p in
+                    subjectMask.values.withUnsafeBufferPointer { m in
+                        rects.withUnsafeMutableBufferPointer { r in
+                            leftLandmarks.withUnsafeMutableBufferPointer { l in
+                                rightLandmarks.withUnsafeMutableBufferPointer { rr in
+                                    castor_rig_mascot_layout(
+                                        p.baseAddress, p.count, UInt32(width), UInt32(height),
+                                        m.baseAddress, m.count, UInt32(subjectMask.width), UInt32(subjectMask.height),
+                                        scaleX, scaleY, hasScaleY, Int64(imageWidth), Int64(imageHeight),
+                                        r.baseAddress, &confidence, l.baseAddress, rr.baseAddress, &found)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if status == 0 {
+                RustCoreActivity.recordRust(.mascotFace)
+                guard found != 0 else { return nil }
+                func rect(_ k: Int) -> CGRect {
+                    CGRect(x: rects[k * 4], y: rects[k * 4 + 1], width: rects[k * 4 + 2], height: rects[k * 4 + 3])
+                }
+                func points(_ values: [Double]) -> [CGPoint] {
+                    (0..<6).map { CGPoint(x: values[$0 * 2], y: values[$0 * 2 + 1]) }
+                }
+                return FaceLayout(
+                    headRect: rect(0), eyeLeftRect: rect(1), eyeRightRect: rect(2), mouthRect: rect(3),
+                    confidence: confidence,
+                    eyeLeftLandmarks: points(leftLandmarks), eyeRightLandmarks: points(rightLandmarks)
+                )
+            }
+            RustCoreActivity.recordFallback(.mascotFace)
+        }
+        #endif
         guard width >= 16, height >= 16, subjectMask.width == width, subjectMask.height == height else { return nil }
 
         // --- Subject and its interior --------------------------------------

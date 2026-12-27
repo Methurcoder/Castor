@@ -1356,6 +1356,82 @@ crate::castor_ffi! {
     }
 }
 
+use castor_rig::mascot;
+
+crate::castor_ffi! {
+    /// MascotFaceEstimator.layout at analysis resolution. Writes the head,
+    /// left eye, right eye and mouth rects (16 doubles, original pixels),
+    /// confidence, both six-point lid landmark sets (12 doubles each) and
+    /// `out_found` (0 = nil).
+    fn castor_rig_mascot_layout(
+        pixels: *const u8,
+        pixel_length: usize,
+        width: u32,
+        height: u32,
+        mask: *const f32,
+        mask_length: usize,
+        mask_width: u32,
+        mask_height: u32,
+        scale_x: f64,
+        scale_y: f64,
+        has_scale_y: u8,
+        image_width: i64,
+        image_height: i64,
+        out_rects: *mut f64,
+        out_confidence: *mut f32,
+        out_left_landmarks: *mut f64,
+        out_right_landmarks: *mut f64,
+        out_found: *mut u8,
+    ) -> i32 {
+        if out_rects.is_null()
+            || out_confidence.is_null()
+            || out_left_landmarks.is_null()
+            || out_right_landmarks.is_null()
+            || out_found.is_null()
+        {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        if !scale_x.is_finite() || (has_scale_y != 0 && !scale_y.is_finite()) {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        if image_width < 0 || image_height < 0 {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let bitmap = match bitmap(pixels, pixel_length, width, height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
+        let plane = match plane(mask, mask_length, mask_width, mask_height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
+        let scale_y = if has_scale_y != 0 { Some(scale_y) } else { None };
+        match mascot::layout(&bitmap, &plane, scale_x, scale_y, image_width, image_height) {
+            Some(l) => {
+                let out = slice::from_raw_parts_mut(out_rects, 16);
+                for (k, r) in [l.head, l.eye_left, l.eye_right, l.mouth].iter().enumerate() {
+                    out[k * 4..k * 4 + 4].copy_from_slice(&[r.x, r.y, r.w, r.h]);
+                }
+                *out_confidence = l.confidence;
+                for (side, points) in [l.eye_left_landmarks, l.eye_right_landmarks].iter().enumerate() {
+                    let out = if side == 0 {
+                        slice::from_raw_parts_mut(out_left_landmarks, 12)
+                    } else {
+                        slice::from_raw_parts_mut(out_right_landmarks, 12)
+                    };
+                    for (i, p) in points.iter().enumerate() {
+                        out[i * 2] = p.0;
+                        out[i * 2 + 1] = p.1;
+                    }
+                }
+                *out_found = 1;
+            }
+            None => *out_found = 0,
+        }
+        CASTOR_OK
+    }
+}
+
 use castor_rig::review;
 
 unsafe fn read_rects(rects: *const f64) -> [Rect; 4] {

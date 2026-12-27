@@ -165,8 +165,8 @@ fn minimal_rig_blob() -> Vec<u8> {
 // --------------------------------------------------------------- tests ---
 
 #[test]
-fn abi_version_is_seven() {
-    assert_eq!(unsafe { castor_core_abi_version() }, 7);
+fn abi_version_is_eight() {
+    assert_eq!(unsafe { castor_core_abi_version() }, 8);
 }
 
 #[test]
@@ -2015,4 +2015,61 @@ fn rig_matte_cleanup_validates_inputs_and_only_writes_on_success() {
     };
     assert_eq!(status, CASTOR_INVALID_ARGUMENT);
     assert!(short.iter().all(|&v| v == 0));
+}
+
+#[test]
+fn rig_mascot_layout_validates_and_reports_nil_without_writing_outputs() {
+    let mut bitmap = vec![0u8; 20 * 20 * 4];
+    for p in bitmap.chunks_mut(4) {
+        p.copy_from_slice(&[240, 230, 220, 255]);
+    }
+    let mask = vec![0f32; 20 * 20];
+    let mut rects = [9.0f64; 16];
+    let mut confidence = 7.0f32;
+    let mut left = [8.0f64; 12];
+    let mut right = [6.0f64; 12];
+    let mut found = 9u8;
+    // A nil layout is a successful call with out_found = 0 and no writes.
+    let status = unsafe {
+        rig::castor_rig_mascot_layout(
+            bitmap.as_ptr(), bitmap.len(), 20, 20, mask.as_ptr(), mask.len(), 20, 20,
+            1.0, 1.0, 0, 20, 20, rects.as_mut_ptr(), &mut confidence, left.as_mut_ptr(),
+            right.as_mut_ptr(), &mut found,
+        )
+    };
+    assert_eq!(status, CASTOR_OK);
+    assert_eq!(found, 0);
+    assert!(rects.iter().all(|&v| v == 9.0));
+    assert_eq!(confidence, 7.0);
+    assert!(left.iter().all(|&v| v == 8.0));
+    assert!(right.iter().all(|&v| v == 6.0));
+    // Non-finite scale and negative image bounds are rejected without writes.
+    found = 9;
+    let status = unsafe {
+        rig::castor_rig_mascot_layout(
+            bitmap.as_ptr(), bitmap.len(), 20, 20, mask.as_ptr(), mask.len(), 20, 20,
+            f64::NAN, 1.0, 1, 20, 20, rects.as_mut_ptr(), &mut confidence, left.as_mut_ptr(),
+            right.as_mut_ptr(), &mut found,
+        )
+    };
+    assert_eq!(status, CASTOR_INVALID_ARGUMENT);
+    assert_eq!(found, 9);
+    let status = unsafe {
+        rig::castor_rig_mascot_layout(
+            bitmap.as_ptr(), bitmap.len(), 20, 20, mask.as_ptr(), mask.len(), 20, 20,
+            1.0, 1.0, 0, -1, 20, rects.as_mut_ptr(), &mut confidence, left.as_mut_ptr(),
+            right.as_mut_ptr(), &mut found,
+        )
+    };
+    assert_eq!(status, CASTOR_INVALID_ARGUMENT);
+    assert_eq!(found, 9);
+    // Null output pointer rejected.
+    let status = unsafe {
+        rig::castor_rig_mascot_layout(
+            bitmap.as_ptr(), bitmap.len(), 20, 20, mask.as_ptr(), mask.len(), 20, 20,
+            1.0, 1.0, 0, 20, 20, std::ptr::null_mut(), &mut confidence, left.as_mut_ptr(),
+            right.as_mut_ptr(), &mut found,
+        )
+    };
+    assert_eq!(status, CASTOR_INVALID_ARGUMENT);
 }

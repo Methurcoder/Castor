@@ -108,3 +108,81 @@ private func phase3CPlaneEqual(_ a: FloatPlane, _ b: FloatPlane) -> Bool {
     #expect(bakedChanged > 0)
 }
 #endif
+
+private func phase3CMascotScene(trial: Int, _ random: inout Phase3CRandom) -> (Bitmap, FloatPlane, CGFloat, CGFloat?, Int, Int) {
+    let width = 150 + trial * 2, height = 100 + trial
+    let cx = Float(width) * random.f(0.46, 0.54)
+    let cy = Float(height) * random.f(0.48, 0.58)
+    let rx = Float(width) * random.f(0.32, 0.43)
+    let ry = Float(height) * random.f(0.34, 0.46)
+    let body = SIMD3<Float>(random.f(0.9, 1.0), random.f(0.86, 0.97), random.f(0.8, 0.95))
+    let eyeSep = rx * random.f(0.32, 0.42)
+    let eyeY = cy - ry * random.f(0.05, 0.22)
+    let eyeRX = random.f(5, 8), eyeRY = random.f(5.5, 8.5)
+    let mouthY = cy + ry * random.f(0.2, 0.35)
+    let mouthRX = random.f(4.5, 7), mouthRY = random.f(3, 5)
+    let drawEyes = trial % 5 != 4
+    var bitmap = Bitmap(width: width, height: height)
+    var mask = FloatPlane(width: width, height: height)
+    func ellipse(_ x: Int, _ y: Int, _ ex: Float, _ ey: Float, _ erx: Float, _ ery: Float) -> Float {
+        let dx = (Float(x) + 0.5 - ex) / erx, dy = (Float(y) + 0.5 - ey) / ery
+        return dx * dx + dy * dy
+    }
+    for y in 0..<height {
+        for x in 0..<width {
+            let d = ellipse(x, y, cx, cy, rx, ry)
+            guard d <= 1 else {
+                bitmap.setRGBA(x: x, y: y, SIMD4(0.93, 0.9, 0.88, 1))
+                continue
+            }
+            mask[x, y] = 1
+            var c = d > 0.9 ? SIMD3<Float>(0.35, 0.22, 0.18) : body
+            if drawEyes {
+                for side: Float in [-1, 1] where ellipse(x, y, cx + side * eyeSep, eyeY, eyeRX, eyeRY) <= 1 {
+                    c = SIMD3(0.25, 0.15, 0.12)
+                }
+            }
+            if ellipse(x, y, cx, mouthY, mouthRX, mouthRY) <= 1 { c = SIMD3(0.9, 0.5, 0.5) }
+            let shade = Float((x * 3 + y * 5 + trial) % 5) * 0.002
+            bitmap.setRGBA(x: x, y: y, SIMD4(min(1, c.x + shade), c.y, c.z, 1))
+        }
+    }
+    let scaleX = CGFloat(random.range(1.0, 2.5))
+    let scaleY: CGFloat? = trial % 3 == 0 ? nil : CGFloat(scaleX * CGFloat(random.range(0.7, 1.3)))
+    return (bitmap, mask, scaleX, scaleY, Int(Double(width) * Double(scaleX)), Int(Double(height) * Double(scaleY ?? scaleX)))
+}
+
+@Test func phase3CMascotFaceParityTwentySeeds() {
+    var random = Phase3CRandom(state: 0x51A7_C002)
+    var found = 0, missing = 0
+    for trial in 0..<20 {
+        let (bitmap, mask, scaleX, scaleY, imageWidth, imageHeight) = phase3CMascotScene(trial: trial, &random)
+        let swift = MascotFaceEstimator.layout(bitmap: bitmap, subjectMask: mask, scaleToOriginal: scaleX,
+                                               scaleYToOriginal: scaleY, imageWidth: imageWidth, imageHeight: imageHeight,
+                                               backend: .swift)
+        let rust = MascotFaceEstimator.layout(bitmap: bitmap, subjectMask: mask, scaleToOriginal: scaleX,
+                                              scaleYToOriginal: scaleY, imageWidth: imageWidth, imageHeight: imageHeight,
+                                              backend: .rust)
+        switch (swift, rust) {
+        case (nil, nil):
+            missing += 1
+        case let (a?, b?):
+            #expect(a == b, "trial \(trial)")
+            #expect(a.confidence.bitPattern == b.confidence.bitPattern, "trial \(trial) confidence")
+            func rectBits(_ r: CGRect) -> [UInt64] {
+                [UInt64(r.origin.x.bitPattern), UInt64(r.origin.y.bitPattern), UInt64(r.size.width.bitPattern), UInt64(r.size.height.bitPattern)]
+            }
+            #expect(rectBits(a.headRect) == rectBits(b.headRect), "trial \(trial) head")
+            #expect(rectBits(a.eyeLeftRect) == rectBits(b.eyeLeftRect), "trial \(trial) eyeLeft")
+            #expect(rectBits(a.eyeRightRect) == rectBits(b.eyeRightRect), "trial \(trial) eyeRight")
+            #expect(rectBits(a.mouthRect) == rectBits(b.mouthRect), "trial \(trial) mouth")
+            let la = (a.eyeLeftLandmarks + a.eyeRightLandmarks).flatMap { [$0.x.bitPattern, $0.y.bitPattern] }
+            let lb = (b.eyeLeftLandmarks + b.eyeRightLandmarks).flatMap { [$0.x.bitPattern, $0.y.bitPattern] }
+            #expect(la == lb, "trial \(trial) landmarks")
+            found += 1
+        default:
+            Issue.record("trial \(trial) found mismatch")
+        }
+    }
+    #expect(found >= 10 && missing > 0)
+}
