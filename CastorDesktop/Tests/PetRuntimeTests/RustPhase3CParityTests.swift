@@ -340,3 +340,63 @@ private func phase3CKeyBits(_ ops: [DeformationOp]) -> [UInt64] {
     #expect(changed > 0)
     #expect(side > 0)
 }
+
+@Test func phase3CPoseSweepParityTwentySeeds() {
+    var random = Phase3CRandom(state: 0x51A7_C004)
+    var rejected = 0, review = 0, accepted = 0
+    for trial in 0..<20 {
+        let (source, mask, plan) = phase3CMatteScene(trial: trial, &random)
+        _ = source
+        let rig = BindingSynthesizer.makeRig(plan: plan)
+        var coverage: [String: FloatPlane] = [:]
+        var unknown: [String: FloatPlane] = [:]
+        for (i, part) in rig.parts.enumerated() {
+            let w = max(4, Int(part.rect.width.rounded()) / 8)
+            let h = max(4, Int(part.rect.height.rounded()) / 8)
+            var plane = FloatPlane(width: w, height: h, fill: 1)
+            var u = plane
+            for y in 0..<h {
+                for x in 0..<w {
+                    let value = Float(((x * 3 + y * 5 + i * 7 + trial) % 11)) / 10
+                    if value < 0.2 { plane[x, y] = 0.35 }
+                    if (x + y + i) % 6 == 0 { u[x, y] = 0.5 }
+                }
+            }
+            coverage[part.id] = plane
+            if trial % 2 == 0 { unknown[part.id] = u }
+        }
+        let thresholds = trial % 3 == 0
+            ? RigIntegrityThresholds(maximumHoleArea: 0, maximumGhostArea: 0, maximumUnknownExposure: 0)
+            : (trial % 3 == 1
+                ? RigIntegrityThresholds(maximumHoleArea: 0.002, maximumGhostArea: 0.01)
+                : RigIntegrityThresholds(maximumHoleArea: 1, maximumGhostArea: 1, maximumUnknownExposure: 1))
+        let yaws: [Float] = trial % 2 == 0 ? [-20, -10, 0, 10, 20] : [-15, 0, 15]
+        let pitches: [Float] = [-6, 0, 4]
+        let sweep = PoseSweepPlan(yawDegrees: yaws, pitchDegrees: pitches, thresholds: thresholds,
+                                  rasterResolution: 32)
+        let swift = PoseSweepValidator.validate(rig: rig, plan: sweep, alphaCoverageByPartID: coverage,
+                                                unknownCoverageByPartID: unknown, backend: .swift)
+        let rust = PoseSweepValidator.validate(rig: rig, plan: sweep, alphaCoverageByPartID: coverage,
+                                               unknownCoverageByPartID: unknown, backend: .rust)
+        #expect(swift.metricsByPose.count == rust.metricsByPose.count, "trial \(trial)")
+        #expect(swift.dispositionsByPose == rust.dispositionsByPose, "trial \(trial)")
+        #expect(swift.validatedPoseLimits == rust.validatedPoseLimits, "trial \(trial)")
+        #expect(swift.safetyPoseLimits == rust.safetyPoseLimits, "trial \(trial)")
+        for (sample, sm) in swift.metricsByPose {
+            guard let rm = rust.metricsByPose[sample] else { Issue.record("missing sample"); continue }
+            #expect(sm.meshInversionCount == rm.meshInversionCount, "trial \(trial)")
+            #expect(sm.nonFiniteVertexCount == rm.nonFiniteVertexCount, "trial \(trial)")
+            #expect(sm.holeArea.bitPattern == rm.holeArea.bitPattern, "trial \(trial) hole")
+            #expect(sm.ghostArea.bitPattern == rm.ghostArea.bitPattern, "trial \(trial) ghost")
+            #expect(sm.unknownExposure.bitPattern == rm.unknownExposure.bitPattern, "trial \(trial) unknown")
+        }
+        for d in swift.dispositionsByPose.values {
+            switch d {
+            case .rejected: rejected += 1
+            case .requiresReview: review += 1
+            case .accepted: accepted += 1
+            }
+        }
+    }
+    #expect(rejected + review + accepted > 0)
+}

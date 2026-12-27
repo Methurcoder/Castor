@@ -13,6 +13,7 @@ pub mod layers;
 pub mod mascot;
 pub mod matte;
 pub mod plan;
+pub mod pose_sweep;
 pub mod pupil;
 pub mod side_hair;
 pub mod review;

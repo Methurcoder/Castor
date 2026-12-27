@@ -4,6 +4,9 @@ import simd
 #endif
 
 import ArilsCore
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
 
 public struct PoseSweepSample: Hashable, Sendable {
     public var yawDegrees: Float
@@ -214,6 +217,24 @@ public struct PoseSweepValidationResult: Sendable {
     }
 }
 
+private struct PoseSweepPartSpan {
+    var partIndex: UInt32 = 0
+    var opacity: Float = 1
+    var uvOffset: Int = 0
+    var uvCount: Int = 0
+    var indexOffset: Int = 0
+    var indexCount: Int = 0
+}
+
+private struct PoseSweepPlaneSpan {
+    var partIndex: UInt32 = 0
+    var kind: UInt8 = 0
+    var width: UInt32 = 0
+    var height: UInt32 = 0
+    var offset: Int = 0
+    var count: Int = 0
+}
+
 public enum PoseSweepValidator {
     public static func validate(
         rig: AvatarRig,
@@ -221,6 +242,195 @@ public enum PoseSweepValidator {
         alphaCoverageByPartID: [String: FloatPlane] = [:],
         unknownCoverageByPartID: [String: FloatPlane] = [:],
         backend: CoreBackend = .automatic
+    ) -> PoseSweepValidationResult {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.poseSweep) {
+            #if DEBUG
+            castor_core_set_swift_debug_math(1)
+            #endif
+            if let result = validateRust(
+                rig: rig, plan: plan, alphaCoverageByPartID: alphaCoverageByPartID,
+                unknownCoverageByPartID: unknownCoverageByPartID) {
+                return result
+            }
+            RustCoreActivity.recordFallback(.poseSweep)
+            return validateSwift(rig: rig, plan: plan, alphaCoverageByPartID: alphaCoverageByPartID,
+                                 unknownCoverageByPartID: unknownCoverageByPartID, backend: .swift)
+        }
+        #endif
+        return validateSwift(rig: rig, plan: plan, alphaCoverageByPartID: alphaCoverageByPartID,
+                             unknownCoverageByPartID: unknownCoverageByPartID, backend: backend)
+    }
+
+    #if CASTOR_RUST_CORE
+    private static func validateRust(
+        rig: AvatarRig,
+        plan: PoseSweepPlan,
+        alphaCoverageByPartID: [String: FloatPlane],
+        unknownCoverageByPartID: [String: FloatPlane]
+    ) -> PoseSweepValidationResult? {
+        let samples = plan.samples
+        let sampleCount = samples.count
+        let encoded = RustRigBlob.encode(rig)
+        let indexByID = Dictionary(rig.parts.enumerated().map { ($0.element.id, $0.offset) },
+                                   uniquingKeysWith: { first, _ in first })
+        let orderedParts = rig.partsInDrawOrder
+        var uvs: [Float] = []
+        var indices: [UInt32] = []
+        var partSpans: [PoseSweepPartSpan] = []
+        partSpans.reserveCapacity(orderedParts.count)
+        for part in orderedParts {
+            var span = PoseSweepPartSpan()
+            span.partIndex = UInt32(indexByID[part.id] ?? 0)
+            span.opacity = part.opacity
+            span.uvOffset = uvs.count
+            span.uvCount = part.mesh.uvs.count
+            for uv in part.mesh.uvs { uvs.append(uv.x); uvs.append(uv.y) }
+            span.indexOffset = indices.count
+            span.indexCount = part.mesh.indices.count
+            indices.append(contentsOf: part.mesh.indices)
+            partSpans.append(span)
+        }
+        uvs.append(0)
+        indices.append(0)
+
+        var planeValues: [Float] = []
+        var planeSpans: [PoseSweepPlaneSpan] = []
+        for (partIndex, part) in rig.parts.enumerated() {
+            if let plane = alphaCoverageByPartID[part.id] {
+                var span = PoseSweepPlaneSpan()
+                span.partIndex = UInt32(partIndex); span.kind = 0
+                span.width = UInt32(plane.width); span.height = UInt32(plane.height)
+                span.offset = planeValues.count; span.count = plane.values.count
+                planeValues.append(contentsOf: plane.values)
+                planeSpans.append(span)
+            }
+            if let plane = unknownCoverageByPartID[part.id] {
+                var span = PoseSweepPlaneSpan()
+                span.partIndex = UInt32(partIndex); span.kind = 1
+                span.width = UInt32(plane.width); span.height = UInt32(plane.height)
+                span.offset = planeValues.count; span.count = plane.values.count
+                planeValues.append(contentsOf: plane.values)
+                planeSpans.append(span)
+            }
+        }
+        planeValues.append(0)
+
+        let angleX = encoded.parameterIndex[.angleX].map { Int32($0) } ?? -1
+        let angleY = encoded.parameterIndex[.angleY].map { Int32($0) } ?? -1
+        var accepted = [Float](repeating: 0, count: 4)
+        var safety = [Float](repeating: 0, count: 4)
+        var inversions = [Int64](repeating: 0, count: sampleCount)
+        var nonfinite = [Int64](repeating: 0, count: sampleCount)
+        var areas = [Float](repeating: 0, count: sampleCount * 3)
+        var dispositions = [UInt8](repeating: 0, count: sampleCount)
+
+        let status = rustRigStatus(.poseSweep) {
+            encoded.data.withUnsafeBytes { raw in
+                uvs.withUnsafeBufferPointer { u in
+                    indices.withUnsafeBufferPointer { ix in
+                        var rawParts = [CastorPoseSweepPart](repeating: CastorPoseSweepPart(), count: partSpans.count)
+                        for (i, span) in partSpans.enumerated() {
+                            rawParts[i].part_index = span.partIndex
+                            rawParts[i].opacity = span.opacity
+                            rawParts[i].uvs = u.baseAddress! + span.uvOffset
+                            rawParts[i].uv_count = span.uvCount
+                            rawParts[i].indices = ix.baseAddress! + span.indexOffset
+                            rawParts[i].index_count = span.indexCount
+                        }
+                        return rawParts.withUnsafeBufferPointer { rawPartsBuf in
+                            planeValues.withUnsafeBufferPointer { pv in
+                                var rawPlanes = [CastorPoseSweepPlane](repeating: CastorPoseSweepPlane(), count: planeSpans.count)
+                                for (i, span) in planeSpans.enumerated() {
+                                    rawPlanes[i].part_index = span.partIndex
+                                    rawPlanes[i].kind = span.kind
+                                    rawPlanes[i].width = span.width
+                                    rawPlanes[i].height = span.height
+                                    rawPlanes[i].values = pv.baseAddress! + span.offset
+                                    rawPlanes[i].length = span.count
+                                }
+                                return rawPlanes.withUnsafeBufferPointer { rawPlanesBuf in
+                                    plan.yawDegrees.withUnsafeBufferPointer { y in
+                                        plan.pitchDegrees.withUnsafeBufferPointer { p in
+                                            accepted.withUnsafeMutableBufferPointer { acc in
+                                                safety.withUnsafeMutableBufferPointer { saf in
+                                                    inversions.withUnsafeMutableBufferPointer { inv in
+                                                        nonfinite.withUnsafeMutableBufferPointer { nf in
+                                                            areas.withUnsafeMutableBufferPointer { ar in
+                                                                dispositions.withUnsafeMutableBufferPointer { disp in
+                                                                    castor_rig_pose_sweep(
+                                                                        raw.bindMemory(to: UInt8.self).baseAddress, raw.count,
+                                                                        angleX, angleY,
+                                                                        Int64(rig.imageWidth), Int64(rig.imageHeight),
+                                                                        y.baseAddress, y.count, p.baseAddress, p.count,
+                                                                        Int64(plan.thresholds.maximumMeshInversionCount),
+                                                                        plan.thresholds.maximumHoleArea,
+                                                                        plan.thresholds.maximumGhostArea,
+                                                                        plan.thresholds.maximumUnknownExposure,
+                                                                        Int64(plan.rasterResolution),
+                                                                        rawPartsBuf.baseAddress, rawPartsBuf.count,
+                                                                        rawPlanesBuf.baseAddress, rawPlanesBuf.count,
+                                                                        acc.baseAddress, saf.baseAddress,
+                                                                        inv.baseAddress, nf.baseAddress,
+                                                                        ar.baseAddress, disp.baseAddress)
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        guard status == 0 else { return nil }
+        let acceptedLimits = ValidatedPoseLimits(
+            minimumYawDegrees: accepted[0], maximumYawDegrees: accepted[1],
+            minimumPitchDegrees: accepted[2], maximumPitchDegrees: accepted[3])
+        let safetyLimits = ValidatedPoseLimits(
+            minimumYawDegrees: safety[0], maximumYawDegrees: safety[1],
+            minimumPitchDegrees: safety[2], maximumPitchDegrees: safety[3])
+        var metricsByPose: [PoseSweepSample: RigIntegrityMetrics] = [:]
+        var dispositionsByPose: [PoseSweepSample: RigValidationDisposition] = [:]
+        metricsByPose.reserveCapacity(sampleCount)
+        dispositionsByPose.reserveCapacity(sampleCount)
+        for (i, sample) in samples.enumerated() {
+            let metrics = RigIntegrityMetrics(
+                meshInversionCount: Int(inversions[i]),
+                nonFiniteVertexCount: Int(nonfinite[i]),
+                holeArea: areas[i * 3],
+                ghostArea: areas[i * 3 + 1],
+                unknownExposure: areas[i * 3 + 2])
+            let disposition: RigValidationDisposition
+            switch dispositions[i] {
+            case 0: disposition = .accepted
+            case 1: disposition = .requiresReview
+            case 2: disposition = .rejected
+            default: return nil
+            }
+            metricsByPose[sample] = metrics
+            dispositionsByPose[sample] = disposition
+        }
+        RustCoreActivity.recordRust(.poseSweep)
+        return PoseSweepValidationResult(
+            validatedPoseLimits: acceptedLimits,
+            safetyPoseLimits: safetyLimits,
+            metricsByPose: metricsByPose,
+            dispositionsByPose: dispositionsByPose)
+    }
+    #endif
+
+    private static func validateSwift(
+        rig: AvatarRig,
+        plan: PoseSweepPlan,
+        alphaCoverageByPartID: [String: FloatPlane],
+        unknownCoverageByPartID: [String: FloatPlane],
+        backend: CoreBackend
     ) -> PoseSweepValidationResult {
         let evaluator = DeformationEvaluator3D(rig: rig, backend: backend)
         let reference = evaluator.evaluate(parameters: [:])

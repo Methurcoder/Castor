@@ -542,6 +542,58 @@ private func followingHairEqual(_ a: (rig: AvatarRig, layers: [String: Bitmap])?
     #expect(counts.rust == 0 && counts.fallback == 0)
 }
 
+private func poseSweepFixture() -> (AvatarRig, PoseSweepPlan, [String: FloatPlane], [String: FloatPlane]) {
+    let plan = fixturePlan(width: 32, height: 32)
+    let rig = BindingSynthesizer.makeRig(plan: plan)
+    let sweep = PoseSweepPlan(yawDegrees: [-10, 0, 10], pitchDegrees: [-6, 0, 6],
+                              thresholds: RigIntegrityThresholds(maximumHoleArea: 0.02, maximumGhostArea: 0.05),
+                              rasterResolution: 32)
+    var coverage: [String: FloatPlane] = [:]
+    var unknown: [String: FloatPlane] = [:]
+    for (i, part) in rig.parts.enumerated() {
+        var plane = FloatPlane(width: 8, height: 8, fill: 1)
+        var u = plane
+        for j in plane.values.indices where (j + i) % 5 == 0 { u.values[j] = 0.4 }
+        for j in plane.values.indices where (j + i) % 5 == 0 { plane.values[j] = 0.6 }
+        coverage[part.id] = plane
+        unknown[part.id] = u
+    }
+    return (rig, sweep, coverage, unknown)
+}
+
+private func poseSweepEqual(_ a: PoseSweepValidationResult, _ b: PoseSweepValidationResult) -> Bool {
+    guard a.validatedPoseLimits == b.validatedPoseLimits, a.safetyPoseLimits == b.safetyPoseLimits,
+          a.metricsByPose == b.metricsByPose, a.dispositionsByPose == b.dispositionsByPose else { return false }
+    return true
+}
+
+@Test func rustRigPoseSweepRecordsFallbackAndSuccessOnce() {
+    let (rig, sweep, coverage, unknown) = poseSweepFixture()
+    let swift = PoseSweepValidator.validate(rig: rig, plan: sweep, alphaCoverageByPartID: coverage,
+                                            unknownCoverageByPartID: unknown, backend: .swift)
+    RustRigTestHooks.failNext(.poseSweep)
+    var failed: PoseSweepValidationResult?
+    var counts = capture(.poseSweep) {
+        failed = PoseSweepValidator.validate(rig: rig, plan: sweep, alphaCoverageByPartID: coverage,
+                                             unknownCoverageByPartID: unknown, backend: .rust)
+    }
+    #expect(counts.rust == 0 && counts.fallback == 1, "poseSweep failure: \(counts)")
+    #expect(failed != nil && poseSweepEqual(failed!, swift))
+    RustCoreActivity.beginThreadCapture()
+    let rust = PoseSweepValidator.validate(rig: rig, plan: sweep, alphaCoverageByPartID: coverage,
+                                           unknownCoverageByPartID: unknown, backend: .rust)
+    let all = Dictionary(uniqueKeysWithValues: CoreModule.allCases.map { ($0, RustCoreActivity.threadCounts($0)) })
+    RustCoreActivity.endThreadCapture()
+    #expect(all[.poseSweep]?.rust == 1 && all[.poseSweep]?.fallback == 0, "poseSweep success: \(String(describing: all[.poseSweep]))")
+    #expect(all[.integrity]?.rust == 0 && all[.deformation]?.rust == 0)
+    #expect(poseSweepEqual(rust, swift))
+    counts = capture(.poseSweep) {
+        _ = PoseSweepValidator.validate(rig: rig, plan: sweep, alphaCoverageByPartID: coverage,
+                                        unknownCoverageByPartID: unknown, backend: .swift)
+    }
+    #expect(counts.rust == 0 && counts.fallback == 0)
+}
+
 @Test func rustRigBModulesRecordSuccessOnceAndManualSwiftBackendStaysSwift() {
     let source = fixtureBitmap(width: 32, height: 32)
     let mask = fixtureMask(width: 32, height: 32)

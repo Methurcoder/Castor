@@ -236,6 +236,49 @@ int32_t castor_rig_mascot_layout(const uint8_t *pixels, size_t pixel_length, uin
                                  double *out_left_landmarks, double *out_right_landmarks, uint8_t *out_found);
 
 
+
+/// One integrity part for PoseSweepValidator.validate, in draw order.
+/// `part_index` indexes the rig blob's parts; uvs are x, y pairs.
+typedef struct CastorPoseSweepPart {
+    uint32_t part_index;
+    float opacity;
+    const float *uvs;
+    size_t uv_count;
+    const uint32_t *indices;
+    size_t index_count;
+} CastorPoseSweepPart;
+
+/// One coverage plane keyed by rig part index; kind 0 = alpha, 1 = unknown.
+/// `length` must equal width * height.
+typedef struct CastorPoseSweepPlane {
+    uint32_t part_index;
+    uint8_t kind;
+    uint8_t pad[3];
+    uint32_t width;
+    uint32_t height;
+    const float *values;
+    size_t length;
+} CastorPoseSweepPlane;
+
+/// PoseSweepValidator.validate (whole loop). Writes accepted and safety
+/// limits (4 floats each) and per-sample inversion / nonfinite counts, areas
+/// (hole, ghost, unknown exposure; 3 floats per sample) and dispositions
+/// (0 accepted, 1 requires review, 2 rejected) for yaw_count * pitch_count
+/// samples.
+int32_t castor_rig_pose_sweep(const uint8_t *rig_blob, size_t rig_blob_length,
+                              int32_t angle_x_index, int32_t angle_y_index,
+                              int64_t image_width, int64_t image_height,
+                              const float *yaws, size_t yaw_count,
+                              const float *pitches, size_t pitch_count,
+                              int64_t maximum_mesh_inversion_count,
+                              float maximum_hole_area, float maximum_ghost_area,
+                              float maximum_unknown_exposure, int64_t raster_resolution,
+                              const CastorPoseSweepPart *parts, size_t part_count,
+                              const CastorPoseSweepPlane *planes, size_t plane_count,
+                              float *out_accepted_limits, float *out_safety_limits,
+                              int64_t *out_inversions, int64_t *out_nonfinite,
+                              float *out_areas, uint8_t *out_dispositions);
+
 /// FollowingHair parameter metadata. `params` order in
 /// CastorFollowingHairInput is angleX, angleY, angleZ, touchSquash;
 /// `index` is the rig parameter-table index or UINT32_MAX when absent.

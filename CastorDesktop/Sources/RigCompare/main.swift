@@ -506,9 +506,21 @@ func compare(_ full: Bitmap, _ random: inout Random) async {
         h.metrics(RigIntegrityMetrics.measure(rig: rig, evaluatedVertices: evaluated, alphaCoverageByPartID: coverage, unknownCoverageByPartID: [:], rasterResolution: raster, backend: b))
     }
     if random.chance(0.1) {
-        check("integrity.sweep") { b, h in
-            let r = PoseSweepValidator.validate(rig: rig, plan: .supportedHead, alphaCoverageByPartID: coverage, backend: b)
+        var unknownCoverage: [String: FloatPlane] = [:]
+        for (id, plane) in coverage {
+            var u = plane
+            for i in u.values.indices where i % 7 == 0 { u.values[i] *= 0.5 }
+            unknownCoverage[id] = u
+        }
+        let sweepPlan = PoseSweepPlan.supportedHead
+        check("poseSweep") { b, h in
+            let r = PoseSweepValidator.validate(rig: rig, plan: sweepPlan, alphaCoverageByPartID: coverage,
+                                                unknownCoverageByPartID: unknownCoverage, backend: b)
             h.limits(r.validatedPoseLimits); h.limits(r.safetyPoseLimits)
+            for sample in sweepPlan.samples {
+                if let m = r.metricsByPose[sample] { h.metrics(m) } else { h.add(0xFFFF) }
+                h.s(r.dispositionsByPose[sample]?.rawValue ?? "missing")
+            }
         }
     }
     await check("pairColor") { b, h in

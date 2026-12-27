@@ -1992,3 +1992,268 @@ crate::castor_ffi! {
         }
     }
 }
+
+use castor_rig::pose_sweep::{self, PosePart, PosePlane, MAX_POSE_SAMPLES};
+
+const MAX_POSE_BLOB_BYTES: usize = 256 * 1024 * 1024;
+const MAX_POSE_PLANES: usize = 1 << 17;
+const MAX_POSE_TOTAL_VERTICES: usize = 1 << 20;
+
+/// Mirrors `CastorPoseSweepPart` in castor_rig.h.
+#[repr(C)]
+pub struct CastorPoseSweepPart {
+    pub part_index: u32,
+    pub opacity: f32,
+    pub uvs: *const f32,
+    pub uv_count: usize,
+    pub indices: *const u32,
+    pub index_count: usize,
+}
+
+/// Mirrors `CastorPoseSweepPlane` in castor_rig.h.
+#[repr(C)]
+pub struct CastorPoseSweepPlane {
+    pub part_index: u32,
+    pub kind: u8,
+    pub pad: [u8; 3],
+    pub width: u32,
+    pub height: u32,
+    pub values: *const f32,
+    pub length: usize,
+}
+
+unsafe fn read_float_array(ptr: *const f32, count: usize, limit: usize, require_finite: bool) -> Result<Vec<f32>, i32> {
+    if count > limit || (count > 0 && ptr.is_null()) {
+        return Err(CASTOR_INVALID_ARGUMENT);
+    }
+    let mut values: Vec<f32> = Vec::new();
+    if reserve_exact(&mut values, count).is_err() {
+        return Err(CASTOR_INTERNAL_ERROR);
+    }
+    if count > 0 {
+        values.extend_from_slice(slice::from_raw_parts(ptr, count));
+    }
+    if require_finite && values.iter().any(|v| !v.is_finite()) {
+        return Err(CASTOR_INVALID_ARGUMENT);
+    }
+    Ok(values)
+}
+
+crate::castor_ffi! {
+    /// PoseSweepValidator.validate (whole loop): evaluates the rig at each
+    /// yaw x pitch sample, measures integrity against the draw-order parts and
+    /// coverage planes, and returns limits, per-sample metrics and
+    /// dispositions (0 accepted, 1 requires review, 2 rejected). Output arrays
+    /// hold `yaw_count * pitch_count` entries (areas: 3 floats each).
+    fn castor_rig_pose_sweep(
+        rig_blob: *const u8,
+        rig_blob_length: usize,
+        angle_x_index: i32,
+        angle_y_index: i32,
+        image_width: i64,
+        image_height: i64,
+        yaws: *const f32,
+        yaw_count: usize,
+        pitches: *const f32,
+        pitch_count: usize,
+        maximum_mesh_inversion_count: i64,
+        maximum_hole_area: f32,
+        maximum_ghost_area: f32,
+        maximum_unknown_exposure: f32,
+        raster_resolution: i64,
+        parts: *const CastorPoseSweepPart,
+        part_count: usize,
+        planes: *const CastorPoseSweepPlane,
+        plane_count: usize,
+        out_accepted_limits: *mut f32,
+        out_safety_limits: *mut f32,
+        out_inversions: *mut i64,
+        out_nonfinite: *mut i64,
+        out_areas: *mut f32,
+        out_dispositions: *mut u8,
+    ) -> i32 {
+        if rig_blob.is_null() || rig_blob_length == 0 || rig_blob_length > MAX_POSE_BLOB_BYTES
+            || out_accepted_limits.is_null() || out_safety_limits.is_null()
+        {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        if integrity_canvas_pixels(image_width, image_height, raster_resolution).is_err() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        if yaw_count > MAX_POSE_SAMPLES || pitch_count > MAX_POSE_SAMPLES {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let Some(sample_count) = yaw_count.checked_mul(pitch_count) else {
+            return CASTOR_INVALID_ARGUMENT;
+        };
+        if sample_count > MAX_POSE_SAMPLES {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        if sample_count > 0
+            && (out_inversions.is_null() || out_nonfinite.is_null()
+                || out_areas.is_null() || out_dispositions.is_null())
+        {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let yaws_value = match read_float_array(yaws, yaw_count, MAX_POSE_SAMPLES, true) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
+        let pitches_value = match read_float_array(pitches, pitch_count, MAX_POSE_SAMPLES, true) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
+        let rig = match Rig::from_blob(slice::from_raw_parts(rig_blob, rig_blob_length)) {
+            Ok(rig) => rig,
+            Err(BlobError::OutOfMemory) => return CASTOR_INTERNAL_ERROR,
+            Err(BlobError::Invalid) => return CASTOR_INVALID_ARGUMENT,
+        };
+        let rig_part_count = rig.parts.len();
+        let parameter_count = rig.defaults.len();
+        if part_count != rig_part_count || plane_count > MAX_POSE_PLANES {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        if part_count > 0 && parts.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        if plane_count > 0 && planes.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let angle_x = if angle_x_index == -1 {
+            None
+        } else if angle_x_index >= 0 && (angle_x_index as usize) < parameter_count {
+            Some(angle_x_index as usize)
+        } else {
+            return CASTOR_INVALID_ARGUMENT;
+        };
+        let angle_y = if angle_y_index == -1 {
+            None
+        } else if angle_y_index >= 0 && (angle_y_index as usize) < parameter_count {
+            Some(angle_y_index as usize)
+        } else {
+            return CASTOR_INVALID_ARGUMENT;
+        };
+        let mut total_vertices = 0usize;
+        for part in &rig.parts {
+            let Some(next) = total_vertices.checked_add(part.mesh.vertices.len()) else {
+                return CASTOR_INVALID_ARGUMENT;
+            };
+            total_vertices = next;
+            if total_vertices > MAX_POSE_TOTAL_VERTICES {
+                return CASTOR_INVALID_ARGUMENT;
+            }
+        }
+        let raw_parts: &[CastorPoseSweepPart] =
+            if part_count == 0 { &[] } else { slice::from_raw_parts(parts, part_count) };
+        let mut owned_parts: Vec<PosePart> = Vec::new();
+        if reserve_exact(&mut owned_parts, raw_parts.len()).is_err() {
+            return CASTOR_INTERNAL_ERROR;
+        }
+        for p in raw_parts {
+            let part_index = p.part_index as usize;
+            if part_index >= rig_part_count
+                || p.uv_count > MAX_RIG_VERTICES
+                || p.index_count > MAX_RIG_INDICES
+            {
+                return CASTOR_INVALID_ARGUMENT;
+            }
+            if (p.uv_count > 0 && p.uvs.is_null()) || (p.index_count > 0 && p.indices.is_null()) {
+                return CASTOR_INVALID_ARGUMENT;
+            }
+            let mut uvs: Vec<[f32; 2]> = Vec::new();
+            if reserve_exact(&mut uvs, p.uv_count).is_err() {
+                return CASTOR_INTERNAL_ERROR;
+            }
+            if p.uv_count > 0 {
+                uvs.extend_from_slice(slice::from_raw_parts(p.uvs as *const [f32; 2], p.uv_count));
+            }
+            let mut indices: Vec<u32> = Vec::new();
+            if reserve_exact(&mut indices, p.index_count).is_err() {
+                return CASTOR_INTERNAL_ERROR;
+            }
+            if p.index_count > 0 {
+                indices.extend_from_slice(slice::from_raw_parts(p.indices, p.index_count));
+            }
+            owned_parts.push(PosePart { part_index, opacity: p.opacity, uvs, indices });
+        }
+        let raw_planes: &[CastorPoseSweepPlane] =
+            if plane_count == 0 { &[] } else { slice::from_raw_parts(planes, plane_count) };
+        let mut owned_planes: Vec<PosePlane> = Vec::new();
+        if reserve_exact(&mut owned_planes, raw_planes.len()).is_err() {
+            return CASTOR_INTERNAL_ERROR;
+        }
+        // Use fallible allocations for the plane tables too.
+        let mut seen_alpha: Vec<bool> = Vec::new();
+        if reserve_exact(&mut seen_alpha, rig_part_count).is_err() {
+            return CASTOR_INTERNAL_ERROR;
+        }
+        seen_alpha.resize(rig_part_count, false);
+        let mut seen_unknown: Vec<bool> = Vec::new();
+        if reserve_exact(&mut seen_unknown, rig_part_count).is_err() {
+            return CASTOR_INTERNAL_ERROR;
+        }
+        seen_unknown.resize(rig_part_count, false);
+        for p in raw_planes {
+            let part_index = p.part_index as usize;
+            if part_index >= rig_part_count || p.kind > 1 || p.length != 0 && p.values.is_null() {
+                return CASTOR_INVALID_ARGUMENT;
+            }
+            let Ok(count) = checked_dimensions(p.width, p.height) else { return CASTOR_INVALID_ARGUMENT };
+            if p.length != count || (count > 0 && p.values.is_null()) {
+                return CASTOR_INVALID_ARGUMENT;
+            }
+            let seen = if p.kind == 0 { &mut seen_alpha[part_index] } else { &mut seen_unknown[part_index] };
+            if *seen {
+                return CASTOR_INVALID_ARGUMENT;
+            }
+            *seen = true;
+            let mut values: Vec<f32> = Vec::new();
+            if reserve_exact(&mut values, count).is_err() {
+                return CASTOR_INTERNAL_ERROR;
+            }
+            if count > 0 {
+                values.extend_from_slice(slice::from_raw_parts(p.values, count));
+            }
+            owned_planes.push(PosePlane {
+                part_index,
+                kind: p.kind,
+                plane: FloatPlane { width: p.width as usize, height: p.height as usize, values },
+            });
+        }
+        let result = pose_sweep::validate(
+            rig,
+            image_width,
+            image_height,
+            angle_x,
+            angle_y,
+            &yaws_value,
+            &pitches_value,
+            maximum_mesh_inversion_count,
+            maximum_hole_area,
+            maximum_ghost_area,
+            maximum_unknown_exposure,
+            raster_resolution,
+            &owned_parts,
+            &owned_planes,
+        );
+        if result.inversions.len() != sample_count
+            || result.nonfinite.len() != sample_count
+            || result.areas.len() != sample_count
+            || result.dispositions.len() != sample_count
+        {
+            return CASTOR_INTERNAL_ERROR;
+        }
+        slice::from_raw_parts_mut(out_accepted_limits, 4).copy_from_slice(&result.accepted_limits);
+        slice::from_raw_parts_mut(out_safety_limits, 4).copy_from_slice(&result.safety_limits);
+        if sample_count > 0 {
+            slice::from_raw_parts_mut(out_inversions, sample_count).copy_from_slice(&result.inversions);
+            slice::from_raw_parts_mut(out_nonfinite, sample_count).copy_from_slice(&result.nonfinite);
+            let areas_out = slice::from_raw_parts_mut(out_areas, sample_count * 3);
+            for (i, a) in result.areas.iter().enumerate() {
+                areas_out[i * 3..i * 3 + 3].copy_from_slice(a);
+            }
+            slice::from_raw_parts_mut(out_dispositions, sample_count).copy_from_slice(&result.dispositions);
+        }
+        CASTOR_OK
+    }
+}

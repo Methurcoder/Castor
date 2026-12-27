@@ -172,8 +172,8 @@ fn minimal_rig_blob() -> Vec<u8> {
 // --------------------------------------------------------------- tests ---
 
 #[test]
-fn abi_version_is_nine() {
-    assert_eq!(unsafe { castor_core_abi_version() }, 9);
+fn abi_version_is_ten() {
+    assert_eq!(unsafe { castor_core_abi_version() }, 10);
 }
 
 #[test]
@@ -2219,4 +2219,134 @@ fn rig_following_hair_validates_and_handles_empty_result() {
     unsafe { crate::rig::castor_rig_following_hair_destroy(result); }
     // Null destroy is safe.
     unsafe { crate::rig::castor_rig_following_hair_destroy(std::ptr::null_mut()); }
+}
+
+#[test]
+fn rig_pose_sweep_validates_and_keeps_outputs_until_success() {
+    let mut blob = Vec::new();
+    blob.extend_from_slice(b"CRIG");
+    blob.extend_from_slice(&2u32.to_le_bytes());
+    blob.extend_from_slice(&2u32.to_le_bytes()); // parameter count
+    blob.extend_from_slice(&0f32.to_le_bytes());
+    blob.extend_from_slice(&0f32.to_le_bytes());
+    blob.extend_from_slice(&1i32.to_le_bytes()); // angleY index
+    blob.extend_from_slice(&1u32.to_le_bytes()); // one part
+    blob.push(1); // Head
+    blob.extend_from_slice(&(-1i32).to_le_bytes());
+    for value in [0.0f64, 0.0, 20.0, 20.0] {
+        blob.extend_from_slice(&value.to_le_bytes());
+    }
+    for value in [0.5f32, 0.5] {
+        blob.extend_from_slice(&value.to_le_bytes());
+    }
+    blob.extend_from_slice(&4u32.to_le_bytes());
+    for value in [0.0f32, 0.0, 20.0, 0.0, 0.0, 20.0, 20.0, 20.0] {
+        blob.extend_from_slice(&value.to_le_bytes());
+    }
+    for _ in 0..4 {
+        blob.extend_from_slice(&0f32.to_le_bytes());
+    }
+    blob.extend_from_slice(&1i64.to_le_bytes());
+    blob.extend_from_slice(&1i64.to_le_bytes());
+    blob.extend_from_slice(&1u32.to_le_bytes()); // one op: translate angleX
+    blob.push(0);
+    blob.extend_from_slice(&0u32.to_le_bytes());
+    blob.extend_from_slice(&0.01f32.to_le_bytes());
+    blob.extend_from_slice(&0f32.to_le_bytes());
+    let uvs = [0.0f32, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let indices = [0u32, 1, 3, 0, 3, 2];
+    let part = crate::rig::CastorPoseSweepPart {
+        part_index: 0,
+        opacity: 1.0,
+        uvs: uvs.as_ptr(),
+        uv_count: 4,
+        indices: indices.as_ptr(),
+        index_count: 6,
+    };
+    let yaws = [-10.0f32, 0.0, 10.0];
+    let pitches = [0.0f32];
+    let mut accepted = [7.0f32; 4];
+    let mut safety = [8.0f32; 4];
+    let mut inversions = [9i64; 3];
+    let mut nonfinite = [10i64; 3];
+    let mut areas = [11.0f32; 9];
+    let mut dispositions = [9u8; 3];
+    let mut call = |input: &[f32], parts: &[crate::rig::CastorPoseSweepPart]| -> i32 {
+        let mut inv = [9i64; 3];
+        let mut nf = [10i64; 3];
+        let mut ar = [11.0f32; 9];
+        let mut dis = [9u8; 3];
+        let mut acc = [7.0f32; 4];
+        let mut saf = [8.0f32; 4];
+        let status = unsafe {
+            crate::rig::castor_rig_pose_sweep(
+                blob.as_ptr(), blob.len(), 0, 1, 40, 40, input.as_ptr(), 3, pitches.as_ptr(), 1,
+                0, 0.02, 0.05, 0.005, 16, parts.as_ptr(), parts.len(),
+                std::ptr::null(), 0, acc.as_mut_ptr(), saf.as_mut_ptr(), inv.as_mut_ptr(),
+                nf.as_mut_ptr(), ar.as_mut_ptr(), dis.as_mut_ptr(),
+            )
+        };
+        if status != CASTOR_OK {
+            assert_eq!((acc, saf, inv, nf, ar, dis), ([7.0; 4], [8.0; 4], [9; 3], [10; 3], [11.0; 9], [9; 3]));
+        }
+        status
+    };
+    // NaN yaw is rejected without writing outputs.
+    assert_eq!(call(&[f32::NAN, 0.0, 10.0], std::slice::from_ref(&part)), CASTOR_INVALID_ARGUMENT);
+    // Wrong part count is rejected.
+    assert_eq!(call(&yaws, &[]), CASTOR_INVALID_ARGUMENT);
+    // Oversized sample count is rejected before reading the angle buffers.
+    let mut acc = [7.0f32; 4];
+    let mut saf = [8.0f32; 4];
+    assert_eq!(
+        unsafe {
+            crate::rig::castor_rig_pose_sweep(
+                blob.as_ptr(), blob.len(), 0, 1, 40, 40, std::ptr::null(), 65_536, pitches.as_ptr(), 2,
+                0, 0.02, 0.05, 0.005, 16, &part, 1, std::ptr::null(), 0,
+                acc.as_mut_ptr(), saf.as_mut_ptr(), std::ptr::null_mut(), std::ptr::null_mut(),
+                std::ptr::null_mut(), std::ptr::null_mut(),
+            )
+        },
+        CASTOR_INVALID_ARGUMENT
+    );
+    assert_eq!(acc, [7.0; 4]);
+    // A bad plane (wrong length) is rejected.
+    let mut plane_values = [1.0f32; 4];
+    let bad_plane = crate::rig::CastorPoseSweepPlane {
+        part_index: 0,
+        kind: 0,
+        pad: [0; 3],
+        width: 4,
+        height: 4,
+        values: plane_values.as_mut_ptr(),
+        length: 4,
+    };
+    let mut acc = [7.0f32; 4];
+    let mut saf = [8.0f32; 4];
+    assert_eq!(
+        unsafe {
+            crate::rig::castor_rig_pose_sweep(
+                blob.as_ptr(), blob.len(), 0, 1, 40, 40, yaws.as_ptr(), 3, pitches.as_ptr(), 1,
+                0, 0.02, 0.05, 0.005, 16, &part, 1, &bad_plane, 1,
+                acc.as_mut_ptr(), saf.as_mut_ptr(), inversions.as_mut_ptr(), nonfinite.as_mut_ptr(),
+                areas.as_mut_ptr(), dispositions.as_mut_ptr(),
+            )
+        },
+        CASTOR_INVALID_ARGUMENT
+    );
+    assert_eq!(inversions, [9; 3]);
+    // Valid call writes all outputs and stays in the 0/1/2 disposition range.
+    let status = unsafe {
+        crate::rig::castor_rig_pose_sweep(
+            blob.as_ptr(), blob.len(), 0, 1, 40, 40, yaws.as_ptr(), 3, pitches.as_ptr(), 1,
+            0, 0.02, 0.05, 0.005, 16, &part, 1, std::ptr::null(), 0,
+            accepted.as_mut_ptr(), safety.as_mut_ptr(), inversions.as_mut_ptr(), nonfinite.as_mut_ptr(),
+            areas.as_mut_ptr(), dispositions.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status, CASTOR_OK);
+    assert!(accepted.iter().all(|v| v.is_finite()));
+    assert!(safety.iter().all(|v| v.is_finite()));
+    assert!(dispositions.iter().all(|&d| d <= 2));
+    assert!(nonfinite.iter().all(|&n| n == 0));
 }
