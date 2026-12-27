@@ -215,6 +215,34 @@ LLVM-exception, Unicode-3.0, and others).
   - **BSD-2-Clause**: syscalls.
   - **(MIT OR Apache-2.0) AND Unicode-3.0**: unicode-ident.
 
-The project crates in `CastorCoreRS` have no third-party dependencies
-(enforced by `scripts/tests/test_castor_core_rs.py`); the crates above are
-only those bundled inside Rust's own Standard Library distribution.
+The crates above are those bundled inside Rust's own Standard Library
+distribution. The workspace's own crates are path-only except for the
+approved JSON reader dependencies listed below.
+
+## Rust JSON reader crates (saved `CastorPet.json`)
+
+`CastorCoreRS/castor-format` reads saved `CastorPet.json` payloads with
+`serde` and `serde_json` (feature `float_roundtrip`). Versions are pinned in
+`CastorCoreRS/Cargo.lock`; the six crates linked into the Rust static library
+in the app are:
+
+- **serde 1.0.230** and **serde_core 1.0.230** — MIT OR Apache-2.0.
+  Authors: Erick Tryzelaar, David Tolnay. Source:
+  <https://github.com/serde-rs/serde>.
+- **serde_json 1.0.157** — MIT OR Apache-2.0. Source:
+  <https://github.com/serde-rs/json>.
+- **itoa 1.0.19** — MIT OR Apache-2.0. Author: David Tolnay. Source:
+  <https://github.com/dtolnay/itoa>.
+- **memchr 2.8.4** — Unlicense OR MIT. Copyright (c) 2015 Andrew Gallant.
+  Source: <https://github.com/BurntSushi/memchr>.
+- **zmij 1.0.23** — MIT. Author: David Tolnay. Source:
+  <https://github.com/dtolnay/zmij>.
+
+The full license texts are distributed with each crate (`LICENSE-MIT`,
+`LICENSE-APACHE`, `COPYING`/`UNLICENSE` for memchr). The following crates
+are used only at build time for `#[derive(Deserialize)]` and are not linked
+into the app: serde_derive 1.0.230, syn 3.0.10, quote 1.0.47,
+proc-macro2 1.0.107 (all MIT OR Apache-2.0), and unicode-ident 1.0.27
+((MIT OR Apache-2.0) AND Unicode-3.0). No other external crate is permitted
+outside path dependencies in `castor-format`; `scripts/tests/test_castor_core_rs.py`
+enforces the allowlist and placement.

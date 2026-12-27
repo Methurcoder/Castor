@@ -18,9 +18,9 @@ DESKTOP_MANIFEST = ROOT / "CastorDesktop" / "Package.swift"
 APP_BUILDER = ROOT / "scripts" / "build-castor-app.py"
 BUILD_SCRIPT = ROOT / "scripts" / "build-castor-core-rs.py"
 
-# Workspace crates plus the external crates approved for future phases. Phase 0
-# uses no external crates, so Cargo.lock must only contain workspace packages.
-ALLOWED_PACKAGES = {
+# Workspace crates plus the external crates approved for phase B saved-pet
+# JSON parsing. Only castor-format may depend on external crates.
+WORKSPACE_PACKAGES = {
     "castor-ffi",
     "castor-gif",
     "castor-format",
@@ -28,13 +28,24 @@ ALLOWED_PACKAGES = {
     "castor-rig",
     "castor-motion",
     "castor-player",
-    "serde",
-    "serde_json",
-    "plist",
-    "png",
-    "flate2",
-    "sha2",
 }
+APP_CRATES = {
+    "serde": "1.0.230",
+    "serde_core": "1.0.230",
+    "serde_json": "1.0.157",
+    "itoa": "1.0.19",
+    "memchr": "2.8.4",
+    "zmij": "1.0.23",
+}
+BUILD_ONLY_CRATES = {
+    "serde_derive": "1.0.230",
+    "syn": "3.0.10",
+    "quote": "1.0.47",
+    "proc-macro2": "1.0.107",
+    "unicode-ident": "1.0.27",
+}
+APPROVED_EXTERNAL_VERSIONS = {**APP_CRATES, **BUILD_ONLY_CRATES}
+ALLOWED_PACKAGES = WORKSPACE_PACKAGES | set(APPROVED_EXTERNAL_VERSIONS)
 
 
 def strip_rust_comments(text: str) -> str:
@@ -182,23 +193,57 @@ class RustCoreContractTests(unittest.TestCase):
 
     def test_no_third_party_crates(self):
         lock = (RS / "Cargo.lock").read_text()
-        packages = re.findall(r'^name = "([^"]+)"', lock, flags=re.M)
-        self.assertTrue(packages, "CastorCoreRS/Cargo.lock lists no packages")
-        for name in packages:
+        entries = re.findall(
+            r'^name = "([^"]+)"\nversion = "([^"]+)"', lock, flags=re.M
+        )
+        self.assertTrue(entries, "CastorCoreRS/Cargo.lock lists no packages")
+        packages = [name for name, _ in entries]
+        for name, version in entries:
             self.assertIn(
                 name,
                 ALLOWED_PACKAGES,
                 f"package {name!r} in CastorCoreRS/Cargo.lock is not on the approved allowlist",
             )
+            if name in APPROVED_EXTERNAL_VERSIONS:
+                self.assertEqual(
+                    version,
+                    APPROVED_EXTERNAL_VERSIONS[name],
+                    f"{name} must stay pinned to the approved local version",
+                )
+        for name in APPROVED_EXTERNAL_VERSIONS:
+            self.assertIn(name, packages, f"approved crate {name} missing from Cargo.lock")
+        external_in = {}
         for cargo in RS.glob("*/Cargo.toml"):
             text = cargo.read_text()
-            if "[dependencies]" not in text:
+            section = re.search(r"(?m)^\[dependencies\]\s*$.*?(?=^\[|\Z)", text, re.S)
+            if not section:
                 continue
-            deps = text.split("[dependencies]", 1)[1].split("[", 1)[0]
-            for line in deps.splitlines():
+            for line in section.group(0).splitlines()[1:]:
                 stripped = line.strip()
-                if "=" in stripped and not stripped.startswith("#"):
-                    self.assertIn("path =", stripped, f"{cargo}: dependency {stripped!r} is not a workspace path dependency")
+                if "=" not in stripped or stripped.startswith("#"):
+                    continue
+                name = stripped.split("=", 1)[0].strip()
+                if name in WORKSPACE_PACKAGES:
+                    self.assertIn(
+                        "path =", stripped,
+                        f"{cargo}: workspace dependency {stripped!r} must be path-only",
+                    )
+                    continue
+                self.assertIn(
+                    name,
+                    APPROVED_EXTERNAL_VERSIONS,
+                    f"{cargo}: dependency {stripped!r} is not on the approved allowlist",
+                )
+                self.assertEqual(
+                    cargo.parent.name,
+                    "castor-format",
+                    f"{cargo}: external crate {name!r} is only allowed in castor-format",
+                )
+                external_in.setdefault(cargo.parent.name, set()).add(name)
+        self.assertEqual(external_in, {"castor-format": {"serde", "serde_json"}})
+        format_manifest = (RS / "castor-format" / "Cargo.toml").read_text()
+        self.assertIn('features = ["derive"]', format_manifest)
+        self.assertIn('features = ["float_roundtrip"]', format_manifest)
 
     def test_core_switchboard_defaults_to_approved_modules(self):
         core = (ROOT / "Arils/Sources/ArilsCore/Math/CoreBackend.swift").read_text()
@@ -211,7 +256,7 @@ class RustCoreContractTests(unittest.TestCase):
         self.assertIn("#if DEBUG || CASTOR_RUST_COMPARE", core)
         expected = {
             "spring", "sway", "motion", "lipSyncAnalyzer", "lipSyncTimeline",
-            "deformation", "raster", "gif", "archiveRead",
+            "deformation", "raster", "gif", "archiveRead", "savedPetRead",
             "surfaceGrip", "surfacePatch", "surfaceMotion",
             "subjectMask", "maskRefinement", "maskFusion", "subjectCandidates", "downscale",
             "holeFiller", "layers", "mouthKeyforms", "partPlan",
@@ -332,6 +377,33 @@ class RustCoreContractTests(unittest.TestCase):
         self.assertTrue(selected)
         self.assertEqual(sorted(selected - counted), [], "selected modules with no success counter")
         self.assertEqual(sorted(counted - selected), [], "success counters for modules never selected")
+
+    def test_saved_pet_read_activity_is_counted_once_on_success(self):
+        source = (ROOT / "CastorDesktop/Sources/PetRuntime/SavedPetRead.swift").read_text()
+        self.assertIn("runsRust(.savedPetRead)", source)
+        self.assertIn("recordRust(.savedPetRead)", source)
+        self.assertIn("recordFallback(.savedPetRead)", source)
+        self.assertEqual(source.count("recordRust(.savedPetRead)"), 1)
+        self.assertEqual(source.count("recordFallback(.savedPetRead)"), 1)
+        core = (ROOT / "Arils/Sources/ArilsCore/Math/CoreBackend.swift").read_text()
+        match = re.search(r"public static let rustByDefault: Set<CoreModule> = \[(.*?)\]", core, re.S)
+        self.assertIsNotNone(match)
+        self.assertNotIn(".savedPetRead", match.group(1),
+                         "savedPetRead must stay default-off until enabled separately")
+        pet_source = (ROOT / "CastorDesktop/Sources/PetRuntime/PetSource.swift").read_text()
+        self.assertIn("validatesEvasionStyle: false", pet_source)
+        store = (ROOT / "Castor/Castor/Pet/PetCharacterStore.swift").read_text()
+        self.assertIn("validatesEvasionStyle: true", store)
+        self.assertGreaterEqual(store.count("decode(data, backend: backend)"), 2)
+
+    def test_json_reader_crate_notices_present(self):
+        notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text()
+        for needle in (
+            "serde 1.0.230", "serde_core 1.0.230", "serde_json 1.0.157",
+            "itoa 1.0.19", "memchr 2.8.4", "zmij 1.0.23",
+            "MIT OR Apache-2.0", "Unlicense OR MIT", "MIT.",
+        ):
+            self.assertIn(needle, notices)
 
     def test_rust_standard_library_notice_present(self):
         notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text()

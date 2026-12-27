@@ -54,7 +54,7 @@ struct RustArchiveReadPetSourceTests {
         }
     }
 
-    @Test func rustArchiveReadPetSourceAutomaticStaysSwiftWhileDefaultOff() throws {
+    @Test func rustArchiveReadPetSourceAutomaticUsesRustByDefault() throws {
         guard ProcessInfo.processInfo.environment["CASTOR_RUST_MODULES"] == nil else { return }
         let data = try petSourceFixture("small-std.arils")
         RustCoreActivity.reset()
@@ -65,7 +65,7 @@ struct RustArchiveReadPetSourceTests {
         }
         #if DEBUG || CASTOR_RUST_COMPARE
         let counts = petSourceArchiveReadActivity()
-        #expect(counts.rust == 0 && counts.fallback == 0)
+        #expect(counts.rust == 1 && counts.fallback == 0, "\(counts)")
         #endif
     }
 
@@ -204,6 +204,38 @@ struct RustArchiveReadPetSourceTests {
             #endif
         }
     }
+
+    // Saved-pet activity tests share this serialized suite so resets of the
+    // process-wide RustCoreActivity counters never race another suite.
+    @Test func rustSavedPetReadPetSourceUsesRustOnceForJSONSamples() throws {
+        try RustSavedPetReadPetSourceCases.rustSavedPetReadPetSourceUsesRustOnceForJSONSamples()
+    }
+
+    @Test func rustSavedPetReadPetSourceAutomaticFollowsDefault() throws {
+        try RustSavedPetReadPetSourceCases.rustSavedPetReadPetSourceAutomaticFollowsDefault()
+    }
+
+    @Test func rustSavedPetReadPetSourceDoesNotSendNonJSONOrBplistToSavedPetReader() throws {
+        try RustSavedPetReadPetSourceCases.rustSavedPetReadPetSourceDoesNotSendNonJSONOrBplistToSavedPetReader()
+    }
+
+    @Test func rustSavedPetReadPetSourceIgnoresUnknownEvasionStyleAndCountsRust() throws {
+        try RustSavedPetReadPetSourceCases.rustSavedPetReadPetSourceIgnoresUnknownEvasionStyleAndCountsRust()
+    }
+
+    @Test func rustSavedPetReadRejectsSwiftOnlyLaxButFallsBack() throws {
+        try RustSavedPetReadPetSourceCases.rustSavedPetReadRejectsSwiftOnlyLaxButFallsBack()
+    }
+
+    #if DEBUG
+    @Test func rustSavedPetReadFallsBackOnForcedFaultsAndPreservesSwiftErrors() throws {
+        try RustSavedPetReadPetSourceCases.rustSavedPetReadFallsBackOnForcedFaultsAndPreservesSwiftErrors()
+    }
+
+    @Test func rustSavedPetReadDecodeRejectsCorruptBlobsWithoutTrapping() throws {
+        try RustSavedPetReadPetSourceCases.rustSavedPetReadDecodeRejectsCorruptBlobsWithoutTrapping()
+    }
+    #endif
 }
 
 #endif

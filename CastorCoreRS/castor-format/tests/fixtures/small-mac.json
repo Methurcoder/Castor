@@ -1,0 +1,135 @@
+{
+  "evasionStyle" : "calm",
+  "arilsArchiveData" : "YnBsaXN0MDDSAQID2VNyaWdbdGV4dHVyZVBOR3PXBAUGBwgJCgsMDQ68xtBdZm9ybWF0VmVyc2lvblppbWFnZVdpZHRoW2ltYWdlSGVpZ2h0VXBhcnRzWnBhcmFtZXRlcnNXcGh5c2ljc18QE3ZhbGlkYXRlZFBvc2VMaW1pdHMQAxAoEDKiD6bYEBESExQVFhcYGRohIyQlQFJpZFRraW5kVHJlY3RVcGl2b3RWek9yZGVyV29wYWNpdHlUbWVzaFxkZWZvcm1hdGlvbnNhT1NUYm9keaIbHqIcHSM\/+AAAAAAAACNAAgAAAAAAAKIfICNAPgAAAAAAACNARAAAAAAAAKIiIiI\/AAAAE\/\/\/\/\/\/\/\/\/\/\/Ij+AAADWJicoKSorLDU3PD8\/WHZlcnRpY2VzVmRlcHRoc1N1dnNXaW5kaWNlc1djb2x1bW5zVHJvd3OkLTAyNKIuLyI\/wAAAIkAQAACiMS8iQfwAAKIuMyJCKQAAojEzpDY2NjYiAAAAAKQ4OTo7ojY2oiQ2ojYkoiQkpj0+Pz8+CxAAEAIQAahBSlJcY2p7i9FCQ1l0cmFuc2xhdGXTREVGR0hJWXBhcmFtZXRlclVnYWluWFVnYWluWVZhbmdsZVgiPczMzSK+TMzN0UtMVnJvdGF0ZdNEE01OT1FeZGVncmVlc1BlclVuaXRWYW5nbGVaoiJQIj9mZmYiP6AAANFTVFhyb3RhdGUzRNREVRNNVldYW1RheGlzVmFuZ2xlWVF5oyJZWiI+zMzNIkBAAAAiPzMzM9FdXlVzY2FsZdREE0VGX2BhYlZicmVhdGiiIiQiPCPXCiI8o9cK0WRlXxAQcGVyc3BlY3RpdmVTaGlmdNNmZ2hHVmlacGFyYW1ldGVyWFpwYXJhbWV0ZXJZWHN0cmVuZ3RoIj6ZmZrRa2xacmVnaW9uU3dhedVEbVVub3BxeHl6VnJlZ2lvbldwcm9maWxlVGdhaW5daGFpckZyb250U3dheaJydaJzdCMAAAAAAAAAACM\/uZmZmZmZmqJ2dyM\/8AAAAAAAACM\/4AAAAAAAAFpob3Jpem9udGFsVGJlbGwiPSPXCtF8fVt3YXJwS2V5Zm9ybdNmZ35\/gIFUa2V5c1ltb3V0aE9wZW5ZbW91dGhGb3JtoYLTg4SFNiSGXxAPcGFyYW1ldGVyWFZhbHVlXxAPcGFyYW1ldGVyWVZhbHVlXXZlcnRleE9mZnNldHOih4miJIgiQAAAAKJaiiJAkAAA0YyNWmNsb3RoUGluY2jRjo9SXzDZkJGSk5SVlpeYmZqbnJ2en6GkVWhlbGRYVWhlbGRZVHB1bGxVbGVhblhVbGVhbllWcmFkaXVzVmdhdGhlclVyZWFjaFdmcmVlZG9tXWNsb3RoR3JhYi5oZW1eY2xvdGhHcmFiWS5oZW1dY2xvdGhQdWxsLmhlbV5jbG90aFB1bGxYLmhlbV5jbG90aFB1bGxZLmhlbSJBQAAAoqBpIj5MzM2ioqMiQIAAACJAoAAApDYiJKUiPoAAANkQEacSExQVFheoqBiprD4irrtYcGFyZW50SURUaGVhZKKqq6IcHaIfIKIirSI\/TMzN1iYnKCkqK6+0tbo\/P6SwsbKzoi4vojEvoi4zojEzpDY2Njaktre4uaI2NqIkNqI2JKIkJKY9Pj8\/Pgugor3D1BC+v8BHwcI2V21pbmltdW1XbWF4aW11bVxkZWZhdWx0VmFsdWUiwfAAACJB8AAA1BC+v8DENsUkW2V5ZUxlZnRPcGVuIj+ZmZrRx8hYY2hhbm5lbHOhydXKy8zNznDPaWJIVm91dHB1dFlmcmVxdWVuY3lcZGFtcGluZ1JhdGlvWWhlYWREcml2ZVZicmVlemUiP8zMzdTR0tPU1dbX2F8QEW1pbmltdW1ZYXdEZWdyZWVzXxARbWF4aW11bVlhd0RlZ3JlZXNfEBNtaW5pbXVtUGl0Y2hEZWdyZWVzXxATbWF4aW11bVBpdGNoRGVncmVlcyLBoAAAIkGgAAAiwMAAACJAwAAA0qgY2ttBBUQBAgMEAAgADQARAB0ALAA6AEUAUQBXAGIAagCAAIIAhACGAIkAmgCdAKIApwCtALQAvADBAM4A0QDWANkA3ADlAO4A8QD6AQMBBgELARQBGQEmAS8BNgE6AUIBSgFPAVQBVwFcAWEBZAFpAWwBcQF0AXkBfgGDAYYBiQGMAY8BlgGYAZoBnAGlAagBsgG5AcMByQHPAdYB2wHgAeMB6gHxAgACBwIKAg8CFAIXAiACKQIuAjUCNwI7AkACRQJKAk0CUwJcAmMCZgJrAnACcwKGAo0CmAKjAqwCsQK0Ar8CygLRAtkC3gLsAu8C8gL7AwQDBwMQAxkDJAMpAy4DMQM9A0QDSQNTA10DXwNmA3gDigOYA5sDngOjA6YDqwOuA7kDvAO\/A9ID2APeA+MD6QPvA\/YD\/QQDBAsEGQQoBDYERQRUBFkEXARhBGQEaQRuBHMEeASLBJQEmQScBJ8EogSlBKoEtwS8BL8EwgTFBMgEzQTSBNUE2ATbBN4E5QTmBOkE8gT6BQIFDwUUBRkFIgUuBTMFNgU\/BUEFTAVTBV0FagV0BXsFgAWJBZ0FsQXHBd0F4gXnBewF8QX2BfgAAAAAAAACAQAAAAAAAADcAAAAAAAAAAAAAAAAAAAF\/Q==",
+  "imageData" : "CQgH\/\/4=",
+  "document" : {
+    "imageSize" : [
+      40,
+      50
+    ],
+    "imageName" : "絵\/a.png",
+    "parts" : [
+      {
+        "zIndex" : 0,
+        "normalizedRect" : [
+          [
+            0.28,
+            0.54
+          ],
+          [
+            0.44,
+            0.4
+          ]
+        ],
+        "shape" : "ellipse",
+        "id" : "F23FFF3C-746E-4B4B-9B31-1833CF9AFACE",
+        "kind" : "body",
+        "anchorPoint" : [
+          0.5,
+          0.5
+        ]
+      },
+      {
+        "zIndex" : 10,
+        "normalizedRect" : [
+          [
+            0.27,
+            0.33
+          ],
+          [
+            0.46,
+            0.34
+          ]
+        ],
+        "shape" : "ellipse",
+        "id" : "51A95659-5A25-40FB-BCB2-5EB367D84955",
+        "kind" : "head",
+        "anchorPoint" : [
+          0.5,
+          0.5
+        ]
+      },
+      {
+        "zIndex" : 20,
+        "normalizedRect" : [
+          [
+            0.24,
+            0.29
+          ],
+          [
+            0.52,
+            0.25
+          ]
+        ],
+        "shape" : "ellipse",
+        "id" : "185D6732-ADDE-4F58-9B0C-F224F166FE7D",
+        "kind" : "hair",
+        "anchorPoint" : [
+          0.5,
+          0.5
+        ]
+      },
+      {
+        "zIndex" : 30,
+        "normalizedRect" : [
+          [
+            0.39,
+            0.46
+          ],
+          [
+            0.09,
+            0.06
+          ]
+        ],
+        "shape" : "ellipse",
+        "id" : "F725B88E-D136-4140-9C36-ED6E40211BEC",
+        "kind" : "leftEye",
+        "anchorPoint" : [
+          0.5,
+          0.5
+        ]
+      },
+      {
+        "zIndex" : 30,
+        "normalizedRect" : [
+          [
+            0.53,
+            0.46
+          ],
+          [
+            0.09,
+            0.06
+          ]
+        ],
+        "shape" : "ellipse",
+        "id" : "95798F64-545F-4AA7-BBCB-3B2BE5EC6C5D",
+        "kind" : "rightEye",
+        "anchorPoint" : [
+          0.5,
+          0.5
+        ]
+      },
+      {
+        "zIndex" : 35,
+        "normalizedRect" : [
+          [
+            0.45,
+            0.55
+          ],
+          [
+            0.1,
+            0.05
+          ]
+        ],
+        "shape" : "ellipse",
+        "id" : "BC79DB96-817C-4547-AAAE-DAFA656AD36F",
+        "kind" : "mouth",
+        "anchorPoint" : [
+          0.5,
+          0.5
+        ]
+      }
+    ],
+    "version" : 1
+  }
+}

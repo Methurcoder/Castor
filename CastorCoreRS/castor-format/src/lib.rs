@@ -5,30 +5,36 @@
 //! for the Swift side. Texture PNG bytes are not copied into the result: each
 //! texture entry is an offset and length into the original input buffer.
 //!
-//! No external crates are used. The binary plist reader is deliberately
-//! stricter than Foundation's decoder: whenever it refuses input that Swift
-//! would read, the Swift wrapper falls back to `PropertyListDecoder`, so
-//! rejecting more is always safe, while accepting anything Swift rejects is
-//! not.
+//! The binary plist reader has no external dependencies. The saved-pet JSON
+//! reader uses only `serde` and `serde_json` (with `float_roundtrip`), as
+//! approved for phase 2. Both readers are deliberately stricter than Swift's
+//! decoders: whenever they refuse input Swift would read, the Swift wrapper
+//! falls back to `PropertyListDecoder` / `JSONDecoder`, so rejecting more is
+//! always safe, while accepting anything Swift rejects is not.
 
 mod bp;
 mod decode;
 mod encode;
 mod error;
 pub mod model;
+mod saved_pet;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod saved_pet_tests;
 
 pub use error::FormatError;
 pub use model::*;
+pub use saved_pet::*;
 
 /// Magic and version of the result blob shared with the Swift reader.
 pub use encode::{RESULT_HEADER_LEN, RESULT_KIND_QUALITY, RESULT_KIND_SINGLE, RESULT_MAGIC, RESULT_VERSION};
 
-/// Largest input accepted (256 MiB). Real archives are a few MiB; the limit
-/// bounds every input-sized allocation and keeps texture offsets far inside
-/// 32-bit file sizes while leaving >30x headroom over the largest local file.
+/// Largest input accepted (256 MiB), shared by archive and saved-pet JSON
+/// readers. Real archives are a few MiB and saved-pet files about 15 MB; the
+/// limit bounds every input-sized allocation and keeps texture offsets far
+/// inside 32-bit file sizes while leaving ample headroom.
 pub const MAX_INPUT_BYTES: usize = 256 * 1024 * 1024;
 /// Largest result blob including the 20-byte header (32 MiB). Parsed payload
 /// excludes texture bytes; the largest local archive (7.4 MiB input) has a

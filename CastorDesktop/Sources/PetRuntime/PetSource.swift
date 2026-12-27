@@ -85,8 +85,21 @@ public enum PetSource {
             return try validated(quality)
         }
         if let archive = try? AvatarArchive(data: data, backend: .swift) { return .standard(archive) }
-        guard let saved = try? JSONDecoder().decode(SavedPet.self, from: data) else {
-            throw LoadError.unreadable("Castor JSON / Arils archiveの形式ではありません。")
+        let saved: SavedPetPayload
+        if let payload = SavedPetRead.decodeRust(
+            data, validatesEvasionStyle: false, backend: backend
+        ) {
+            saved = payload
+        } else {
+            guard let decoded = try? JSONDecoder().decode(SavedPet.self, from: data) else {
+                throw LoadError.unreadable("Castor JSON / Arils archiveの形式ではありません。")
+            }
+            saved = SavedPetPayload(
+                document: decoded.document,
+                imageData: decoded.imageData,
+                arilsArchiveData: decoded.arilsArchiveData,
+                qualityArchiveData: decoded.qualityArchiveData
+            )
         }
         // Mac prefers Quality. A broken profile must be reported, never hidden
         // by falling back to an unrelated/older single-view archive.

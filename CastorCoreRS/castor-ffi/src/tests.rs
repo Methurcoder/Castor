@@ -1027,3 +1027,123 @@ fn format_read_validates_arguments_and_writes_outputs_only_on_success() {
         format::castor_format_result_free(std::ptr::null_mut(), 12);
     }
 }
+
+#[test]
+fn saved_pet_read_validates_arguments_and_writes_outputs_only_on_success() {
+    const MAC: &[u8] = include_bytes!("../../castor-format/tests/fixtures/small-mac.json");
+    let validate = format::CASTOR_FORMAT_SAVED_PET_VALIDATE_EVASION_STYLE;
+    unsafe {
+        let mut out: *mut u8 = 0x10 as *mut u8;
+        let mut length = 0x55usize;
+
+        // Null pointers and unknown flag bits leave outputs untouched.
+        assert_eq!(
+            format::castor_format_read_saved_pet(
+                std::ptr::null(), MAC.len(), validate, &mut out, &mut length
+            ),
+            format::CASTOR_FORMAT_INVALID_ARGUMENT
+        );
+        assert_eq!((out as usize, length), (0x10, 0x55));
+        assert_eq!(
+            format::castor_format_read_saved_pet(
+                MAC.as_ptr(), MAC.len(), validate, std::ptr::null_mut(), &mut length
+            ),
+            format::CASTOR_FORMAT_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            format::castor_format_read_saved_pet(
+                MAC.as_ptr(), MAC.len(), validate, &mut out, std::ptr::null_mut()
+            ),
+            format::CASTOR_FORMAT_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            format::castor_format_read_saved_pet(
+                MAC.as_ptr(), MAC.len(), validate | 2, &mut out, &mut length
+            ),
+            format::CASTOR_FORMAT_INVALID_ARGUMENT
+        );
+        assert_eq!((out as usize, length), (0x10, 0x55));
+
+        // Empty, garbage, duplicate keys and invalid base64 are malformed.
+        let empty: [u8; 0] = [];
+        for bad in [&empty[..], b"not json", br#"{"imageData":"CQ"}"#, br#"{"imageData":"AQID","imageData":"AQID"}"#] {
+            assert_eq!(
+                format::castor_format_read_saved_pet(
+                    bad.as_ptr(), bad.len(), validate, &mut out, &mut length
+                ),
+                format::CASTOR_FORMAT_MALFORMED,
+                "{:?}",
+                String::from_utf8_lossy(bad)
+            );
+            assert_eq!((out as usize, length), (0x10, 0x55));
+        }
+
+        // Input cap is checked before forming a slice: bogus length over a
+        // tiny buffer never reads past it.
+        assert_eq!(
+            format::castor_format_read_saved_pet(
+                MAC.as_ptr(),
+                castor_format::MAX_INPUT_BYTES + 1,
+                validate,
+                &mut out,
+                &mut length
+            ),
+            format::CASTOR_FORMAT_MALFORMED
+        );
+        assert_eq!((out as usize, length), (0x10, 0x55));
+
+        // Mac mode rejects unknown evasionStyle; PetSource mode ignores it.
+        let alien = br#"{"evasionStyle":"alien"}"#;
+        assert_eq!(
+            format::castor_format_read_saved_pet(
+                alien.as_ptr(), alien.len(), validate, &mut out, &mut length
+            ),
+            format::CASTOR_FORMAT_MALFORMED
+        );
+        let mut out: *mut u8 = std::ptr::null_mut();
+        let mut length = 0usize;
+        assert_eq!(
+            format::castor_format_read_saved_pet(
+                alien.as_ptr(), alien.len(), 0, &mut out, &mut length
+            ),
+            format::CASTOR_FORMAT_OK
+        );
+        assert!(!out.is_null());
+        let blob = std::slice::from_raw_parts(out, length);
+        assert_eq!(&blob[..4], b"CFPJ");
+        assert_eq!(u32::from_le_bytes(blob[4..8].try_into().unwrap()), 1);
+        assert_eq!(u64::from_le_bytes(blob[8..16].try_into().unwrap()), alien.len() as u64);
+        format::castor_format_result_free(out, length);
+
+        // Valid sample in strict mode carries the evasion style string.
+        let mut out: *mut u8 = std::ptr::null_mut();
+        let mut length = 0usize;
+        let status = format::castor_format_read_saved_pet(
+            MAC.as_ptr(), MAC.len(), validate, &mut out, &mut length
+        );
+        assert_eq!(status, format::CASTOR_FORMAT_OK);
+        assert!(!out.is_null());
+        assert!(length > 16);
+        let strict_length = length;
+        let blob = std::slice::from_raw_parts(out, length);
+        assert_eq!(&blob[..4], b"CFPJ");
+        assert_eq!(u32::from_le_bytes(blob[4..8].try_into().unwrap()), 1);
+        assert_eq!(u64::from_le_bytes(blob[8..16].try_into().unwrap()), MAC.len() as u64);
+        assert!(blob.windows(4).any(|window| window == b"calm"));
+        format::castor_format_result_free(out, length);
+
+        // Same sample in PetSource mode omits the evasion style.
+        let mut out: *mut u8 = std::ptr::null_mut();
+        let mut length = 0usize;
+        let status = format::castor_format_read_saved_pet(
+            MAC.as_ptr(), MAC.len(), 0, &mut out, &mut length
+        );
+        assert_eq!(status, format::CASTOR_FORMAT_OK);
+        assert_eq!(length, strict_length - 8, "evasion value is len + calm (presence flag stays)");
+        let lenient_blob = std::slice::from_raw_parts(out, length);
+        assert!(!lenient_blob.windows(4).any(|window| window == b"calm"));
+        format::castor_format_result_free(out, length);
+
+        format::castor_format_result_free(std::ptr::null_mut(), 0);
+    }
+}

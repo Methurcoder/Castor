@@ -20,7 +20,7 @@ private func archiveReadActivity() -> (rust: Int, fallback: Int) {
 @Suite(.serialized)
 struct RustArchiveReadActivityTests {
     @Test func rustArchiveReadCountsOneRustSuccessPerPublicCall() throws {
-        #expect(!CoreModule.rustByDefault.contains(.archiveRead))
+        #expect(CoreModule.rustByDefault.contains(.archiveRead))
         for name in archiveReadFixtureNames {
             let data = try archiveReadFixtureData(name)
             guard let expected = swiftArchiveRead(data) else {
@@ -45,7 +45,7 @@ struct RustArchiveReadActivityTests {
         }
     }
 
-    @Test func rustArchiveReadAutomaticStaysSwiftWhileDefaultOff() throws {
+    @Test func rustArchiveReadAutomaticUsesRustByDefault() throws {
         guard ProcessInfo.processInfo.environment["CASTOR_RUST_MODULES"] == nil else { return }
         let data = try archiveReadFixtureData("small-std.arils")
         RustCoreActivity.reset()
@@ -53,7 +53,7 @@ struct RustArchiveReadActivityTests {
         #expect(archive.rig.parts.count == 2)
         #if DEBUG || CASTOR_RUST_COMPARE
         let counts = archiveReadActivity()
-        #expect(counts.rust == 0 && counts.fallback == 0)
+        #expect(counts.rust == 1 && counts.fallback == 0, "\(counts)")
         #endif
     }
 

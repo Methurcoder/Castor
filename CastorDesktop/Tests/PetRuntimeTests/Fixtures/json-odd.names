@@ -1,0 +1,43 @@
+plain
+BOM
+utf16le+BOM
+utf16le
+trailing space
+trailing NUL
+trailing word
+trailing comma
+dup key later null
+dup key later short
+dup key first short
+unknown keys
+official only
+empty object
+array top
+base64 newline
+base64 no pad
+base64 url
+base64 empty
+base64 bad pad bits
+base64 number
+null field
+comment
+big exponent ignored key
+lone surrogate ignored
+bad utf8 ignored
+control char ignored
+deep 200 ignored
+deep 600 ignored
+version 1.0
+version 1.5
+version big
+size 3 items
+zIndex int
+zIndex huge
+zIndex long decimal
+long decimal
+uuid lower
+uuid braces
+unknown part kind
+same id twice
+imageName null
+minus zero

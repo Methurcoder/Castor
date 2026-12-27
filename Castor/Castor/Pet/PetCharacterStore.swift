@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import CastorCore
 import Arils
+import PetRuntime
 
 /// Pets saved before official characters were removed carry only an `officialCharacterID` key.
 /// Unknown keys are ignored when decoding, so such a payload decodes with no image and is treated
@@ -71,9 +72,32 @@ enum PetCharacterStore {
         try write(payload)
     }
 
+    /// Common Rust JSON decode with Swift `JSONDecoder` fallback. Strict
+    /// `evasionStyle` matches `SavedPetCharacter` (unknown values reject).
+    private static func decode(
+        _ data: Data,
+        backend: CoreBackend = .automatic
+    ) throws -> SavedPetCharacter {
+        if let payload = SavedPetRead.decodeRust(
+            data, validatesEvasionStyle: true, backend: backend
+        ) {
+            return SavedPetCharacter(
+                document: payload.document,
+                imageData: payload.imageData,
+                arilsArchiveData: payload.arilsArchiveData,
+                qualityArchiveData: payload.qualityArchiveData,
+                evasionStyle: payload.evasionStyle
+            )
+        }
+        return try JSONDecoder().decode(SavedPetCharacter.self, from: data)
+    }
+
     /// Accept the same saved-pet JSON on both platforms, including portable Windows rigs.
-    static func decodedImportedPet(_ data: Data) throws -> SavedPetCharacter {
-        let payload = try JSONDecoder().decode(SavedPetCharacter.self, from: data)
+    static func decodedImportedPet(
+        _ data: Data,
+        backend: CoreBackend = .automatic
+    ) throws -> SavedPetCharacter {
+        let payload = try decode(data, backend: backend)
         guard payload.image != nil else { throw CocoaError(.coderReadCorrupt) }
         if let qualityData = payload.qualityArchiveData {
             let quality = try QualityAvatarArchive(data: qualityData)
@@ -117,7 +141,10 @@ enum PetCharacterStore {
 
     /// Read old pets in the existing sandbox without moving or overwriting them.
     /// Once Castor has saved a new pet, that file takes precedence.
-    static func load(in baseURL: URL) -> SavedPetCharacter? {
+    static func load(
+        in baseURL: URL,
+        backend: CoreBackend = .automatic
+    ) -> SavedPetCharacter? {
         let currentURL = fileURL(in: baseURL)
         let legacyURL = baseURL.appendingPathComponent("Pomegranate", isDirectory: true)
             .appendingPathComponent("PomegranatePet.json")
@@ -126,7 +153,7 @@ enum PetCharacterStore {
             return nil
         }
 
-        return try? JSONDecoder().decode(SavedPetCharacter.self, from: data)
+        return try? decode(data, backend: backend)
     }
 }
 

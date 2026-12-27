@@ -3,8 +3,12 @@ name = "castor-format"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Strict binary plist reader and avatar archive model for Castor"
+description = "Strict binary plist and CastorPet.json readers and avatar archive model for Castor"
 publish = false
 
 [lib]
 crate-type = ["rlib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
