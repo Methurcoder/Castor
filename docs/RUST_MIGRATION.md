@@ -373,7 +373,7 @@ GIF writer をクラスで包んだフェーズ0の修正はそのまま。
 |---|---|---|
 | Arils（`swift test --package-path Arils`） | 352 passed | 381 passed（20 known issues） |
 | CastorCore（`swift test --package-path CastorCore`） | 168 passed | 168 passed |
-| CastorDesktop（`swift test --package-path CastorDesktop`） | 111 passed | 118 passed |
+| CastorDesktop（`swift test --package-path CastorDesktop`） | 111 passed | 119 passed |
 | Mac アプリ（`xcodebuild test ... -only-testing:CastorTests`） | — | 45 passed（Rust 入り Debug） |
 | Rust（`cargo test` in `CastorCoreRS`） | — | 38 passed（ffi 12、raster 7、motion 7、player 6、gif 3、rig 3） |
 | Python（`scripts/tests/test_*.py` 4本） | 76 run / 71 passed / 5 skipped | 同左（core 20、distribution 40 中5 skipped、bridge 6、windows neural 10） |
@@ -381,6 +381,38 @@ GIF writer をクラスで包んだフェーズ0の修正はそのまま。
 Rust 入り Release の Mac アプリは `xcodebuild ... -configuration Release ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build` が成功し、
 `Castor.app/Contents/MacOS/Castor` は 19,324,024 bytes、`nm -gU` で `_castor_*` が74個（フェーズ0は 19,231,432 bytes・70個）。
 静的ライブラリの ABI は 2（`CASTOR_CORE_ABI_VERSION` / `castor_core_abi_version()`）で、Swift のテストが一致を確認する。
+
+### B の前に直した2つ（2026-12-27 追記）
+
+1. **motion の小さな目の揺れ（Release の sin/cos）**: Release の Swift は同じ角度の `cos`/`sin` を
+   `__sincosf_stret` にまとめるため、`castor-motion` の視線マイクロサッケードと口パク DFT も
+   `castor-player` と同じ `sincos` を使うようにした。`castor_core_set_swift_debug_math` は motion 側の
+   フラグも切り替え、Debug の `RustMotion` と口パクの包みが 1 を設定する。
+   確認: Release の `swift test -c release -Xswiftc -enable-testing --filter "rust|Rust"` で Arils の
+   `rustAndSwiftMotionMatchWhenLeftAlone` を含む27テスト（20 known issues）が成功し、CastorDesktop も成功した。
+   CI の macOS・Rust 入りジョブに同じ Release パリティテストの手順を追加した。
+2. **Rust が絵を断ったときの無言の部品消え**: `RustRaster.makeTexture` の結果を「PNG を読めない（部品を飛ばす）」と
+   「Rust が拒否した（`releaseTextures()` して `false` を返し Swift に戻る）」に分けた。70000×4 の体の PNG を
+   入れた `rustRasterizerFallsBackWhenRustRejectsOversizedTexture` を追加し、Swift と同じ絵になること、
+   Rust ラスタライザが外れてフォールバックが記録されることを確認した（Release でも成功）。読めない PNG は従来どおり
+   その部品だけ飛ばす。
+3. 修正後の再確認: `rust-module-compare.py` の79出力は6モジュールとも `same`・`fallback=0`、51出力は
+   `14d2755`/`=0`/`=1` と SHA-256 が一致、`=0` の Arils 352・CastorDesktop 111・CastorCore 168、
+   `=1` の Arils 381（20 known issues）・CastorDesktop 119・CastorCore 168 が成功した。
+
+### 3章の「見本に入れるもの」でまだ通していないもの
+
+比較ツール（10枚・79出力）と単体テストを合わせても、次は実画像の比較では通していない（合成テストだけ、または未確認）。
+
+- 目の「半分」と薄れ始め 0.4・終わり 0.05 の前後: 合成の `RustRasterCoverageTests` では通過。実画像は 0・0.2・既定と GIF の瞬きのみ。
+- 首の傾き（`angleZ`）を固定した実画像の比較。左右・上下の向きと `wideHeadMovement` は通した。
+- つかむ操作の実画像での服・頭・腕・髪それぞれの個別確認と、放したあとのはね返りの実画像比較
+  （実画像は `00040 --at 512,760` の1点と、なでる操作・通常のバネ計算のみ）。
+- See-through の `clothPinch` を使う実キャラクター、`followingHair` を分けた髪の実画像比較（合成リグのテストのみ）。
+- 奥行きのある実キャラクター、`visualScale` 0.5〜2・`imageFrame`・全体の透明度を振った実画像比較
+  （合成テストでは確認済み）。
+- おかしな入力のうち、実画像での大きさ0の部品・範囲外の番号・NaN/無限大のポインタ（NaN/無限大のモーション入力は単体テストで確認済み）。
+- 時間の「途中で止まる」「4秒空く」「同じ時刻が2回来る」はモーションの単体テストで確認済みで、実画像の GIF/比較ツールでは未確認。
 
 ### 確認していないこと・フェーズ3への注意
 
