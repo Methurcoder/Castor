@@ -52,6 +52,7 @@ public enum SubjectCandidates {
                     }
                 }
                 if status == 0 {
+                    RustCoreActivity.recordRust(.subjectCandidates)
                     var components: [Component] = []
                     components.reserveCapacity(count)
                     for k in 0..<count {
@@ -148,7 +149,7 @@ public enum SubjectCandidates {
                                               UInt64(candidateID), r.baseAddress, r.count, &found)
                 }
             }
-            if status == 0 { return found != 0 ? FloatPlane(width: source.width, height: source.height, values: out) : nil }
+            if status == 0 { RustCoreActivity.recordRust(.subjectCandidates); return found != 0 ? FloatPlane(width: source.width, height: source.height, values: out) : nil }
         }
         #endif
         let components = detect(in: source, backend: .swift)
@@ -211,7 +212,7 @@ public extension SubjectCandidates {
                     }
                 }
             }
-            if status == 0 { return FloatPlane(width: extraction.width, height: extraction.height, values: out) }
+            if status == 0 { RustCoreActivity.recordRust(.subjectCandidates); return FloatPlane(width: extraction.width, height: extraction.height, values: out) }
         }
         #endif
         guard extraction.width > 0, extraction.height > 0,

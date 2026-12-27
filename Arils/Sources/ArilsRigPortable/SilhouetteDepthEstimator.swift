@@ -80,6 +80,7 @@ public struct SilhouetteDepthEstimator: DepthEstimating {
         if backend.runsRust(.silhouetteDepth),
            let values = RustDepth.estimate(strategy: 0, mask: frontMask, thickness: sideThickness,
                                            defaultThickness: defaultThickness, ribbon: 0, plan: nil, source: nil) {
+            RustCoreActivity.recordRust(.silhouetteDepth)
             return DepthMap(width: frontMask.width, height: frontMask.height, values: values)
         }
         #endif
@@ -156,6 +157,7 @@ enum RustDepth {
                 }
             }
         }
+        if status == 0 { RustCoreActivity.recordRust(.silhouetteDepth) }
         return status == 0 ? out : nil
     }
 }

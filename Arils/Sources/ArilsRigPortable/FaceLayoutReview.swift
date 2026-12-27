@@ -199,6 +199,7 @@ public enum FaceLayoutReviewer {
                 }
             }
             if status == 0 {
+                RustCoreActivity.recordRust(.faceReview)
                 var issues: [FaceLayoutReviewIssue] = []
                 for (index, issue) in FaceLayoutReviewIssue.allCases.enumerated() where bits & (1 << UInt32(index)) != 0 {
                     issues.append(issue)

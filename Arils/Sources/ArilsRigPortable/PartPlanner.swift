@@ -79,6 +79,7 @@ public enum PartPlanner {
                 }
             }
             if status == 0 {
+                RustCoreActivity.recordRust(.partPlan)
                 func rect(_ k: Int) -> CGRect {
                     CGRect(x: out[k * 4], y: out[k * 4 + 1], width: out[k * 4 + 2], height: out[k * 4 + 3])
                 }

@@ -317,6 +317,20 @@ class RustCoreContractTests(unittest.TestCase):
         self.assertIn("recordFallback", activity)
         self.assertTrue((ROOT / "scripts/rust-module-compare.py").is_file())
 
+    def test_every_selected_rust_module_counts_success_once(self):
+        core = (ROOT / "Arils/Sources/ArilsCore/Math/CoreBackend.swift").read_text()
+        runs_section = core[:core.index("public enum CoreModule")]
+        self.assertNotIn("recordRust", runs_section, "runsRust must not record activity")
+        selected, counted = set(), set()
+        sources = list((ROOT / "Arils/Sources").rglob("*.swift")) + list((ROOT / "CastorDesktop/Sources").rglob("*.swift"))
+        for source in sources:
+            text = source.read_text()
+            selected |= set(re.findall(r"runsRust\(\.([A-Za-z0-9_]+)\)", text))
+            counted |= set(re.findall(r"recordRust\(\.([A-Za-z0-9_]+)\)", text))
+        self.assertTrue(selected)
+        self.assertEqual(sorted(selected - counted), [], "selected modules with no success counter")
+        self.assertEqual(sorted(counted - selected), [], "success counters for modules never selected")
+
     def test_rust_standard_library_notice_present(self):
         notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text()
         for needle in ("Rust Standard Library", "Apache License 2.0", "MIT License",

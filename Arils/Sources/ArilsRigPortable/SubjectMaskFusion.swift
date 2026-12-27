@@ -79,6 +79,7 @@ public enum SubjectMaskFusion {
                 }
             }
             if status == 0 {
+                RustCoreActivity.recordRust(.maskFusion)
                 return found != 0 ? Result(mask: FloatPlane(width: width, height: height, values: out), agreement: agreement) : nil
             }
         }
@@ -218,7 +219,7 @@ public enum SubjectMaskFusion {
                                                r.baseAddress, r.count, &found)
                 }
             }
-            if status == 0 { return found != 0 ? FloatPlane(width: model.width, height: model.height, values: out) : nil }
+            if status == 0 { RustCoreActivity.recordRust(.maskFusion); return found != 0 ? FloatPlane(width: model.width, height: model.height, values: out) : nil }
         }
         #endif
         let covered = model.values.reduce(0) { $0 + ($1 >= 0.5 ? 1 : 0) }

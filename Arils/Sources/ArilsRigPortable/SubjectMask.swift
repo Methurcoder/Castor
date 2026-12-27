@@ -147,6 +147,7 @@ public struct BorderBackgroundSubjectMaskProvider: SubjectMaskProviding {
                 }
             }
             if status == 0 {
+                RustCoreActivity.recordRust(.subjectMask)
                 return found != 0 ? FloatPlane(width: bitmap.width, height: bitmap.height, values: mask) : nil
             }
         }
@@ -302,7 +303,7 @@ public enum SubjectMaskResampling {
                     }
                 }
             }
-            if status == 0 { return FloatPlane(width: width, height: height, values: out) }
+            if status == 0 { RustCoreActivity.recordRust(.subjectMask); return FloatPlane(width: width, height: height, values: out) }
         }
         #endif
 

@@ -89,6 +89,7 @@ public struct RigIntegrityMetrics: Codable, Equatable, Sendable {
         if backend.runsRust(.integrity), let measured = RustIntegrity.measure(
             rig: rig, evaluated: evaluatedVertices, reference: reference, alpha: alphaCoverageByPartID,
             unknown: unknownCoverageByPartID, resolution: rasterResolution) {
+            RustCoreActivity.recordRust(.integrity)
             var metrics = measured
             metrics.nonFiniteVertexCount = evaluatedVertices.values.reduce(0) { count, vertices in
                 count + vertices.filter { !$0.x.isFinite || !$0.y.isFinite }.count

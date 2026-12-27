@@ -307,6 +307,7 @@ public enum BindingSynthesizer {
                     }
                 }
                 if status == 0 {
+                    RustCoreActivity.recordRust(.bindingDepth)
                     part.mesh.depths = Array(depths.prefix(count))
                     applyHeadRotations(&part)
                     rig.parts[index] = part

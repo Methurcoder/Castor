@@ -58,7 +58,8 @@ public enum HoleFiller {
                                          UInt32(workingMaxDimension), UInt32(iterations))
                 }
             }
-            if status == Int32(CASTOR_GIF_OK) || backend == .rust { return }
+            if status == Int32(CASTOR_GIF_OK) { RustCoreActivity.recordRust(.holeFiller); return }
+            if backend == .rust { return }
         }
         #endif
 

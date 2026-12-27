@@ -135,6 +135,7 @@ public enum AnimeLandmarkLayout {
                 }
             }
             if status == 0 {
+                RustCoreActivity.recordRust(.landmarkLayout)
                 guard found != 0 else { return nil }
                 func rect(_ k: Int) -> CGRect {
                     CGRect(x: rects[k * 4], y: rects[k * 4 + 1], width: rects[k * 4 + 2], height: rects[k * 4 + 3])

@@ -538,6 +538,7 @@ public struct SurfaceInteraction: Sendable {
         if backend.runsRust(.surfaceMotion) {
             if let state = RustSurfaceInteractionState() {
                 self.rustState = state
+                RustCoreActivity.recordRust(.surfaceMotion)
             } else {
                 RustCoreActivity.recordFallback(.surfaceMotion)
             }

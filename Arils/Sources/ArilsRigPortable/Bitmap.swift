@@ -115,7 +115,7 @@ public struct Bitmap: Sendable {
                                               UInt32(newWidth), UInt32(newHeight), o.baseAddress, o.count)
                 }
             }
-            if status == 0 { return result }
+            if status == 0 { RustCoreActivity.recordRust(.downscale); return result }
         }
         #endif
         for y in 0..<newHeight {

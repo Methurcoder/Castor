@@ -116,7 +116,7 @@ public enum QualityPairInspector {
                     }
                 }
             }
-            if status == 0 { return (histogram, masked) }
+            if status == 0 { RustCoreActivity.recordRust(.pairColor); return (histogram, masked) }
         }
         #endif
         var maskedPixelCount: Float = 0

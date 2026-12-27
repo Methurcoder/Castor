@@ -80,6 +80,7 @@ public struct FaceAwareRibbonDepthEstimator: Sendable {
            let values = RustDepth.estimate(strategy: 1, mask: frontMask, thickness: sideThickness,
                                            defaultThickness: defaultThickness, ribbon: boundaryRibbonPixels,
                                            plan: plan, source: source) {
+            RustCoreActivity.recordRust(.ribbonDepth)
             return DepthMap(width: frontMask.width, height: frontMask.height, values: values)
         }
         #endif
@@ -199,6 +200,7 @@ public struct FaceAwareRibbonDepthEstimator: Sendable {
                 }
             }
             if status == 0 {
+                RustCoreActivity.recordRust(.ribbonDepth)
                 return QualityDepthDiagnostics(boundaryDepth: out[0], fringeFaceSeparation: out[1], fringeCoverage: out[2])
             }
         }

@@ -43,6 +43,7 @@ public struct SpringDamper: Sendable {
             if castor_motion_spring_step(&newValue, &newVelocity, frequency, dampingRatio, target, deltaTime) == 0 {
                 value = newValue
                 velocity = newVelocity
+                RustCoreActivity.recordRust(.spring)
                 return value
             }
             RustCoreActivity.recordFallback(.spring)
@@ -106,6 +107,7 @@ public struct SpringDamper2: Sendable {
             if status == 0 {
                 value = SIMD2(newValue.0, newValue.1)
                 velocity = SIMD2(newVelocity.0, newVelocity.1)
+                RustCoreActivity.recordRust(.spring)
                 return value
             }
             RustCoreActivity.recordFallback(.spring)

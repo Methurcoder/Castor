@@ -92,6 +92,7 @@ public struct LipSyncTimeline: Sendable, Equatable {
                 }
             }
             if status == 0 {
+                RustCoreActivity.recordRust(.lipSyncTimeline)
                 return LipSyncTimeline(frameRate: frameRate, frames: zip(open, form).map {
                     LipSyncFrame(open: $0, form: $1, smoothing: frameSmoothing)
                 })

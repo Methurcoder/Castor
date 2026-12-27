@@ -50,6 +50,7 @@ public enum LayerFactory {
                 out.withUnsafeMutableBufferPointer { o in castor_rig_mouth_warp_offsets(v.baseAddress, count, o.baseAddress, o.count) }
             }
             if status == 0 {
+                RustCoreActivity.recordRust(.mouthKeyforms)
                 let keys: [(Float, Float)] = [(0, -1), (0, 1), (1, -1), (1, 1), (0.5, 0)]
                 return keys.enumerated().map { k, key in
                     WarpKeyformKey(parameterXValue: key.0, parameterYValue: key.1, vertexOffsets: (0..<count).map { i in
@@ -144,7 +145,7 @@ public enum LayerFactory {
                     }
                 }
             }
-            if status == 0 { return found != 0 ? Bitmap(width: source.width, height: source.height, pixels: out) : nil }
+            if status == 0 { RustCoreActivity.recordRust(.layers); return found != 0 ? Bitmap(width: source.width, height: source.height, pixels: out) : nil }
         }
         #endif
 
@@ -249,6 +250,7 @@ public enum LayerFactory {
                 }
             }
             if status == 0, let handle {
+                RustCoreActivity.recordRust(.layers)
                 defer { castor_rig_layers_destroy(handle) }
                 func layer(_ index: Int) -> Bitmap {
                     var w: UInt32 = 0, h: UInt32 = 0

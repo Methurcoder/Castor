@@ -30,7 +30,6 @@ public enum CoreBackend: Sendable, Equatable {
                 selected = CoreModule.rustByDefault.contains(module)
             }
         }
-        if selected { RustCoreActivity.recordRust(module) }
         return selected
     }
 }

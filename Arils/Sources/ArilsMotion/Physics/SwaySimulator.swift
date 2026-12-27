@@ -128,6 +128,7 @@ public final class SwaySimulator {
                 if status == 0 {
                     values.add(channel.settings.output, channel.position)
                     channels[index] = channel
+                    RustCoreActivity.recordRust(.sway)
                     continue
                 }
                 RustCoreActivity.recordFallback(.sway)

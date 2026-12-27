@@ -198,7 +198,10 @@ public final class LipSyncAnalyzer: @unchecked Sendable {
             let status = window.withUnsafeBufferPointer {
                 castor_lipsync_analyze($0.baseAddress, $0.count, sampleRate, &open, &form)
             }
-            if status == 0 { return LipSyncFrame(open: open, form: form) }
+            if status == 0 {
+                RustCoreActivity.recordRust(.lipSyncAnalyzer)
+                return LipSyncFrame(open: open, form: form)
+            }
         }
         #endif
         #if !canImport(Accelerate)

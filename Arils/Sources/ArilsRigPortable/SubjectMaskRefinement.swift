@@ -119,6 +119,7 @@ public enum SubjectMaskBoundaryRefinement {
                 }
             }
             if status == 0 {
+                RustCoreActivity.recordRust(.maskRefinement)
                 return Result(mask: FloatPlane(width: mask.width, height: mask.height, values: out),
                               removedFraction: stats[0], edgeAlignmentBefore: stats[1], edgeAlignmentAfter: stats[2],
                               accepted: accepted != 0, tolerance: stats[3])
