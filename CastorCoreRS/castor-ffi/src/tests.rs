@@ -4,7 +4,7 @@
 //! are part of the release static library.
 
 use super::*;
-use crate::{gif, motion, player, raster};
+use crate::{gif, motion, player, raster, surface};
 
 // --------------------------------------------------- test-only probes ---
 
@@ -52,6 +52,13 @@ crate::castor_ffi! {
     fn castor_test_panic_on_texture(texture: *mut raster::CastorRasterTexture) handle(texture) -> i32 {
         let _ = texture;
         panic!("test texture handle panic");
+    }
+}
+
+crate::castor_ffi! {
+    fn castor_test_panic_on_surface_rig(rig: *mut surface::CastorSurfaceRig) handle(rig) -> i32 {
+        let _ = rig;
+        panic!("test surface rig panic");
     }
 }
 
@@ -735,5 +742,203 @@ fn raster_rgba8_texture_flattens_like_float_texture() {
         );
         assert_eq!(untouched as usize, 7);
         raster::castor_raster_texture_destroy(texture);
+    }
+}
+
+fn empty_surface_rig_blob() -> Vec<u8> {
+    let mut blob = Vec::new();
+    blob.extend_from_slice(b"CSUR");
+    blob.extend_from_slice(&1u32.to_le_bytes());
+    blob.extend_from_slice(&0i64.to_le_bytes());
+    blob.extend_from_slice(&0i64.to_le_bytes());
+    blob.extend_from_slice(&0u32.to_le_bytes());
+    blob.extend_from_slice(&0u32.to_le_bytes());
+    blob
+}
+
+#[test]
+fn surface_rig_handles_validate_poison_and_free() {
+    unsafe {
+        let blob = empty_surface_rig_blob();
+        let mut rig = 1usize as *mut surface::CastorSurfaceRig;
+        assert_eq!(
+            surface::castor_surface_rig_create(std::ptr::null(), blob.len(), &mut rig),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(rig as usize, 1);
+        assert_eq!(
+            surface::castor_surface_rig_create(blob.as_ptr(), blob.len(), std::ptr::null_mut()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        let mut bad = blob.clone();
+        bad[4..8].copy_from_slice(&2u32.to_le_bytes());
+        assert_eq!(
+            surface::castor_surface_rig_create(bad.as_ptr(), bad.len(), &mut rig),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(rig as usize, 1);
+        assert_eq!(
+            surface::castor_surface_rig_create(blob.as_ptr(), 128 * 1024 * 1024 + 1, &mut rig),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(rig as usize, 1);
+
+        assert_eq!(surface::castor_surface_rig_create(blob.as_ptr(), blob.len(), &mut rig), CASTOR_OK);
+        assert!(!rig.is_null());
+        // An empty rig's hit with null inputs reports invalid arguments and
+        // leaves the output untouched.
+        let mut out = surface::CastorSurfaceGrip {
+            found: 7,
+            part_index: 9,
+            response: 3,
+            separated: 1,
+            uses_patch: 1,
+            reserved: 0,
+            start_x: 1.0,
+            start_y: 2.0,
+            edge: 0.5,
+            radius: 0.25,
+            triangle: [1, 2, 3],
+            weights: [0.1, 0.2, 0.7],
+        };
+        assert_eq!(
+            surface::castor_surface_grip_hit(
+                rig, std::ptr::null(), 0, std::ptr::null(), std::ptr::null(),
+                std::ptr::null(), std::ptr::null(), 0, std::ptr::null(), 0,
+                std::ptr::null(), std::ptr::null(), 0, std::ptr::null(),
+                std::ptr::null(), 0, 0.0, 0.0, None, std::ptr::null_mut(), &mut out,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(out.found, 7);
+        assert_eq!(out.triangle, [1, 2, 3]);
+
+        assert_eq!(castor_test_panic_on_surface_rig(rig), CASTOR_INTERNAL_ERROR);
+        let mut poisoned_out = out;
+        assert_eq!(
+            surface::castor_surface_grip_hit(
+                rig, std::ptr::null(), 0, std::ptr::null(), std::ptr::null(),
+                std::ptr::null(), std::ptr::null(), 0, std::ptr::null(), 0,
+                std::ptr::null(), std::ptr::null(), 0, std::ptr::null(),
+                std::ptr::null(), 0, 0.0, 0.0, None, std::ptr::null_mut(), &mut poisoned_out,
+            ),
+            CASTOR_INTERNAL_ERROR
+        );
+        assert_eq!(poisoned_out.found, 7);
+        surface::castor_surface_rig_destroy(rig);
+    }
+}
+
+#[test]
+fn surface_ffi_validates_inputs_and_keeps_outputs_untouched() {
+    unsafe {
+        assert_eq!(surface::castor_surface_interaction_init(std::ptr::null_mut()), CASTOR_INVALID_ARGUMENT);
+        let mut state = surface::CastorSurfaceInteractionState {
+            grip: std::mem::zeroed(),
+            has_grip: 0,
+            has_held: 0,
+            has_time: 0,
+            reserved: 0,
+            hand_x: 0.0,
+            hand_y: 0.0,
+            pin_value_x: 0.0,
+            pin_value_y: 0.0,
+            pin_velocity_x: 0.0,
+            pin_velocity_y: 0.0,
+            pin_frequency: 0.0,
+            pin_damping_ratio: 0.0,
+            lift_value: 0.0,
+            lift_velocity: 0.0,
+            lift_frequency: 0.0,
+            lift_damping_ratio: 0.0,
+            skirt_value_x: 0.0,
+            skirt_value_y: 0.0,
+            skirt_velocity_x: 0.0,
+            skirt_velocity_y: 0.0,
+            skirt_frequency: 0.0,
+            skirt_damping_ratio: 0.0,
+            time: 0.0,
+        };
+        assert_eq!(surface::castor_surface_interaction_init(&mut state), CASTOR_OK);
+        assert_eq!(state.pin_frequency, 1.0);
+        assert_eq!(state.lift_frequency, 1.0);
+        assert_eq!(state.skirt_frequency, 2.45);
+        assert_eq!(state.skirt_damping_ratio, 0.48);
+        assert_eq!(surface::castor_surface_interaction_move(std::ptr::null_mut(), 1.0, 2.0), CASTOR_INVALID_ARGUMENT);
+        assert_eq!(surface::castor_surface_interaction_end(std::ptr::null_mut()), CASTOR_INVALID_ARGUMENT);
+        assert_eq!(surface::castor_surface_interaction_begin(std::ptr::null_mut(), std::ptr::null()), CASTOR_INVALID_ARGUMENT);
+        let mut result = surface::CastorSurfacePoseResult {
+            action: 99,
+            grip_cleared: 9,
+            translation_x: 1.0,
+            translation_y: 2.0,
+            depth: 3.0,
+            drape_x: 4.0,
+            drape_y: 5.0,
+        };
+        assert_eq!(
+            surface::castor_surface_interaction_update(std::ptr::null_mut(), 0.0, &mut result),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(result.action, 99);
+        // A valid update on an empty state with no grip keeps the pose and
+        // records the time; a non-finite time changes nothing.
+        assert_eq!(surface::castor_surface_interaction_update(&mut state, 2.0, &mut result), CASTOR_OK);
+        assert_eq!(result.action, 0);
+        assert_eq!(state.has_time, 1);
+        assert_eq!(state.time, 2.0);
+        let saved_time = state.time;
+        assert_eq!(surface::castor_surface_interaction_update(&mut state, f64::NAN, &mut result), CASTOR_OK);
+        assert_eq!(state.time, saved_time);
+
+        let mut values = [11.0f32; 9];
+        let mut present = [0x55u8; 9];
+        let grip = surface::CastorSurfaceGrip::empty();
+        assert_eq!(
+            surface::castor_surface_apply_posture(
+                std::ptr::null(), std::ptr::null(), 0, 1.0, 1.0,
+                values.as_mut_ptr(), present.as_mut_ptr(), 9,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(values.iter().all(|&v| v == 11.0) && present.iter().all(|&v| v == 0x55));
+        assert_eq!(
+            surface::castor_surface_apply_posture(
+                &grip, std::ptr::null(), 0, 1.0, 1.0,
+                values.as_mut_ptr(), present.as_mut_ptr(), 8,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(values.iter().all(|&v| v == 11.0) && present.iter().all(|&v| v == 0x55));
+
+        let mut cloth = surface::CastorClothGrip {
+            found: 5,
+            part_index: 4,
+            grab: 3,
+            grab_y: 2,
+            pull: 1,
+            pull_x: 0,
+            pull_y: 0,
+            grab_value_x: 1.0,
+            grab_value_y: 1.0,
+            start_x: 1.0,
+            start_y: 1.0,
+            reach_x: 1.0,
+            reach_y: 1.0,
+        };
+        assert_eq!(
+            surface::castor_surface_cloth_grip_grab(
+                std::ptr::null(), 0.0, 0.0, None, std::ptr::null_mut(), &mut cloth,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(cloth.found, 5);
+
+        // Frees are safe on null and on an already zeroed mesh.
+        surface::castor_surface_patch_mesh_free(std::ptr::null_mut());
+        let mut mesh = surface::CastorSurfacePatchMesh::empty();
+        surface::castor_surface_patch_mesh_free(&mut mesh);
+        surface::castor_surface_patch_mesh_free(&mut mesh);
+        assert_eq!(mesh.present, 0);
     }
 }

@@ -1,9 +1,17 @@
 //! Rig deformation shared by macOS and Windows: ports of ArilsPlayer's
 //! `DeformationEvaluator` and `DeformationEvaluator3D`.
 
+pub mod blink_fade;
+pub mod cloth_grip;
 pub mod evaluator;
 pub mod math;
 pub mod rig;
+pub mod surface;
+pub mod surface_motion;
+pub mod surface_patch;
+pub mod surface_rig;
+#[cfg(test)]
+mod surface_tests;
 
 pub use evaluator::Evaluator;
 pub use rig::{BlobError, Rig};

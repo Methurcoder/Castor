@@ -95,6 +95,16 @@ pub fn smax_f64(x: f64, y: f64) -> f64 {
     }
 }
 
+#[inline(always)]
+pub fn smin3(x: f32, y: f32, z: f32) -> f32 {
+    smin(smin(x, y), z)
+}
+
+#[inline(always)]
+pub fn smax3(x: f32, y: f32, z: f32) -> f32 {
+    smax(smax(x, y), z)
+}
+
 /// `Interpolation.clamp(value, lower...upper)`.
 #[inline(always)]
 pub fn clamp(value: f32, lower: f32, upper: f32) -> f32 {
@@ -145,6 +155,40 @@ pub fn distance_squared2(a: V2, b: V2) -> f32 {
     let dx = a[0] - b[0];
     let dy = a[1] - b[1];
     dx * dx + dy * dy
+}
+
+/// `simd_length_squared` for two-component vectors: `x*x + y*y`.
+#[inline(always)]
+pub fn length_squared2(v: V2) -> f32 {
+    v[0] * v[0] + v[1] * v[1]
+}
+
+/// `simd_length` for two-component vectors: `sqrt(x*x + y*y)`.
+#[inline(always)]
+pub fn length2(v: V2) -> f32 {
+    length_squared2(v).sqrt()
+}
+
+/// `simd_distance` for two-component vectors.
+#[inline(always)]
+pub fn distance2(a: V2, b: V2) -> f32 {
+    length2([a[0] - b[0], a[1] - b[1]])
+}
+
+/// `pow(x, 2)` as Swift evaluates it: optimized Swift on Apple replaces it
+/// with `x * x`; unoptimized Swift calls `powf(x, 2)`, which differs in the
+/// last bit for some inputs.
+#[inline(always)]
+pub fn pow2(x: f32) -> f32 {
+    if DEBUG_MATH.load(std::sync::atomic::Ordering::Relaxed) {
+        extern "C" {
+            fn powf(x: f32, y: f32) -> f32;
+        }
+        // SAFETY: plain C call with two floats.
+        unsafe { powf(std::hint::black_box(x), 2.0) }
+    } else {
+        x * x
+    }
 }
 
 /// Column-major 3x3 matrix, like `simd_float3x3`.
@@ -245,5 +289,23 @@ impl Rect {
     }
     pub fn height(&self) -> f64 {
         self.h.abs()
+    }
+    pub fn mid_x(&self) -> f64 {
+        self.min_x() + self.width() * 0.5
+    }
+    pub fn mid_y(&self) -> f64 {
+        self.min_y() + self.height() * 0.5
+    }
+    /// `CGRect.contains(CGPoint)`: standardized bounds, min inclusive and max
+    /// exclusive; empty rectangles contain nothing.
+    pub fn contains(&self, x: f64, y: f64) -> bool {
+        if self.w == 0.0 || self.h == 0.0 {
+            return false;
+        }
+        let min_x = self.min_x();
+        let max_x = self.max_x();
+        let min_y = self.min_y();
+        let max_y = self.max_y();
+        x >= min_x && x < max_x && y >= min_y && y < max_y
     }
 }
