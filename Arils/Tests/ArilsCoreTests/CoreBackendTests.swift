@@ -5,7 +5,7 @@ import Testing
 /// `CoreModule.rustByDefault`; explicit backends and the Debug/COMPARE module
 /// list override it as documented.
 @Test func linkedCoreUsesApprovedDefaultModules() {
-    #expect(CoreModule.rustByDefault == [.gif])
+    #expect(CoreModule.rustByDefault == [.gif, .spring])
     for module in CoreModule.allCases {
         #expect(!CoreBackend.swift.runsRust(module), "\(module)")
         let automatic = CoreModule.debugOverrides?.contains(module) ?? CoreModule.rustByDefault.contains(module)

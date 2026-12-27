@@ -48,7 +48,7 @@ public enum CoreModule: String, CaseIterable, Sendable {
     case faceEstimate, landmarkLayout, faceReview, pairColor
 
     /// フェーズ1: 比較テストに通ったモジュールだけを足していく。
-    public static let rustByDefault: Set<CoreModule> = [.gif]
+    public static let rustByDefault: Set<CoreModule> = [.gif, .spring]
 
     #if DEBUG || CASTOR_RUST_COMPARE
     /// Comparison switchboard for Debug and `-DCASTOR_RUST_COMPARE` Release
