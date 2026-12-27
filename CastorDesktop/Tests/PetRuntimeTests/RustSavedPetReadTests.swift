@@ -150,16 +150,7 @@ private func savedPetDump(_ payload: SwiftSavedPetSource) -> Data {
 }
 
 private func savedPetActivity() -> (rust: Int, fallback: Int) {
-    for line in RustCoreActivity.lines() where line.hasPrefix("rust-core: savedPetRead ") {
-        var rust = 0
-        var fallback = 0
-        for field in line.split(separator: " ") {
-            if field.hasPrefix("rust=") { rust = Int(field.dropFirst(5)) ?? 0 }
-            if field.hasPrefix("fallback=") { fallback = Int(field.dropFirst(9)) ?? 0 }
-        }
-        return (rust, fallback)
-    }
-    return (0, 0)
+    RustCoreActivity.threadCounts(.savedPetRead)
 }
 
 private struct SavedPetParityCounts {
@@ -628,7 +619,7 @@ enum RustSavedPetReadPetSourceCases {
         for name in ["small-mac.json", "small-win.json"] {
             let data = try savedPetFixture(name)
             let swiftAsset = try PetSource.loadAsset(data: data, backend: .swift)
-            RustCoreActivity.reset()
+            RustCoreActivity.beginThreadCapture()
             let rustAsset = try PetSource.loadAsset(data: data, backend: .rust)
             #expect(try rustAsset.data() == (try swiftAsset.data()), "\(name)")
             #if DEBUG || CASTOR_RUST_COMPARE
@@ -641,7 +632,7 @@ enum RustSavedPetReadPetSourceCases {
     static func rustSavedPetReadPetSourceAutomaticFollowsDefault() throws {
         let usesRust = CoreBackend.automatic.runsRust(.savedPetRead)
         let data = try savedPetFixture("small-mac.json")
-        RustCoreActivity.reset()
+        RustCoreActivity.beginThreadCapture()
         let asset = try PetSource.loadAsset(data: data)
         #expect(try asset.data() == (try PetSource.loadAsset(data: data, backend: .swift).data()))
         #if DEBUG || CASTOR_RUST_COMPARE
@@ -657,7 +648,7 @@ enum RustSavedPetReadPetSourceCases {
     static func rustSavedPetReadPetSourceDoesNotSendNonJSONOrBplistToSavedPetReader() throws {
         // Binary archive goes only to archiveRead.
         let binary = try savedPetFixture("small-std.arils")
-        RustCoreActivity.reset()
+        RustCoreActivity.beginThreadCapture()
         _ = try PetSource.loadAsset(data: binary, backend: .rust)
         #if DEBUG || CASTOR_RUST_COMPARE
         #expect(savedPetActivity().rust == 0 && savedPetActivity().fallback == 0)
@@ -667,7 +658,7 @@ enum RustSavedPetReadPetSourceCases {
         let plist = try PropertyListSerialization.propertyList(from: binary, options: [], format: nil)
         let xml = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
         #expect(!xml.starts(with: Data("bplist00".utf8)))
-        RustCoreActivity.reset()
+        RustCoreActivity.beginThreadCapture()
         let xmlAsset = try PetSource.loadAsset(data: xml, backend: .rust)
         guard case .standard = xmlAsset else {
             Issue.record("XML archive did not load as standard")
@@ -679,7 +670,7 @@ enum RustSavedPetReadPetSourceCases {
 
         // Plain garbage and a JSON array are not CastorPet JSON objects.
         for garbage in [Data([1, 2, 3]), Data(), Data("[]".utf8), Data("not json".utf8)] {
-            RustCoreActivity.reset()
+            RustCoreActivity.beginThreadCapture()
             #expect(throws: (any Error).self) {
                 _ = try PetSource.loadAsset(data: garbage, backend: .rust)
             }
@@ -695,7 +686,7 @@ enum RustSavedPetReadPetSourceCases {
         let alien = Data(macText.replacingOccurrences(
             of: "\"evasionStyle\" : \"calm\"", with: "\"evasionStyle\" : \"alien\"").utf8)
         let swiftAsset = try PetSource.loadAsset(data: alien, backend: .swift)
-        RustCoreActivity.reset()
+        RustCoreActivity.beginThreadCapture()
         let rustAsset = try PetSource.loadAsset(data: alien, backend: .rust)
         #expect(try rustAsset.data() == (try swiftAsset.data()))
         #if DEBUG || CASTOR_RUST_COMPARE
@@ -705,20 +696,20 @@ enum RustSavedPetReadPetSourceCases {
 
         // The common entry exposes the two semantics directly.
         let calm = Data("{\"evasionStyle\":\"robot\",\"imageData\":\"AQID\"}".utf8)
-        RustCoreActivity.reset()
+        RustCoreActivity.beginThreadCapture()
         let strict = SavedPetRead.decodeRust(calm, validatesEvasionStyle: true, backend: .rust)
         #expect(strict?.evasionStyle?.rawValue == "robot")
         #expect(strict?.imageData == Data([1, 2, 3]))
         #if DEBUG || CASTOR_RUST_COMPARE
         #expect(savedPetActivity().rust == 1 && savedPetActivity().fallback == 0)
         #endif
-        RustCoreActivity.reset()
+        RustCoreActivity.beginThreadCapture()
         #expect(SavedPetRead.decodeRust(Data("{\"evasionStyle\":\"alien\"}".utf8),
                                         validatesEvasionStyle: true, backend: .rust) == nil)
         #if DEBUG || CASTOR_RUST_COMPARE
         #expect(savedPetActivity().rust == 0 && savedPetActivity().fallback == 1)
         #endif
-        RustCoreActivity.reset()
+        RustCoreActivity.beginThreadCapture()
         let lenient = SavedPetRead.decodeRust(Data("{\"evasionStyle\":\"alien\"}".utf8),
                                               validatesEvasionStyle: false, backend: .rust)
         #expect(lenient != nil && lenient?.evasionStyle == nil)
@@ -735,7 +726,7 @@ enum RustSavedPetReadPetSourceCases {
         let strictFloatVersion = Data(macText.replacingOccurrences(
             of: "\"version\" : 1", with: "\"version\" : 1.0").utf8)
         let swiftAsset = try PetSource.loadAsset(data: strictFloatVersion, backend: .swift)
-        RustCoreActivity.reset()
+        RustCoreActivity.beginThreadCapture()
         let rustAsset = try PetSource.loadAsset(data: strictFloatVersion, backend: .rust)
         #expect(try rustAsset.data() == (try swiftAsset.data()))
         #if DEBUG || CASTOR_RUST_COMPARE
@@ -752,14 +743,14 @@ enum RustSavedPetReadPetSourceCases {
 
         for fault in [RustSavedPetReadFault.ffiFailure, .panicStatus,
                       .unknownVersion, .truncatedBlob] {
-            RustCoreActivity.reset()
+            RustCoreActivity.beginThreadCapture()
             RustSavedPetReadTestHooks.failNext(fault)
             let loaded = try PetSource.loadAsset(data: data, backend: .rust)
             #expect(try loaded.data() == swiftData, "\(fault)")
             let counts = savedPetActivity()
             #expect(counts.rust == 0 && counts.fallback == 1, "\(fault): \(counts)")
 
-            RustCoreActivity.reset()
+            RustCoreActivity.beginThreadCapture()
             RustSavedPetReadTestHooks.failNext(fault)
             #expect(SavedPetRead.decodeRust(
                 data, validatesEvasionStyle: true, backend: .rust) == nil, "\(fault)")
@@ -779,7 +770,7 @@ enum RustSavedPetReadPetSourceCases {
             swiftError = error
         }
         for fault in [RustSavedPetReadFault.ffiFailure, .panicStatus] {
-            RustCoreActivity.reset()
+            RustCoreActivity.beginThreadCapture()
             RustSavedPetReadTestHooks.failNext(fault)
             do {
                 _ = try PetSource.loadAsset(data: broken, backend: .rust)
@@ -791,7 +782,7 @@ enum RustSavedPetReadPetSourceCases {
                 #expect(counts.rust == 0 && counts.fallback == 1, "\(fault): \(counts)")
             }
         }
-        RustCoreActivity.reset()
+        RustCoreActivity.beginThreadCapture()
         do {
             _ = try PetSource.loadAsset(data: broken, backend: .rust)
             Issue.record("broken JSON unexpectedly loaded")

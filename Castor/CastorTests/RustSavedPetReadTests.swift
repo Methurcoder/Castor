@@ -7,16 +7,7 @@ import Testing
 @testable import Castor
 
 private func appSavedPetActivity() -> (rust: Int, fallback: Int) {
-    for line in RustCoreActivity.lines() where line.hasPrefix("rust-core: savedPetRead ") {
-        var rust = 0
-        var fallback = 0
-        for field in line.split(separator: " ") {
-            if field.hasPrefix("rust=") { rust = Int(field.dropFirst(5)) ?? 0 }
-            if field.hasPrefix("fallback=") { fallback = Int(field.dropFirst(9)) ?? 0 }
-        }
-        return (rust, fallback)
-    }
-    return (0, 0)
+    RustCoreActivity.threadCounts(.savedPetRead)
 }
 
 private func withTemporaryPetFile(
@@ -51,7 +42,7 @@ struct SavedPetReadIntegrationTests {
             evasionStyle: .robot)
         let data = try JSONEncoder().encode(payload)
         try withTemporaryPetFile(data) { base in
-            RustCoreActivity.reset()
+            RustCoreActivity.beginThreadCapture()
             let rust = try #require(PetCharacterStore.load(in: base, backend: .rust))
             #expect(rust.document == document)
             #expect(rust.imageData == payload.imageData)
@@ -65,7 +56,7 @@ struct SavedPetReadIntegrationTests {
             }
             #endif
 
-            RustCoreActivity.reset()
+            RustCoreActivity.beginThreadCapture()
             let swift = try #require(PetCharacterStore.load(in: base, backend: .swift))
             #expect(swift.document == document)
             #expect(swift.evasionStyle?.rawValue == "robot")
@@ -75,7 +66,7 @@ struct SavedPetReadIntegrationTests {
             #endif
 
             if ProcessInfo.processInfo.environment["CASTOR_RUST_MODULES"] == nil {
-                RustCoreActivity.reset()
+                RustCoreActivity.beginThreadCapture()
                 let automatic = try #require(PetCharacterStore.load(in: base))
                 #expect(automatic.evasionStyle?.rawValue == "robot")
                 #if DEBUG || CASTOR_RUST_COMPARE
@@ -110,7 +101,7 @@ struct SavedPetReadIntegrationTests {
         let data = try JSONEncoder().encode(payload)
 
         let swift = try PetCharacterStore.decodedImportedPet(data, backend: .swift)
-        RustCoreActivity.reset()
+        RustCoreActivity.beginThreadCapture()
         let rust = try PetCharacterStore.decodedImportedPet(data, backend: .rust)
         #expect(rust.document == swift.document)
         #expect(rust.imageData == swift.imageData)
@@ -135,9 +126,9 @@ struct SavedPetReadIntegrationTests {
 
         // load() returns nil for an unknown style with both backends.
         try withTemporaryPetFile(alien) { base in
-            RustCoreActivity.reset()
+            RustCoreActivity.beginThreadCapture()
             #expect(PetCharacterStore.load(in: base, backend: .swift) == nil)
-            RustCoreActivity.reset()
+            RustCoreActivity.beginThreadCapture()
             #expect(PetCharacterStore.load(in: base, backend: .rust) == nil)
             #if DEBUG || CASTOR_RUST_COMPARE
             if SavedPetRead.isRustLinked {
@@ -153,7 +144,7 @@ struct SavedPetReadIntegrationTests {
             _ = try PetCharacterStore.decodedImportedPet(alien, backend: .swift)
         } catch { swiftError = error }
         #expect(swiftError != nil)
-        RustCoreActivity.reset()
+        RustCoreActivity.beginThreadCapture()
         do {
             _ = try PetCharacterStore.decodedImportedPet(alien, backend: .rust)
             Issue.record("unknown evasionStyle unexpectedly decoded")
@@ -174,7 +165,7 @@ struct SavedPetReadIntegrationTests {
             "imageData":"AQID","evasionStyle":null}
             """.utf8)
         try withTemporaryPetFile(plain) { base in
-            RustCoreActivity.reset()
+            RustCoreActivity.beginThreadCapture()
             let decoded = try #require(PetCharacterStore.load(in: base, backend: .rust))
             #expect(decoded.evasionStyle == nil)
             #expect(decoded.imageData == Data([1, 2, 3]))
@@ -192,7 +183,7 @@ struct SavedPetReadIntegrationTests {
         // Malformed JSON object (starts with `{`): Rust rejects, Swift owns error.
         let broken = Data("{\"imageData\":".utf8)
         try withTemporaryPetFile(broken) { base in
-            RustCoreActivity.reset()
+            RustCoreActivity.beginThreadCapture()
             #expect(PetCharacterStore.load(in: base, backend: .rust) == nil)
             #if DEBUG || CASTOR_RUST_COMPARE
             if SavedPetRead.isRustLinked {
@@ -209,7 +200,7 @@ struct SavedPetReadIntegrationTests {
         do {
             _ = try PetCharacterStore.decodedImportedPet(broken, backend: .swift)
         } catch { swiftError = error }
-        RustCoreActivity.reset()
+        RustCoreActivity.beginThreadCapture()
         do {
             _ = try PetCharacterStore.decodedImportedPet(broken, backend: .rust)
             Issue.record("broken JSON unexpectedly decoded")
@@ -227,7 +218,7 @@ struct SavedPetReadIntegrationTests {
 
         // Non-JSON data never reaches savedPetRead or records a fallback.
         for garbage in [Data([1, 2, 3]), Data(), Data("not json".utf8)] {
-            RustCoreActivity.reset()
+            RustCoreActivity.beginThreadCapture()
             var errorRust: (any Error)?
             var errorSwift: (any Error)?
             do { _ = try PetCharacterStore.decodedImportedPet(garbage, backend: .rust) }

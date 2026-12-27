@@ -14,16 +14,7 @@ private func petSourceFixture(_ name: String) throws -> Data {
 }
 
 private func petSourceArchiveReadActivity() -> (rust: Int, fallback: Int) {
-    for line in RustCoreActivity.lines() where line.hasPrefix("rust-core: archiveRead ") {
-        var rust = 0
-        var fallback = 0
-        for field in line.split(separator: " ") {
-            if field.hasPrefix("rust=") { rust = Int(field.dropFirst(5)) ?? 0 }
-            if field.hasPrefix("fallback=") { fallback = Int(field.dropFirst(9)) ?? 0 }
-        }
-        return (rust, fallback)
-    }
-    return (0, 0)
+    RustCoreActivity.threadCounts(.archiveRead)
 }
 
 @Suite(.serialized)
@@ -33,7 +24,7 @@ struct RustArchiveReadPetSourceTests {
                      "small-std-legacy-all.arils", "small-quality-legacy-all.arils"] {
             let data = try petSourceFixture(name)
             let swiftAsset = try PetSource.loadAsset(data: data, backend: .swift)
-            RustCoreActivity.reset()
+            RustCoreActivity.beginThreadCapture()
             let rustAsset = try PetSource.loadAsset(data: data, backend: .rust)
             #expect(try rustAsset.data() == (try swiftAsset.data()), "\(name)")
             if name.contains("quality") {
@@ -57,7 +48,7 @@ struct RustArchiveReadPetSourceTests {
     @Test func rustArchiveReadPetSourceAutomaticUsesRustByDefault() throws {
         guard ProcessInfo.processInfo.environment["CASTOR_RUST_MODULES"] == nil else { return }
         let data = try petSourceFixture("small-std.arils")
-        RustCoreActivity.reset()
+        RustCoreActivity.beginThreadCapture()
         let asset = try PetSource.loadAsset(data: data)
         guard case .standard = asset else {
             Issue.record("expected standard archive")
@@ -72,7 +63,7 @@ struct RustArchiveReadPetSourceTests {
     @Test func rustArchiveReadPetSourceDoesNotSendJSONOrXMLToRust() throws {
         for name in ["small-mac.json", "small-win.json"] {
             let data = try petSourceFixture(name)
-            RustCoreActivity.reset()
+            RustCoreActivity.beginThreadCapture()
             let asset = try PetSource.loadAsset(data: data, backend: .rust)
             let encoded = try asset.data()
             let swiftAsset = try PetSource.loadAsset(data: data, backend: .swift)
@@ -87,7 +78,7 @@ struct RustArchiveReadPetSourceTests {
         let plist = try PropertyListSerialization.propertyList(from: stdData, options: [], format: nil)
         let xml = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
         #expect(!xml.starts(with: Data("bplist00".utf8)))
-        RustCoreActivity.reset()
+        RustCoreActivity.beginThreadCapture()
         let asset = try PetSource.loadAsset(data: xml, backend: .rust)
         guard case .standard = asset else {
             Issue.record("XML archive did not load as a single archive")
@@ -115,7 +106,7 @@ struct RustArchiveReadPetSourceTests {
             fromPropertyList: plist, format: .binary, options: 0)
         #expect(mutatedStd.starts(with: Data("bplist00".utf8)))
         let swiftStd = try PetSource.loadAsset(data: mutatedStd, backend: .swift)
-        RustCoreActivity.reset()
+        RustCoreActivity.beginThreadCapture()
         let rustStd = try PetSource.loadAsset(data: mutatedStd, backend: .rust)
         #expect(try rustStd.data() == (try swiftStd.data()))
         #if DEBUG || CASTOR_RUST_COMPARE
@@ -136,7 +127,7 @@ struct RustArchiveReadPetSourceTests {
             Issue.record("expected Swift to accept the legacy-quality mutation")
             return
         }
-        RustCoreActivity.reset()
+        RustCoreActivity.beginThreadCapture()
         let rustQuality = try PetSource.loadAsset(data: mutatedQuality, backend: .rust)
         guard case .quality = rustQuality else {
             Issue.record("expected Rust fallback to keep Quality")
@@ -164,7 +155,7 @@ struct RustArchiveReadPetSourceTests {
         } catch {
             swiftError = error
         }
-        RustCoreActivity.reset()
+        RustCoreActivity.beginThreadCapture()
         do {
             _ = try PetSource.loadAsset(data: badVersion, backend: .rust)
             Issue.record("unsupported quality version unexpectedly loaded through Rust")
@@ -191,7 +182,7 @@ struct RustArchiveReadPetSourceTests {
         } catch {
             swiftError = error
         }
-        RustCoreActivity.reset()
+        RustCoreActivity.beginThreadCapture()
         do {
             _ = try PetSource.loadAsset(data: broken, backend: .rust)
             Issue.record("truncated archive unexpectedly loaded through Rust")

@@ -13,13 +13,46 @@ public enum RustCoreActivity {
     nonisolated(unsafe) private static var rustCounts: [CoreModule: Int] = [:]
     nonisolated(unsafe) private static var fallbackCounts: [CoreModule: Int] = [:]
 
+    private static let captureKey = "castor.rustCoreActivity.capture"
+    private final class ThreadCapture {
+        var rust: [CoreModule: Int] = [:]
+        var fallback: [CoreModule: Int] = [:]
+    }
+
+    public static func beginThreadCapture() {
+        Thread.current.threadDictionary[captureKey] = ThreadCapture()
+    }
+
+    public static func endThreadCapture() {
+        Thread.current.threadDictionary.removeObject(forKey: captureKey)
+    }
+
+    public static func threadCounts(_ module: CoreModule) -> (rust: Int, fallback: Int) {
+        guard let capture = Thread.current.threadDictionary[captureKey] as? ThreadCapture else { return (0, 0) }
+        return (capture.rust[module] ?? 0, capture.fallback[module] ?? 0)
+    }
+
+    private static func recordThreadRust(_ module: CoreModule) {
+        if let capture = Thread.current.threadDictionary[captureKey] as? ThreadCapture {
+            capture.rust[module, default: 0] += 1
+        }
+    }
+
+    private static func recordThreadFallback(_ module: CoreModule) {
+        if let capture = Thread.current.threadDictionary[captureKey] as? ThreadCapture {
+            capture.fallback[module, default: 0] += 1
+        }
+    }
+
     public static func recordRust(_ module: CoreModule) {
+        recordThreadRust(module)
         lock.lock()
         rustCounts[module, default: 0] += 1
         lock.unlock()
     }
 
     public static func recordFallback(_ module: CoreModule) {
+        recordThreadFallback(module)
         lock.lock()
         fallbackCounts[module, default: 0] += 1
         lock.unlock()
@@ -49,6 +82,9 @@ public enum RustCoreActivity {
     #else
     @inline(__always) public static func recordRust(_ module: CoreModule) {}
     @inline(__always) public static func recordFallback(_ module: CoreModule) {}
+    @inline(__always) public static func beginThreadCapture() {}
+    @inline(__always) public static func endThreadCapture() {}
+    public static func threadCounts(_ module: CoreModule) -> (rust: Int, fallback: Int) { (0, 0) }
     public static func reset() {}
     public static func lines() -> [String] { [] }
     public static func reportToStandardError() {}

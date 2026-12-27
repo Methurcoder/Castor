@@ -5,16 +5,7 @@ import ArilsCore
 @testable import ArilsPlayer
 
 private func archiveReadActivity() -> (rust: Int, fallback: Int) {
-    for line in RustCoreActivity.lines() where line.hasPrefix("rust-core: archiveRead ") {
-        var rust = 0
-        var fallback = 0
-        for field in line.split(separator: " ") {
-            if field.hasPrefix("rust=") { rust = Int(field.dropFirst(5)) ?? 0 }
-            if field.hasPrefix("fallback=") { fallback = Int(field.dropFirst(9)) ?? 0 }
-        }
-        return (rust, fallback)
-    }
-    return (0, 0)
+    RustCoreActivity.threadCounts(.archiveRead)
 }
 
 @Suite(.serialized)
@@ -27,7 +18,7 @@ struct RustArchiveReadActivityTests {
                 Issue.record("\(name): Swift read failed")
                 continue
             }
-            RustCoreActivity.reset()
+            RustCoreActivity.beginThreadCapture()
             switch expected {
             case let .standard(swiftArchive):
                 let actual = try AvatarArchive(data: data, backend: .rust)
@@ -48,7 +39,7 @@ struct RustArchiveReadActivityTests {
     @Test func rustArchiveReadAutomaticUsesRustByDefault() throws {
         guard ProcessInfo.processInfo.environment["CASTOR_RUST_MODULES"] == nil else { return }
         let data = try archiveReadFixtureData("small-std.arils")
-        RustCoreActivity.reset()
+        RustCoreActivity.beginThreadCapture()
         let archive = try AvatarArchive(data: data)
         #expect(archive.rig.parts.count == 2)
         #if DEBUG || CASTOR_RUST_COMPARE
@@ -67,21 +58,21 @@ struct RustArchiveReadActivityTests {
         let qualityDump = archiveReadCanonicalDump(.quality(qualityExpected))
 
         for fault in [RustArchiveReadFault.ffiFailure, .panicStatus, .unknownVersion, .truncatedBlob] {
-            RustCoreActivity.reset()
+            RustCoreActivity.beginThreadCapture()
             RustArchiveReadTestHooks.failNext(fault)
             let loaded = try AvatarArchive(data: std, backend: .rust)
             #expect(archiveReadCanonicalDump(.standard(loaded)) == stdDump, "\(fault)")
             var counts = archiveReadActivity()
             #expect(counts.rust == 0 && counts.fallback == 1, "\(fault): \(counts)")
 
-            RustCoreActivity.reset()
+            RustCoreActivity.beginThreadCapture()
             RustArchiveReadTestHooks.failNext(fault)
             let loadedQuality = try QualityAvatarArchive(data: qualityData, backend: .rust)
             #expect(archiveReadCanonicalDump(.quality(loadedQuality)) == qualityDump, "\(fault)")
             counts = archiveReadActivity()
             #expect(counts.rust == 0 && counts.fallback == 1, "\(fault): \(counts)")
 
-            RustCoreActivity.reset()
+            RustCoreActivity.beginThreadCapture()
             RustArchiveReadTestHooks.failNext(fault)
             #expect(AvatarArchive.readContents(data: std, backend: .rust) == nil)
             counts = archiveReadActivity()
@@ -100,7 +91,7 @@ struct RustArchiveReadActivityTests {
             swiftError = error
         }
         for fault in [RustArchiveReadFault.ffiFailure, .panicStatus] {
-            RustCoreActivity.reset()
+            RustCoreActivity.beginThreadCapture()
             RustArchiveReadTestHooks.failNext(fault)
             do {
                 _ = try AvatarArchive(data: broken, backend: .rust)
@@ -120,7 +111,7 @@ struct RustArchiveReadActivityTests {
         } catch {
             swiftQualityError = error
         }
-        RustCoreActivity.reset()
+        RustCoreActivity.beginThreadCapture()
         RustArchiveReadTestHooks.failNext(.panicStatus)
         do {
             _ = try QualityAvatarArchive(data: broken, backend: .rust)
