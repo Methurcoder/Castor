@@ -205,7 +205,7 @@ class RustCoreContractTests(unittest.TestCase):
         self.assertNotRegex(core, r"\bvar runsRust\b")
         match = re.search(r"public static let rustByDefault: Set<CoreModule> = \[(.*?)\]", core, re.S)
         self.assertIsNotNone(match)
-        self.assertEqual(re.findall(r"\.([A-Za-z0-9_]+)", match.group(1)), ['gif', 'spring', 'sway', 'deformation'])
+        self.assertEqual(re.findall(r"\.([A-Za-z0-9_]+)", match.group(1)), ['gif', 'spring', 'sway', 'deformation', 'raster'])
         self.assertIn('CASTOR_RUST_MODULES', core)
         self.assertIn("#if DEBUG || CASTOR_RUST_COMPARE", core)
         expected = {
