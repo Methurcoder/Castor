@@ -9,12 +9,18 @@ import ArilsCore
 /// inputs and receives the resolved parameters.
 final class RustMotion {
     private let handle: OpaquePointer
-    private let table: [ParameterID]
+    private var table: [ParameterID]
+    private var index: [ParameterID: Int]
     private var values: [Float]
     private var present: [UInt8]
     /// Set when an FFI call reports an error (including a caught panic). The
     /// controller then drops this owner and finishes the session in Swift.
     private(set) var failed = false
+    #if DEBUG
+    /// Test hook (Debug builds only): fail the next update once, as a caught
+    /// panic on the Rust handle would, so MotionController falls back to Swift.
+    var debugFailNextUpdate = false
+    #endif
 
     init?(descriptors: [ParameterDescriptor], configuration: MotionController.Configuration) {
         var table: [ParameterID] = []
@@ -72,11 +78,29 @@ final class RustMotion {
         guard status == 0, let created else { return nil }
         handle = created
         self.table = table
+        self.index = index
         values = [Float](repeating: 0, count: table.count)
         present = [UInt8](repeating: 0, count: table.count)
     }
 
     deinit { castor_motion_controller_destroy(handle) }
+
+    /// Resolves a parameter id to its table index, extending the table (as
+    /// unregistered, pass-through) for ids only a tug input mentions.
+    private func ensureIndex(_ id: ParameterID) -> Int? {
+        if let existing = index[id] { return existing }
+        var added = 0
+        guard castor_motion_controller_add_parameter(handle, &added) == 0,
+              added == table.count else {
+            failed = true
+            return nil
+        }
+        index[id] = added
+        table.append(id)
+        values.append(0)
+        present.append(0)
+        return added
+    }
 
     private static func code(_ behavior: MotionBehavior) -> Int32 {
         switch behavior {
@@ -90,6 +114,13 @@ final class RustMotion {
 
     func update(at time: Double, inputs: MotionInputs) -> [ParameterID: Float]? {
         guard !failed else { return nil }
+        #if DEBUG
+        if debugFailNextUpdate {
+            debugFailNextUpdate = false
+            failed = true
+            return nil
+        }
+        #endif
         var raw = CastorMotionInputs()
         if let pointer = inputs.pointer { raw.has_pointer = 1; raw.pointer_x = pointer.x; raw.pointer_y = pointer.y }
         raw.is_speaking = inputs.isSpeaking ? 1 : 0
@@ -113,6 +144,23 @@ final class RustMotion {
         raw.behavior = Self.code(inputs.behavior)
         if let hesitation = inputs.hesitation { raw.has_hesitation = 1; raw.hesitation = hesitation }
         if let level = inputs.listenerVoiceLevel { raw.has_listener_voice_level = 1; raw.listener_voice_level = level }
+        if let tug = inputs.tug {
+            guard let grab = ensureIndex(tug.grab),
+                  let grabY = ensureIndex(tug.grabY),
+                  let pull = ensureIndex(tug.pull),
+                  let pullX = ensureIndex(tug.pullX),
+                  let pullY = ensureIndex(tug.pullY) else { return nil }
+            raw.has_tug = 1
+            raw.tug_grab = UInt32(grab)
+            raw.tug_grab_y = UInt32(grabY)
+            raw.tug_pull = UInt32(pull)
+            raw.tug_pull_x = UInt32(pullX)
+            raw.tug_pull_y = UInt32(pullY)
+            raw.tug_grab_value_x = tug.grabValue.x
+            raw.tug_grab_value_y = tug.grabValue.y
+            raw.tug_offset_x = tug.offset.x
+            raw.tug_offset_y = tug.offset.y
+        }
 
         let count = table.count
         let status = values.withUnsafeMutableBufferPointer { v in
@@ -124,6 +172,7 @@ final class RustMotion {
             failed = true
             return nil
         }
+        RustCoreActivity.recordRust(.motion)
         var result: [ParameterID: Float] = [:]
         result.reserveCapacity(count)
         for i in 0..<count where present[i] != 0 { result[table[i]] = values[i] }

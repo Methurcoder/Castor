@@ -161,4 +161,24 @@ mod tests {
         }
         assert_eq!(value, [x.value, y.value]);
     }
+
+    #[test]
+    fn values_are_additive_and_append_unregistered_parameters() {
+        use crate::core::Values;
+        let mut values = Values::new(vec![Some((-30.0, 30.0, 0.0))]);
+        values.add(0, 40.0);
+        values.set(0, 5.0);
+        assert_eq!(values.resolved(), vec![Some(30.0)]);
+        let extra = values.add_parameter(None);
+        assert_eq!(extra, 1);
+        assert_eq!(values.resolved()[1], None);
+        values.set(extra, 0.25);
+        values.add(extra, 0.5);
+        assert_eq!(values.resolved()[1], Some(0.75));
+        values.clear();
+        assert_eq!(values.resolved(), vec![Some(0.0), None]);
+        let delta = values.add_parameter(None);
+        values.add(delta, 2.0);
+        assert_eq!(values.resolved()[delta], Some(2.0));
+    }
 }

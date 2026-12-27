@@ -30,6 +30,17 @@ pub struct FaceTracking {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub struct TugInput {
+    pub grab: usize,
+    pub grab_y: usize,
+    pub pull: usize,
+    pub pull_x: usize,
+    pub pull_y: usize,
+    pub grab_value: [f32; 2],
+    pub offset: [f32; 2],
+}
+
+#[derive(Clone, Copy, Debug)]
 pub struct Inputs {
     pub pointer: Option<[f32; 2]>,
     pub is_speaking: bool,
@@ -44,6 +55,7 @@ pub struct Inputs {
     pub behavior: Behavior,
     pub hesitation: Option<f32>,
     pub listener_voice_level: Option<f32>,
+    pub tug: Option<TugInput>,
 }
 
 impl Inputs {
@@ -130,6 +142,9 @@ pub struct Ids {
     pub shoulder_y: usize,
     pub arm_left_sway: usize,
     pub arm_right_sway: usize,
+    pub arm_left_angle: usize,
+    pub arm_right_angle: usize,
+    pub eyebrow_y: usize,
     pub touch_squash: usize,
 }
 
@@ -249,6 +264,8 @@ impl Breathing {
         let breath = wave * depth;
         v.add(ids.breath, breath);
         v.add(ids.shoulder_y, 0.18 * breath);
+        v.add(ids.arm_left_angle, 1.1 * breath);
+        v.add(ids.arm_right_angle, -1.1 * breath);
     }
 }
 
@@ -289,14 +306,16 @@ impl IdleSway {
         };
         Self {
             channels: vec![
-                ch(ids.angle_x, "angleX", 0.13, 4.5),
-                ch(ids.angle_y, "angleY", 0.11, 2.5),
-                ch(ids.angle_z, "angleZ", 0.09, 3.2),
-                ch(ids.body_angle_x, "bodyAngleX", 0.07, 2.0),
-                ch(ids.body_angle_z, "bodyAngleZ", 0.06, 1.4),
+                ch(ids.angle_x, "angleX", 0.13, 5.0),
+                ch(ids.angle_y, "angleY", 0.11, 3.0),
+                ch(ids.angle_z, "angleZ", 0.09, 5.0),
+                ch(ids.body_angle_x, "bodyAngleX", 0.07, 2.2),
+                ch(ids.body_angle_z, "bodyAngleZ", 0.06, 2.2),
                 ch(ids.body_y, "bodyY", 0.10, 0.05),
                 ch(ids.arm_left_sway, "armLeftSway", 0.08, 0.45),
                 ch(ids.arm_right_sway, "armRightSway", 0.085, 0.45),
+                ch(ids.arm_left_angle, "armLeftAngle", 0.075, 2.4),
+                ch(ids.arm_right_angle, "armRightAngle", 0.08, 2.4),
             ],
             personality: personality.sanitized(),
             focus: spring(1.0, 0.5, 1.0),
@@ -316,41 +335,50 @@ impl IdleSway {
 
 // -------------------------------------------------------------- attitude ---
 
-type Pose = [f32; 9];
+type Pose = [f32; 12];
 
 fn pose_for(b: Behavior, side: f32) -> Pose {
-    // angleX, angleY, angleZ, eyeOpen, mouthForm, mouthOpen, bodyY, bodyAngleZ, shoulderY
-    let mut p = [0f32; 9];
+    // angleX, angleY, angleZ, eyeOpen, mouthForm, mouthOpen, bodyY, bodyAngleZ,
+    // shoulderY, eyebrowY, armLeftAngle, armRightAngle
+    let mut p = [0f32; 12];
     match b {
         Behavior::Idle => {}
         Behavior::Listening => {
-            p[1] = -1.5;
-            p[2] = 4.0;
+            p[1] = -2.0;
+            p[2] = 9.5;
             p[3] = 0.06;
+            p[9] = 0.18;
             p[4] = 0.18;
             p[6] = -0.02;
+            p[7] = 1.4;
         }
         Behavior::Thinking => {
-            p[0] = 4.0 * side;
-            p[1] = 3.0;
-            p[2] = -5.0 * side;
+            p[0] = 5.0 * side;
+            p[1] = 4.0;
+            p[2] = -10.5 * side;
             p[3] = -0.12;
+            p[9] = -0.22;
             p[4] = -0.25;
-            p[7] = -1.0 * side;
+            p[7] = -2.2 * side;
         }
         Behavior::Speaking => {
-            p[1] = 1.0;
+            p[1] = 1.5;
+            p[2] = 1.8;
             p[3] = 0.04;
+            p[9] = 0.08;
             p[4] = 0.1;
         }
         Behavior::Surprised => {
-            p[1] = 6.0;
-            p[2] = -2.0;
+            p[1] = 8.5;
+            p[2] = -4.5;
             p[3] = 0.2;
+            p[9] = 0.85;
             p[5] = 0.3;
             p[4] = -0.35;
             p[6] = 0.08;
             p[8] = 0.25;
+            p[10] = 5.5;
+            p[11] = -5.5;
         }
     }
     p
@@ -361,8 +389,8 @@ fn pose_scaled(p: Pose, f: f32) -> Pose {
 }
 
 fn pose_lerp(a: Pose, b: Pose, t: f32) -> Pose {
-    let mut out = [0f32; 9];
-    for i in 0..9 {
+    let mut out = [0f32; 12];
+    for i in 0..12 {
         out[i] = a[i] + (b[i] - a[i]) * t;
     }
     out
@@ -371,7 +399,7 @@ fn pose_lerp(a: Pose, b: Pose, t: f32) -> Pose {
 struct Attitude {
     rng: SeededRandom,
     personality: Personality,
-    springs: [Spring; 9],
+    springs: [Spring; 12],
     applied: Behavior,
     pending: Option<Behavior>,
     onset_at: f64,
@@ -396,12 +424,12 @@ impl Attitude {
         Self {
             rng: SeededRandom::new(seed, "attitude"),
             personality: personality.sanitized(),
-            springs: [spring(0.0, 1.3, 1.0); 9],
+            springs: [spring(0.0, 1.3, 1.0); 12],
             applied: Behavior::Idle,
             pending: None,
             onset_at: 0.0,
-            start_pose: [0.0; 9],
-            target_pose: [0.0; 9],
+            start_pose: [0.0; 12],
+            target_pose: [0.0; 12],
             hitch_until: -f64::MAX,
             hitch_fraction: 0.4,
             surprise_started_at: -f64::MAX,
@@ -410,7 +438,17 @@ impl Attitude {
 
     fn update(&mut self, c: &Context, v: &mut Values, cues: &mut Cues, ids: &Ids) {
         let time = c.time;
-        let hesitation = clamp(c.inputs.hesitation.unwrap_or(self.personality.hesitation), 0.0, 1.0);
+        let fallback_hesitation = if self.personality.hesitation.is_finite() {
+            clamp(self.personality.hesitation, 0.0, 1.0)
+        } else {
+            0.0
+        };
+        let raw_hesitation = c.inputs.hesitation.unwrap_or(self.personality.hesitation);
+        let hesitation = if raw_hesitation.is_finite() {
+            clamp(raw_hesitation, 0.0, 1.0)
+        } else {
+            fallback_hesitation
+        };
         let requested = c.inputs.effective_behavior();
         if requested != self.pending.unwrap_or(self.applied) {
             if requested == self.applied {
@@ -435,7 +473,7 @@ impl Attitude {
             let relax = smoothstep(0.6, 2.5, elapsed);
             target = pose_scaled(target, 1.0 - 0.45 * relax);
         }
-        let channel_ids: [&[usize]; 9] = [
+        let channel_ids: [&[usize]; 12] = [
             &[ids.angle_x],
             &[ids.angle_y],
             &[ids.angle_z],
@@ -445,6 +483,9 @@ impl Attitude {
             &[ids.body_y],
             &[ids.body_angle_z],
             &[ids.shoulder_y],
+            &[ids.eyebrow_y],
+            &[ids.arm_left_angle],
+            &[ids.arm_right_angle],
         ];
         for (index, value) in target.iter().enumerate() {
             let output = self.springs[index].step(*value, c.dt);
@@ -522,7 +563,10 @@ impl LipSync {
     fn update(&mut self, c: &Context, v: &mut Values, cues: &mut Cues, ids: &Ids) {
         let dt = c.dt;
         let (target_open, target_form) = if let Some((open, form, _)) = c.inputs.lip_sync {
-            (clamp(open, 0.0, 1.0), clamp(form, -1.0, 1.0))
+            (
+                if open.is_finite() { clamp(open, 0.0, 1.0) } else { 0.0 },
+                if form.is_finite() { clamp(form, -1.0, 1.0) } else { 0.0 },
+            )
         } else if c.inputs.is_speaking {
             let t = c.time as f32;
             let burst = self.noise.fbm(t * 6.2, 2);
@@ -531,7 +575,8 @@ impl LipSync {
         } else {
             (0.0, 0.0)
         };
-        let smoothing = clamp(c.inputs.lip_sync.map(|l| l.2).unwrap_or(1.0), 0.05, 1.0);
+        let raw_smoothing = c.inputs.lip_sync.map(|l| l.2).unwrap_or(1.0);
+        let smoothing = if raw_smoothing.is_finite() { clamp(raw_smoothing, 0.05, 1.0) } else { 1.0 };
         self.open.attack = LIP_ATTACK * smoothing;
         self.open.release = LIP_RELEASE * smoothing;
         let open = self.open.step(target_open, dt);
@@ -777,9 +822,9 @@ struct Blink {
     blink_depth: f32,
 }
 
-const BLINK_CLOSE: f32 = 0.07;
-const BLINK_HOLD: f32 = 0.04;
-const BLINK_OPEN: f32 = 0.17;
+const BLINK_CLOSE: f32 = 0.06;
+const BLINK_HOLD: f32 = 0.03;
+const BLINK_OPEN: f32 = 0.11;
 const BLINK_REFRACTORY: f64 = 0.45;
 
 fn blink_rate_multiplier(b: Behavior) -> f32 {
@@ -850,10 +895,8 @@ impl Blink {
             1.0 - smoothstep(0.0, BLINK_OPEN, opening)
         };
         let openness = 1.0 - closed * self.blink_depth;
-        v.set(ids.eye_left_open, 1.0);
-        v.set(ids.eye_right_open, 1.0);
-        v.scale(ids.eye_left_open, openness);
-        v.scale(ids.eye_right_open, openness);
+        v.set(ids.eye_left_open, openness);
+        v.set(ids.eye_right_open, openness);
     }
 
     fn start(&mut self, time: f64, behavior: Behavior) {
@@ -899,6 +942,9 @@ fn v2dist(a: [f32; 2], b: [f32; 2]) -> f32 {
     let dy = a[1] - b[1];
     (dx * dx + dy * dy).sqrt()
 }
+fn v2len(a: [f32; 2]) -> f32 {
+    (a[0] * a[0] + a[1] * a[1]).sqrt()
+}
 
 struct Gaze {
     rng: SeededRandom,
@@ -938,7 +984,7 @@ impl Gaze {
             drift_x: ValueNoise::named(seed, "gaze.drift.x"),
             drift_y: ValueNoise::named(seed, "gaze.drift.y"),
             head: Spring2::new(0.7 * personality.responsiveness, 1.05),
-            body: Spring2::new(0.35, 1.0),
+            body: Spring2::new(0.45, 1.0),
             pursuit: Spring2::new(4.0, 1.0),
             saccade: None,
             last_saccade_end: -f64::MAX,
@@ -972,8 +1018,15 @@ impl Gaze {
         let time = c.time;
         let dt = c.dt;
         let behavior = c.inputs.effective_behavior();
-        self.update_interest(c.inputs.pointer, time, dt, cues);
-        let attending = c.inputs.pointer.is_some() && self.interest > 0.12;
+        let pointer = c.inputs.pointer.and_then(|p| {
+            if p[0].is_finite() && p[1].is_finite() {
+                Some(p)
+            } else {
+                None
+            }
+        });
+        self.update_interest(pointer, time, dt, cues);
+        let attending = pointer.is_some() && self.interest > 0.12;
 
         if let Some(latest) = cues.glance_requests.last().copied() {
             self.set_glance(Some(latest));
@@ -997,7 +1050,7 @@ impl Gaze {
             }
         }
 
-        let mut target = self.base_target(behavior, if attending { c.inputs.pointer } else { None }, time, cues);
+        let mut target = self.base_target(behavior, if attending { pointer } else { None }, time, cues);
         if let Some(active) = self.glance {
             if time >= active.start {
                 target = v2clamp1(v2add(active.target, v2mul(target, active.residual_attention)));
@@ -1015,16 +1068,20 @@ impl Gaze {
         if c.inputs.head_pitch.is_none() {
             v.add(ids.angle_y, head[1] * 9.0 * self.head_turn_gain);
         }
-        v.add(ids.angle_z, head[0] * 2.2 * self.head_turn_gain);
+        v.add(ids.angle_z, head[0] * 5.2 * self.head_turn_gain);
+        let body = self.body.step(head, dt);
+        v.add(ids.body_angle_z, body[0] * 8.0);
+        v.add(ids.arm_left_angle, -body[0] * 2.2);
+        v.add(ids.arm_right_angle, -body[0] * 2.2);
         let extra_turn = self.head_turn_gain - 1.0;
         if extra_turn > 0.0 {
-            let body = self.body.step(head, dt);
             v.add(ids.body_angle_x, body[0] * 10.0 * extra_turn);
             v.add(ids.body_angle_z, body[0] * 4.0 * extra_turn);
         }
         let lid = if output[1] < 0.0 { 0.3 * output[1] } else { 0.05 * output[1] };
         v.add(ids.eye_left_open, lid);
         v.add(ids.eye_right_open, lid);
+        v.add(ids.eyebrow_y, output[1] * 0.25);
     }
 
     fn update_interest(&mut self, pointer: Option<[f32; 2]>, time: f64, dt: f32, cues: &mut Cues) {
@@ -1049,6 +1106,7 @@ impl Gaze {
         } else {
             self.interest -= dt * 0.8;
             self.last_pointer = None;
+            self.pointer_still_since = None;
         }
         self.interest = clamp(self.interest, 0.0, 1.0);
     }
@@ -1101,21 +1159,13 @@ impl Gaze {
     }
 
     fn move_eyes_inner(&mut self, desired: [f32; 2], time: f64, dt: f32, cues: &mut Cues) -> [f32; 2] {
-        let mut pursuit_dt = dt;
         if let Some(active) = self.saccade {
             if let Some(p) = position(&active, time) {
                 return p;
             }
-            let saccade_end = active.start + active.duration;
             self.saccade = None;
             self.pursuit.snap(active.to);
-            if let Some(last) = self.last_desired {
-                if dt > 0.0 && v2dist(desired, last) < SACCADE_THRESHOLD {
-                    self.pursuit.velocity = [(desired[0] - last[0]) / dt, (desired[1] - last[1]) / dt];
-                }
-            }
-            self.last_saccade_end = saccade_end;
-            pursuit_dt = clamp((time - saccade_end) as f32, 0.0, dt);
+            self.last_saccade_end = active.start + active.duration;
         }
         let error = v2dist(desired, self.pursuit.value);
         if error > SACCADE_THRESHOLD && time - self.last_saccade_end > 0.12 {
@@ -1159,7 +1209,7 @@ impl Gaze {
                 return position(&next, time).unwrap_or(next.to);
             }
         }
-        self.pursuit.step(desired, pursuit_dt)
+        self.pursuit.step(desired, dt)
     }
 }
 
@@ -1208,14 +1258,25 @@ impl FaceTrackingLayer {
         if !(weight > 0.0) {
             return [0.0; 6];
         }
-        [
-            finite_clamp(input.yaw, -24.0, 24.0) * 0.55 * weight,
-            finite_clamp(input.pitch, -16.0, 16.0) * 0.45 * weight,
-            finite_clamp(input.roll, -18.0, 18.0) * 0.45 * weight,
-            finite_clamp((finite_clamp(input.left_eye, 0.0, 1.0) - 0.25) * 3.2, -0.75, 0.18) * weight,
-            finite_clamp((finite_clamp(input.right_eye, 0.0, 1.0) - 0.25) * 3.2, -0.75, 0.18) * weight,
-            finite_clamp((finite_clamp(input.mouth, 0.0, 1.5) - 0.18) * 1.15, 0.0, 0.55) * weight,
-        ]
+        let yaw = if input.yaw.is_finite() { finite_clamp(input.yaw, -24.0, 24.0) * 0.55 * weight } else { 0.0 };
+        let pitch = if input.pitch.is_finite() { finite_clamp(input.pitch, -16.0, 16.0) * 0.45 * weight } else { 0.0 };
+        let roll = if input.roll.is_finite() { finite_clamp(input.roll, -18.0, 18.0) * 0.45 * weight } else { 0.0 };
+        let left = if input.left_eye.is_finite() {
+            finite_clamp((finite_clamp(input.left_eye, 0.0, 1.0) - 0.25) * 3.2, -0.75, 0.18) * weight
+        } else {
+            0.0
+        };
+        let right = if input.right_eye.is_finite() {
+            finite_clamp((finite_clamp(input.right_eye, 0.0, 1.0) - 0.25) * 3.2, -0.75, 0.18) * weight
+        } else {
+            0.0
+        };
+        let mouth = if input.mouth.is_finite() {
+            finite_clamp((finite_clamp(input.mouth, 0.0, 1.5) - 0.18) * 1.15, 0.0, 0.55) * weight
+        } else {
+            0.0
+        };
+        [yaw, pitch, roll, left, right, mouth]
     }
     fn update(&mut self, c: &Context, v: &mut Values, ids: &Ids) {
         let t = Self::bias(c.inputs.face_tracking, c.inputs.face_tracking_blend);
@@ -1256,8 +1317,8 @@ impl Petting {
                 self.warmth = smin(1.0, self.warmth + (0.6 + speed * 0.5) * dt);
                 self.hair_impulse = clamp(vel[0] * 0.4, -1.5, 1.5);
                 (
-                    clamp(0.3 + 0.4 * smin(1.0, speed * 0.6), 0.0, 0.85),
-                    clamp(p[0] * 7.0 + vel[0] * 1.1, -10.0, 10.0),
+                    0.07 + 0.17 * smin(1.0, speed * 0.6),
+                    clamp(p[0] * 8.0 + vel[0] * 0.9, -12.0, 12.0),
                     -0.3 * self.warmth,
                 )
             }
@@ -1268,11 +1329,129 @@ impl Petting {
             }
         };
         v.add(ids.touch_squash, self.squash.step(squash, dt));
-        v.add(ids.angle_z, self.tilt.step(tilt, dt));
+        let tilt_value = self.tilt.step(tilt, dt);
+        v.add(ids.angle_z, tilt_value);
+        v.add(ids.body_angle_z, tilt_value * 0.35);
         v.add(ids.body_y, self.sink.step(sink, dt));
         v.add(ids.eye_left_open, -0.35 * self.warmth);
         v.add(ids.eye_right_open, -0.35 * self.warmth);
+        v.add(ids.eyebrow_y, 0.14 * self.warmth);
         v.add(ids.mouth_form, 0.4 * self.warmth);
+    }
+}
+
+// ------------------------------------------------------------------- tug ---
+
+struct Pull {
+    grab: usize,
+    grab_y: usize,
+    pull: usize,
+    x: usize,
+    y: usize,
+    grab_value: [f32; 2],
+    spring: Spring2,
+    forward: Spring,
+}
+
+struct Tug {
+    pulls: Vec<Pull>,
+    lean_spring: Spring,
+}
+
+const TUG_HELD: (f32, f32) = (6.0, 0.9);
+const TUG_RELEASE: (f32, f32) = (3.2, 0.28);
+const TUG_LEAN: f32 = 1.2;
+const TUG_FULL_PULL: f32 = 1.2;
+
+impl Tug {
+    fn new() -> Self {
+        Self { pulls: Vec::new(), lean_spring: spring(0.0, 1.4, 0.8) }
+    }
+
+    fn clamped(offset: [f32; 2]) -> [f32; 2] {
+        let x = if offset[0].is_finite() { offset[0] } else { 0.0 };
+        let y = if offset[1].is_finite() { offset[1] } else { 0.0 };
+        [clamp(x, -1.0, 1.0), clamp(y, 0.0, 1.0)]
+    }
+
+    fn forward(offset: [f32; 2]) -> f32 {
+        let length = v2len(offset);
+        if length.is_finite() {
+            smin(1.0, length / TUG_FULL_PULL)
+        } else {
+            0.0
+        }
+    }
+
+    fn update(&mut self, c: &Context, v: &mut Values, ids: &Ids) {
+        let dt = c.dt;
+        let tug = c.inputs.tug;
+        if let Some(tug) = tug {
+            let value = [
+                if tug.grab_value[0].is_finite() { clamp(tug.grab_value[0], 0.0, 1.0) } else { 0.0 },
+                if tug.grab_value[1].is_finite() { clamp(tug.grab_value[1], 0.0, 1.0) } else { 0.0 },
+            ];
+            if let Some(index) = self.pulls.iter().position(|pull| pull.grab == tug.grab) {
+                self.pulls[index].grab_value = value;
+            } else {
+                self.pulls.push(Pull {
+                    grab: tug.grab,
+                    grab_y: tug.grab_y,
+                    pull: tug.pull,
+                    x: tug.pull_x,
+                    y: tug.pull_y,
+                    grab_value: value,
+                    spring: Spring2::new(TUG_HELD.0, TUG_HELD.1),
+                    forward: spring(0.0, TUG_HELD.0, TUG_HELD.1),
+                });
+            }
+        }
+        let mut held_x = 0.0f32;
+        let old = std::mem::take(&mut self.pulls);
+        let mut kept = Vec::with_capacity(old.len());
+        for mut pull in old {
+            let target: [f32; 2];
+            let forward: f32;
+            let (frequency, damping): (f32, f32);
+            if let Some(tug) = tug {
+                if tug.grab == pull.grab {
+                    target = Self::clamped(tug.offset);
+                    forward = Self::forward(tug.offset);
+                    held_x = target[0];
+                    (frequency, damping) = TUG_HELD;
+                } else {
+                    target = [0.0, 0.0];
+                    forward = 0.0;
+                    (frequency, damping) = TUG_RELEASE;
+                }
+            } else {
+                target = [0.0, 0.0];
+                forward = 0.0;
+                (frequency, damping) = TUG_RELEASE;
+            }
+            pull.spring.frequency = frequency;
+            pull.spring.damping_ratio = damping;
+            pull.forward.frequency = frequency;
+            pull.forward.damping_ratio = damping;
+            let value = pull.spring.step(target, dt);
+            let out = pull.forward.step(forward, dt);
+            v.set(pull.grab, pull.grab_value[0]);
+            v.set(pull.grab_y, pull.grab_value[1]);
+            v.add(pull.pull, smax(0.0, out));
+            v.add(pull.x, value[0]);
+            v.add(pull.y, value[1]);
+            let settled = target == [0.0, 0.0]
+                && forward == 0.0
+                && v2len(value) < 0.002
+                && v2len(pull.spring.velocity) < 0.01
+                && out.abs() < 0.002
+                && pull.forward.velocity.abs() < 0.01;
+            if !settled {
+                kept.push(pull);
+            }
+        }
+        self.pulls = kept;
+        v.add(ids.body_angle_z, self.lean_spring.step(held_x * TUG_LEAN, dt));
     }
 }
 
@@ -1360,24 +1539,19 @@ impl Sneeze {
                 let direction: f32 = if self.rng.chance(0.5) { 1.0 } else { -1.0 };
                 self.hair_impulse = direction * self.rng.float(1.1, 1.6);
             }
-            let eye_close = -0.85 - 0.15 * q;
             v.add(ids.angle_y, 7.0 - 19.0 * q);
-            v.add(ids.eye_left_open, eye_close);
-            v.add(ids.eye_right_open, eye_close);
+            v.add(ids.eye_left_open, -1.0);
+            v.add(ids.eye_right_open, -1.0);
             v.add(ids.mouth_open, 0.3 + 0.65 * q);
-            v.add(ids.breath, 0.5 * (1.0 - q));
             v.add(ids.body_y, 0.06 - 0.3 * q);
             v.add(ids.body_angle_x, 1.2 * q);
         } else {
-            let progress = (phase - INHALE - BURST) / RECOVERY;
-            let r = smoothstep(0.0, 1.0, progress);
+            let r = smoothstep(0.0, 1.0, (phase - INHALE - BURST) / RECOVERY);
             let lingering = 1.0 - r;
-            let post_burst = 1.0 - smoothstep(0.0, 0.18, progress);
-            let eye_close = -0.5 * lingering - 0.5 * post_burst;
             v.add(ids.angle_y, -12.0 * lingering);
-            v.add(ids.eye_left_open, eye_close);
-            v.add(ids.eye_right_open, eye_close);
-            v.add(ids.mouth_open, 0.2 * lingering + 0.75 * post_burst);
+            v.add(ids.eye_left_open, -0.5 * lingering);
+            v.add(ids.eye_right_open, -0.5 * lingering);
+            v.add(ids.mouth_open, 0.2 * lingering);
             v.add(ids.body_y, -0.24 * lingering);
             v.add(ids.body_angle_x, 1.2 * lingering);
         }
@@ -1563,9 +1737,9 @@ impl MicroActions {
             MicroKind::WeightShift => {
                 let anticipation = bump(elapsed, 0.35);
                 let settle = plateau(elapsed - 0.25, 0.6, dmax(0.0, action.duration - 1.6), 0.7);
-                v.add(ids.body_angle_x, (-0.35 * anticipation + 1.6 * settle) * d * a);
-                v.add(ids.body_angle_z, 0.6 * settle * d * a);
-                v.add(ids.angle_z, -0.8 * settle * d * a);
+                v.add(ids.body_angle_x, (-0.35 * anticipation + 1.8 * settle) * d * a);
+                v.add(ids.body_angle_z, 1.4 * settle * d * a);
+                v.add(ids.angle_z, -2.6 * settle * d * a);
                 v.add(ids.body_y, -0.03 * settle * a);
             }
             MicroKind::Sigh => {
@@ -1576,6 +1750,7 @@ impl MicroActions {
                 v.add(ids.angle_y, (1.5 * inhale - 3.0 * exhale) * a);
                 v.add(ids.eye_left_open, -0.3 * exhale * a);
                 v.add(ids.eye_right_open, -0.3 * exhale * a);
+                v.add(ids.eyebrow_y, (0.18 * inhale - 0.2 * exhale) * a);
                 v.add(ids.mouth_open, 0.08 * exhale * a);
             }
             MicroKind::Yawn => {
@@ -1584,6 +1759,7 @@ impl MicroActions {
                 v.add(ids.mouth_form, -0.3 * wide * a);
                 v.add(ids.eye_left_open, -0.9 * wide * a);
                 v.add(ids.eye_right_open, -0.9 * wide * a);
+                v.add(ids.eyebrow_y, 0.35 * wide * a);
                 v.add(ids.angle_y, 7.0 * wide * a);
                 v.add(ids.breath, 0.6 * wide * a);
                 v.add(ids.shoulder_y, 0.2 * wide * a);
@@ -1614,8 +1790,9 @@ impl MicroActions {
                 }
                 v.add(ids.eye_left_open, -0.75 * droop + 0.15 * jolt);
                 v.add(ids.eye_right_open, -0.75 * droop + 0.15 * jolt);
+                v.add(ids.eyebrow_y, -0.2 * droop + 0.4 * jolt);
                 v.add(ids.angle_y, -9.0 * smoothstep(0.2, 1.0, droop) + 4.0 * jolt);
-                v.add(ids.angle_z, 4.0 * d * smoothstep(0.3, 1.0, droop));
+                v.add(ids.angle_z, 8.5 * d * smoothstep(0.3, 1.0, droop));
                 v.add(ids.body_y, -0.04 * droop + 0.05 * jolt);
             }
         }
@@ -1629,6 +1806,19 @@ struct SwayState {
     position: f32,
     velocity: f32,
     noise: ValueNoise,
+}
+
+fn sway_gravity(output: &str) -> f32 {
+    match output {
+        "hairBackSway" => 0.065,
+        "hairFrontSway" => 0.035,
+        "neckwearSway" => 0.055,
+        "objectsSway" => 0.05,
+        "hemSway" => 0.045,
+        "tailSway" => 0.035,
+        "wingSway" => 0.015,
+        _ => 0.0,
+    }
 }
 
 // ------------------------------------------------------------ controller ---
@@ -1645,6 +1835,7 @@ pub struct Controller {
     gaze: Gaze,
     face: FaceTrackingLayer,
     petting: Petting,
+    tug: Tug,
     sneeze: Sneeze,
     micro: Option<MicroActions>,
     sway: Vec<SwayState>,
@@ -1664,11 +1855,18 @@ impl Controller {
         let sway = configuration
             .sway_channels
             .iter()
-            .map(|ch| SwayState {
-                channel: ch.clone(),
-                position: 0.0,
-                velocity: 0.0,
-                noise: ValueNoise { seed: bitmix(seed ^ hash(&format!("sway.{}", ch.output_name))) },
+            .map(|ch| {
+                let mut channel = ch.clone();
+                channel.frequency = if ch.frequency.is_finite() { smin(smax(ch.frequency, 0.05), 12.0) } else { 1.0 };
+                channel.damping_ratio = if ch.damping_ratio.is_finite() { smin(smax(ch.damping_ratio, 0.0), 2.0) } else { 0.3 };
+                channel.head_drive = if ch.head_drive.is_finite() { smin(smax(ch.head_drive, -10.0), 10.0) } else { 0.0 };
+                channel.breeze = if ch.breeze.is_finite() { smin(smax(ch.breeze, 0.0), 10.0) } else { 0.0 };
+                SwayState {
+                    noise: ValueNoise { seed: bitmix(seed ^ hash(&format!("sway.{}", channel.output_name))) },
+                    channel,
+                    position: 0.0,
+                    velocity: 0.0,
+                }
             })
             .collect();
         Self {
@@ -1683,6 +1881,7 @@ impl Controller {
             gaze: Gaze::new(seed, personality, configuration.head_turn_gain),
             face: FaceTrackingLayer::new(),
             petting: Petting::new(),
+            tug: Tug::new(),
             sneeze: Sneeze::new(seed, configuration.sneeze_interval),
             micro: configuration.micro_actions_enabled.then(|| MicroActions::new(seed, personality)),
             sway,
@@ -1692,6 +1891,11 @@ impl Controller {
             energy: Envelope { value: 0.5, attack: 0.6, release: 1.5 },
             energy_initialized: false,
         }
+    }
+
+    /// Appends an unregistered parameter (no descriptor) and returns its index.
+    pub fn add_parameter(&mut self) -> usize {
+        self.values.add_parameter(None)
     }
 
     pub fn request_sneeze(&mut self) {
@@ -1743,14 +1947,15 @@ impl Controller {
         self.attitude.update(&c, v, cues, &ids);
         self.lip_sync.update(&c, v, cues, &ids);
         self.speech.update(&c, v, cues, &ids);
+        self.blink.update(&c, v, cues, &ids);
         self.gaze.update(&c, v, cues, &ids);
         self.face.update(&c, v, &ids);
         self.petting.update(&c, v, &ids);
+        self.tug.update(&c, v, &ids);
         self.sneeze.update(&c, v, &ids);
         if let Some(m) = &mut self.micro {
             m.update(&c, v, cues, &ids);
         }
-        self.blink.update(&c, v, cues, &ids);
 
         if let Some(pitch) = c.inputs.head_pitch {
             if pitch.is_finite() {
@@ -1758,26 +1963,136 @@ impl Controller {
             }
         }
         let interim = v.resolved();
-        let head_tilt = interim[ids.angle_z].unwrap_or(0.0) + interim[ids.body_angle_z].unwrap_or(0.0);
-        let head_angle = head_tilt + 0.5 * interim[ids.angle_x].unwrap_or(0.0);
+        let head_angle = interim[ids.angle_z].unwrap_or(0.0) + 0.5 * interim[ids.angle_x].unwrap_or(0.0);
         let head_velocity = match self.last_head_angle {
             Some(last) if dt > 0.0 => (head_angle - last) / dt,
             _ => 0.0,
         };
         self.last_head_angle = Some(head_angle);
 
+        let head_tilt = interim[ids.angle_z].unwrap_or(0.0) + interim[ids.body_angle_z].unwrap_or(0.0) * 0.35;
         let impulse = self.petting.consume() + self.sneeze.consume() + cues.consume_hair_impulse();
         // SwaySimulator.update
+        let tilt = if head_tilt.is_finite() { clamp(head_tilt, -25.0, 25.0) } else { 0.0 };
         let t = time as f32;
-        let finite_tilt = if head_tilt.is_finite() { head_tilt } else { 0.0 };
         for state in &mut self.sway {
             let ch = &state.channel;
             let breeze = state.noise.fbm(t * 0.4, 2) * ch.breeze * 1.4;
-            let gravity = finite_tilt * 0.018 * ch.head_drive;
-            let drive = -head_velocity * 0.045 * ch.head_drive + gravity + breeze + impulse * 0.45;
+            let drive = -head_velocity * 0.045 * ch.head_drive
+                + breeze
+                + impulse * 0.7
+                + tilt * sway_gravity(&ch.output_name);
             sway_step(&mut state.position, &mut state.velocity, ch.frequency, ch.damping_ratio, drive, dt);
             v.add(ch.output, state.position);
         }
         v.resolved()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_ids() -> Ids {
+        Ids {
+            angle_x: 0,
+            angle_y: 1,
+            angle_z: 2,
+            eye_left_open: 3,
+            eye_right_open: 4,
+            eye_ball_x: 5,
+            eye_ball_y: 6,
+            mouth_open: 7,
+            mouth_form: 8,
+            body_angle_x: 9,
+            body_angle_z: 10,
+            body_y: 11,
+            breath: 12,
+            shoulder_y: 13,
+            arm_left_sway: 14,
+            arm_right_sway: 15,
+            arm_left_angle: 16,
+            arm_right_angle: 17,
+            eyebrow_y: 18,
+            touch_squash: 19,
+        }
+    }
+
+    fn blank_inputs() -> Inputs {
+        Inputs {
+            pointer: None,
+            is_speaking: false,
+            lip_sync: None,
+            petting: None,
+            energy: 0.5,
+            head_pitch: None,
+            face_tracking: None,
+            face_tracking_blend: 0.0,
+            behavior: Behavior::Idle,
+            hesitation: None,
+            listener_voice_level: None,
+            tug: None,
+        }
+    }
+
+    #[test]
+    fn tug_layer_grips_pulls_and_settles_for_unregistered_ids() {
+        let config = Configuration {
+            seed: 3,
+            sway_channels: Vec::new(),
+            sneeze_interval: 240.0,
+            personality: Personality {
+                hesitation: 0.35,
+                responsiveness: 1.0,
+                idle_amplitude: 1.0,
+                blink_rate: 1.0,
+                fidget_rate: 1.0,
+                shyness: 0.4,
+                expressiveness: 1.0,
+            },
+            micro_actions_enabled: false,
+            head_turn_gain: 1.0,
+        };
+        let ids = test_ids();
+        let mut controller = Controller::new(vec![None; 20], ids, &config);
+        // Unregistered cloth ids, like RustMotion adds for ids absent from the table.
+        let extra: Vec<usize> = (0..5).map(|_| controller.add_parameter()).collect();
+        let make_tug = |grab_value: [f32; 2], offset: [f32; 2]| TugInput {
+            grab: extra[0],
+            grab_y: extra[1],
+            pull: extra[2],
+            pull_x: extra[3],
+            pull_y: extra[4],
+            grab_value,
+            offset,
+        };
+        let mut frame = |time: f64, tug: Option<TugInput>| {
+            let mut inputs = blank_inputs();
+            inputs.tug = tug;
+            controller.update(time, inputs)
+        };
+        let first = frame(0.0, Some(make_tug([0.25, 0.7], [0.8, -0.6])));
+        assert_eq!(first[extra[0]], Some(0.25));
+        assert_eq!(first[extra[1]], Some(0.7));
+        assert_eq!(first[extra[3]], Some(0.0));
+        let mut time = 0.0;
+        let mut last = first;
+        while time < 1.0 {
+            time += 1.0 / 60.0;
+            last = frame(time, Some(make_tug([0.25, 0.7], [0.8, -0.6])));
+        }
+        assert!((last[extra[2]].unwrap() - 1.0 / 1.2).abs() < 0.05);
+        assert!((last[extra[3]].unwrap() - 0.8).abs() < 0.05);
+        assert_eq!(last[extra[4]], Some(0.0));
+        assert!(last[ids.body_angle_z].unwrap() > 0.5);
+        // Releasing settles the pull out of the table-written set.
+        while time < 5.0 {
+            time += 1.0 / 60.0;
+            last = frame(time, None);
+        }
+        assert_eq!(last[extra[0]], None);
+        assert_eq!(last[extra[2]], None);
+        assert_eq!(last[extra[3]], None);
+        assert_eq!(last[extra[4]], None);
     }
 }

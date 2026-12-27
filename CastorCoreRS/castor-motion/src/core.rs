@@ -186,18 +186,23 @@ pub struct Values {
     pub descriptors: Vec<Option<(f32, f32, f32)>>,
     additions: Vec<Option<f32>>,
     overrides: Vec<Option<f32>>,
-    multipliers: Vec<Option<f32>>,
 }
 
 impl Values {
     pub fn new(descriptors: Vec<Option<(f32, f32, f32)>>) -> Self {
         let n = descriptors.len();
-        Self { descriptors, additions: vec![None; n], overrides: vec![None; n], multipliers: vec![None; n] }
+        Self { descriptors, additions: vec![None; n], overrides: vec![None; n] }
     }
     pub fn clear(&mut self) {
         self.additions.iter_mut().for_each(|v| *v = None);
         self.overrides.iter_mut().for_each(|v| *v = None);
-        self.multipliers.iter_mut().for_each(|v| *v = None);
+    }
+    /// Appends a parameter table entry (unregistered when descriptor is None).
+    pub fn add_parameter(&mut self, descriptor: Option<(f32, f32, f32)>) -> usize {
+        self.descriptors.push(descriptor);
+        self.additions.push(None);
+        self.overrides.push(None);
+        self.descriptors.len() - 1
     }
     pub fn add(&mut self, id: usize, delta: f32) {
         if !delta.is_finite() {
@@ -215,38 +220,20 @@ impl Values {
         }
         self.overrides[id] = Some(value);
     }
-    pub fn scale(&mut self, id: usize, factor: f32) {
-        if !factor.is_finite() {
-            return;
-        }
-        let product = self.multipliers[id].unwrap_or(1.0) * factor;
-        if !product.is_finite() {
-            return;
-        }
-        self.multipliers[id] = Some(product);
-    }
     /// `resolved()`: Some(value) for every id Swift's dictionary would contain.
     pub fn resolved(&self) -> Vec<Option<f32>> {
         (0..self.descriptors.len())
             .map(|id| {
                 let additions = self.additions[id];
-                let multiplier = self.multipliers[id].unwrap_or(1.0);
                 if let Some((lo, hi, default)) = self.descriptors[id] {
                     let base = self.overrides[id].unwrap_or(default);
-                    let combined = (base + additions.unwrap_or(0.0)) * multiplier;
+                    let combined = base + additions.unwrap_or(0.0);
                     Some(smin(smax(if combined.is_finite() { combined } else { default }, lo), hi))
                 } else if let Some(value) = self.overrides[id] {
-                    let combined = (value + additions.unwrap_or(0.0)) * multiplier;
+                    let combined = value + additions.unwrap_or(0.0);
                     Some(if combined.is_finite() { combined } else { value })
                 } else {
-                    additions.map(|delta| {
-                        let combined = delta * multiplier;
-                        if combined.is_finite() {
-                            combined
-                        } else {
-                            delta
-                        }
-                    })
+                    additions
                 }
             })
             .collect()

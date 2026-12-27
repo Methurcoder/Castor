@@ -7,6 +7,17 @@ use castor_motion::{spring2_step, sway_step, Spring};
 
 use crate::{FfiHandle, CASTOR_INTERNAL_ERROR, CASTOR_INVALID_ARGUMENT, CASTOR_OK};
 
+/// Caller-supplied size limits. Real rigs use fewer than a hundred parameters,
+/// a handful of sway channels and clips of at most minutes; these ceilings are
+/// far above what the Swift tools accept in practice, and stop a corrupt count
+/// from requesting unbounded memory. Allocation failures return
+/// CASTOR_INTERNAL_ERROR without breaking an existing handle.
+const MAX_MOTION_PARAMETERS: usize = 4096;
+const MAX_MOTION_NAME_BYTES: usize = 1 << 20;
+const MAX_SWAY_CHANNELS: usize = 256;
+const MAX_LIPSYNC_SAMPLES: usize = 1 << 26;
+const MAX_LIPSYNC_FRAMES: usize = 1 << 24;
+
 crate::castor_ffi! {
     /// Advances a damped spring in place and returns the new value.
     fn castor_motion_spring_step(
@@ -76,7 +87,7 @@ crate::castor_ffi! {
 // ------------------------------------------------------------ controller ---
 
 use castor_motion::controller::{
-    Behavior, Configuration, Controller, FaceTracking, Ids, Inputs, MicroKind, Personality, SwayChannel,
+    Behavior, Configuration, Controller, FaceTracking, Ids, Inputs, MicroKind, Personality, SwayChannel, TugInput,
 };
 
 pub struct CastorMotionController {
@@ -152,6 +163,16 @@ pub struct CastorMotionInputs {
     pub hesitation: f32,
     pub has_listener_voice_level: u8,
     pub listener_voice_level: f32,
+    pub has_tug: u8,
+    pub tug_grab: u32,
+    pub tug_grab_y: u32,
+    pub tug_pull: u32,
+    pub tug_pull_x: u32,
+    pub tug_pull_y: u32,
+    pub tug_grab_value_x: f32,
+    pub tug_grab_value_y: f32,
+    pub tug_offset_x: f32,
+    pub tug_offset_y: f32,
 }
 
 fn behavior_from(code: i32) -> Behavior {
@@ -194,11 +215,19 @@ crate::castor_ffi! {
         if names.is_null() || configuration.is_null() || out_controller.is_null() || parameter_count == 0
             || has_descriptor.is_null() || minimums.is_null() || maximums.is_null() || defaults.is_null()
             || (sway_channels.is_null() && sway_channel_count > 0)
+            || names_length > MAX_MOTION_NAME_BYTES || parameter_count > MAX_MOTION_PARAMETERS
+            || sway_channel_count > MAX_SWAY_CHANNELS
         {
             return CASTOR_INVALID_ARGUMENT;
         }
         let raw = slice::from_raw_parts(names, names_length);
-        let table: Vec<String> = raw.split(|&b| b == 0).take(parameter_count).map(|s| String::from_utf8_lossy(s).into_owned()).collect();
+        let mut table: Vec<String> = Vec::new();
+        if table.try_reserve_exact(parameter_count).is_err() {
+            return CASTOR_INTERNAL_ERROR;
+        }
+        for entry in raw.split(|&b| b == 0).take(parameter_count) {
+            table.push(String::from_utf8_lossy(entry).into_owned());
+        }
         if table.len() != parameter_count {
             return CASTOR_INVALID_ARGUMENT;
         }
@@ -221,6 +250,9 @@ crate::castor_ffi! {
                 shoulder_y: find("shoulderY")?,
                 arm_left_sway: find("armLeftSway")?,
                 arm_right_sway: find("armRightSway")?,
+                arm_left_angle: find("armLeftAngle")?,
+                arm_right_angle: find("armRightAngle")?,
+                eyebrow_y: find("eyebrowY")?,
                 touch_squash: find("touchSquash")?,
             })
         })() {
@@ -231,10 +263,19 @@ crate::castor_ffi! {
         let lo = slice::from_raw_parts(minimums, parameter_count);
         let hi = slice::from_raw_parts(maximums, parameter_count);
         let de = slice::from_raw_parts(defaults, parameter_count);
-        let descriptors = (0..parameter_count).map(|i| (has[i] != 0).then(|| (lo[i], hi[i], de[i]))).collect();
+        let mut descriptors: Vec<Option<(f32, f32, f32)>> = Vec::new();
+        if descriptors.try_reserve_exact(parameter_count).is_err() {
+            return CASTOR_INTERNAL_ERROR;
+        }
+        for i in 0..parameter_count {
+            descriptors.push((has[i] != 0).then(|| (lo[i], hi[i], de[i])));
+        }
         let c = &*configuration;
         let channels: &[CastorMotionSwayChannel] = if sway_channel_count == 0 { &[] } else { slice::from_raw_parts(sway_channels, sway_channel_count) };
-        let mut sway = Vec::with_capacity(channels.len());
+        let mut sway = Vec::new();
+        if sway.try_reserve_exact(channels.len()).is_err() {
+            return CASTOR_INTERNAL_ERROR;
+        }
         for ch in channels {
             let output = ch.output as usize;
             if output >= parameter_count {
@@ -284,6 +325,26 @@ crate::castor_ffi! {
 }
 
 crate::castor_ffi! {
+    /// Appends an unregistered parameter table entry and returns its index.
+    fn castor_motion_controller_add_parameter(
+        controller: *mut CastorMotionController,
+        out_index: *mut usize,
+    ) handle(controller) -> i32 {
+        if controller.is_null() || out_index.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let c = &mut *controller;
+        if c.parameter_count >= MAX_MOTION_PARAMETERS {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let index = c.controller.add_parameter();
+        c.parameter_count += 1;
+        *out_index = index;
+        CASTOR_OK
+    }
+}
+
+crate::castor_ffi! {
     /// One frame. Writes a value and a presence flag per parameter-table entry.
     fn castor_motion_controller_update(
         controller: *mut CastorMotionController,
@@ -301,6 +362,25 @@ crate::castor_ffi! {
             return CASTOR_INVALID_ARGUMENT;
         }
         let i = &*inputs;
+        let tug = (i.has_tug != 0).then(|| TugInput {
+            grab: i.tug_grab as usize,
+            grab_y: i.tug_grab_y as usize,
+            pull: i.tug_pull as usize,
+            pull_x: i.tug_pull_x as usize,
+            pull_y: i.tug_pull_y as usize,
+            grab_value: [i.tug_grab_value_x, i.tug_grab_value_y],
+            offset: [i.tug_offset_x, i.tug_offset_y],
+        });
+        if let Some(t) = tug {
+            if t.grab >= c.parameter_count
+                || t.grab_y >= c.parameter_count
+                || t.pull >= c.parameter_count
+                || t.pull_x >= c.parameter_count
+                || t.pull_y >= c.parameter_count
+            {
+                return CASTOR_INVALID_ARGUMENT;
+            }
+        }
         let inputs = Inputs {
             pointer: (i.has_pointer != 0).then_some([i.pointer_x, i.pointer_y]),
             is_speaking: i.is_speaking != 0,
@@ -321,6 +401,7 @@ crate::castor_ffi! {
             behavior: behavior_from(i.behavior),
             hesitation: (i.has_hesitation != 0).then_some(i.hesitation),
             listener_voice_level: (i.has_listener_voice_level != 0).then_some(i.listener_voice_level),
+            tug,
         };
         let resolved = c.controller.update(time, inputs);
         if resolved.len() != count {
@@ -435,10 +516,16 @@ crate::castor_ffi! {
 }
 
 fn timeline_frame_count(sample_count: usize, sample_rate: f64, frame_rate: f64) -> usize {
-    if sample_count == 0 || !sample_rate.is_finite() || !(sample_rate > 0.0) || !(frame_rate > 0.0) {
+    if sample_count == 0 || sample_count > MAX_LIPSYNC_SAMPLES
+        || !sample_rate.is_finite() || !(sample_rate > 0.0) || !frame_rate.is_finite() || !(frame_rate > 0.0)
+    {
         return 0;
     }
-    (sample_count as f64 / sample_rate * frame_rate).ceil() as usize
+    let frames = (sample_count as f64 / sample_rate * frame_rate).ceil();
+    if !frames.is_finite() || frames < 0.0 || frames > MAX_LIPSYNC_FRAMES as f64 {
+        return 0;
+    }
+    frames as usize
 }
 
 crate::castor_ffi! {
@@ -462,7 +549,13 @@ crate::castor_ffi! {
         if (samples.is_null() && sample_count > 0) || out_open.is_null() || out_form.is_null() {
             return CASTOR_INVALID_ARGUMENT;
         }
+        if sample_count > MAX_LIPSYNC_SAMPLES {
+            return CASTOR_INVALID_ARGUMENT;
+        }
         let expected = timeline_frame_count(sample_count, sample_rate, frame_rate);
+        if sample_count > 0 && expected == 0 {
+            return CASTOR_INVALID_ARGUMENT;
+        }
         if frame_capacity < expected {
             return CASTOR_INVALID_ARGUMENT;
         }

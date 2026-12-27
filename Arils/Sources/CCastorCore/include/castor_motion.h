@@ -75,6 +75,16 @@ typedef struct CastorMotionInputs {
     float hesitation;
     uint8_t has_listener_voice_level;
     float listener_voice_level;
+    uint8_t has_tug;
+    uint32_t tug_grab;         /* parameter-table indices */
+    uint32_t tug_grab_y;
+    uint32_t tug_pull;
+    uint32_t tug_pull_x;
+    uint32_t tug_pull_y;
+    float tug_grab_value_x;
+    float tug_grab_value_y;
+    float tug_offset_x;
+    float tug_offset_y;
 } CastorMotionInputs;
 
 /// `names`: parameter_count NUL-terminated ids back to back; the table must
@@ -86,6 +96,8 @@ int32_t castor_motion_controller_create(const uint8_t *names, size_t names_lengt
                                         const CastorMotionSwayChannel *sway_channels, size_t sway_channel_count,
                                         CastorMotionController **out_controller);
 void castor_motion_controller_destroy(CastorMotionController *controller);
+/// Appends an unregistered parameter-table entry and returns its index.
+int32_t castor_motion_controller_add_parameter(CastorMotionController *controller, size_t *out_index);
 /// One frame: a value and a presence flag per parameter-table entry.
 int32_t castor_motion_controller_update(CastorMotionController *controller, double time,
                                         const CastorMotionInputs *inputs,

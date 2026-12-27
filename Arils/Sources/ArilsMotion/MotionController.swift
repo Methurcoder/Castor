@@ -12,7 +12,7 @@ private let rustMotionLogger = Logger(subsystem: "dev.pomegranate.prototype", ca
 /// Orchestrates all motion layers into one parameter frame per update call.
 ///
 /// Fixed layer order: breathing → idle sway → attitude → lip sync → speech
-/// gestures → blink → gaze → face-tracking bias → petting → sneeze →
+/// gestures → blink → gaze → face-tracking bias → petting → tug → sneeze →
 /// micro-actions → hair physics. All state lives in the layers; the controller
 /// wires shared signals. Layers talk to each other through one `MotionCues`
 /// bus (gaze shifts evoke blinks, speech phrasing drives nods and glances,
@@ -95,7 +95,13 @@ public final class MotionController {
 
     public init(descriptors: [ParameterDescriptor], configuration: Configuration, backend: CoreBackend) {
         #if CASTOR_RUST_CORE
-        self.rust = backend.runsRust(.motion) ? RustMotion(descriptors: descriptors, configuration: configuration) : nil
+        if backend.runsRust(.motion) {
+            let created = RustMotion(descriptors: descriptors, configuration: configuration)
+            if created == nil { RustCoreActivity.recordFallback(.motion) }
+            self.rust = created
+        } else {
+            self.rust = nil
+        }
         #endif
         let seed = configuration.seed
         let personality = configuration.personality.sanitized
@@ -162,6 +168,26 @@ public final class MotionController {
         return attitude.appliedBehavior
     }
 
+    #if DEBUG
+    /// Test hook (Debug builds only): make this controller's next Rust update
+    /// fail once, so the Swift fallback path can be tested without shared state.
+    func debugFailNextRustUpdate() {
+        #if CASTOR_RUST_CORE
+        rust?.debugFailNextUpdate = true
+        #endif
+    }
+    #endif
+
+    /// Whether this controller is currently running the Rust motion core.
+    /// Turns false if the Rust handle failed and the session fell back to Swift.
+    public var usesRust: Bool {
+        #if CASTOR_RUST_CORE
+        return rust != nil
+        #else
+        return false
+        #endif
+    }
+
     /// Computes the parameter frame for `time`. Call once per rendered frame
     /// with monotonically nondecreasing times.
     public func update(at time: Double, inputs rawInputs: MotionInputs = MotionInputs()) -> [ParameterID: Float] {
@@ -172,6 +198,7 @@ public final class MotionController {
             // Keep the character moving: switch this controller to Swift and
             // leave a log entry for diagnosing the fallback.
             self.rust = nil
+            RustCoreActivity.recordFallback(.motion)
             #if canImport(OSLog)
             rustMotionLogger.notice("Rust motion core failed; switching this controller to the Swift implementation")
             #else
