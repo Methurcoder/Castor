@@ -7,6 +7,125 @@ use castor_rig::hole_filler::{fill_hole, FillError, Region, Settings};
 
 use crate::{FfiHandle, CASTOR_INTERNAL_ERROR, CASTOR_INVALID_ARGUMENT, CASTOR_OK};
 
+/// Caller-supplied size limits, matching the rasterizer's image limits.
+/// 65,535 is the GIF/PNG dimension limit; 2^28 pixels is a 16,384 x 16,384
+/// texture (1 GiB as RGBA8 or f32). Counts are generous bounds for real rigs
+/// while keeping every read and allocation bounded and checked.
+pub(crate) const MAX_RIG_DIMENSION: u32 = 65_535;
+pub(crate) const MAX_RIG_PIXELS: usize = 1 << 28;
+pub(crate) const MAX_RIG_PARTS: usize = 65_536;
+pub(crate) const MAX_RIG_VERTICES: usize = 1 << 20;
+pub(crate) const MAX_RIG_INDICES: usize = 1 << 22;
+pub(crate) const MAX_RIG_COMPONENTS: usize = 1 << 22;
+pub(crate) const MAX_RIG_ROWS: usize = 65_535;
+
+#[cfg(test)]
+thread_local! {
+    static FAIL_NEXT_ALLOCATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Test hook: make the next fallible input allocation in this module fail on
+/// the calling thread, so the CASTOR_INTERNAL_ERROR paths can be exercised
+/// without actually exhausting memory.
+#[cfg(test)]
+pub(crate) fn fail_next_allocation() {
+    FAIL_NEXT_ALLOCATION.with(|flag| flag.set(true));
+}
+
+fn take_allocation_failure() -> bool {
+    #[cfg(test)]
+    {
+        FAIL_NEXT_ALLOCATION.with(|flag| flag.replace(false))
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
+fn reserve_exact<T>(values: &mut Vec<T>, count: usize) -> Result<(), i32> {
+    if take_allocation_failure() {
+        return Err(CASTOR_INTERNAL_ERROR);
+    }
+    values.try_reserve_exact(count).map_err(|_| CASTOR_INTERNAL_ERROR)
+}
+
+fn checked_dimensions(width: u32, height: u32) -> Result<usize, i32> {
+    if width > MAX_RIG_DIMENSION || height > MAX_RIG_DIMENSION {
+        return Err(CASTOR_INVALID_ARGUMENT);
+    }
+    let pixels = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or(CASTOR_INVALID_ARGUMENT)?;
+    if pixels > MAX_RIG_PIXELS {
+        return Err(CASTOR_INVALID_ARGUMENT);
+    }
+    Ok(pixels)
+}
+
+/// Copies the caller's RGBA8 bitmap after checking its dimensions, byte length
+/// (checked multiplication) and fallible allocation. `Ok` may be an empty
+/// bitmap when either dimension is zero and `length` is zero.
+unsafe fn bitmap(pixels: *const u8, length: usize, width: u32, height: u32) -> Result<Bitmap, i32> {
+    let count = checked_dimensions(width, height)?;
+    let bytes = count.checked_mul(4).ok_or(CASTOR_INVALID_ARGUMENT)?;
+    if length != bytes {
+        return Err(CASTOR_INVALID_ARGUMENT);
+    }
+    if count == 0 {
+        return Ok(Bitmap { width: width as usize, height: height as usize, pixels: Vec::new() });
+    }
+    if pixels.is_null() {
+        return Err(CASTOR_INVALID_ARGUMENT);
+    }
+    let mut values: Vec<u8> = Vec::new();
+    reserve_exact(&mut values, bytes)?;
+    values.extend_from_slice(slice::from_raw_parts(pixels, bytes));
+    Ok(Bitmap { width: width as usize, height: height as usize, pixels: values })
+}
+
+/// Copies a mask/depth plane after checking dimensions, its exact element
+/// length and fallible allocation.
+unsafe fn plane(values: *const f32, length: usize, width: u32, height: u32) -> Result<FloatPlane, i32> {
+    let count = checked_dimensions(width, height)?;
+    if length != count {
+        return Err(CASTOR_INVALID_ARGUMENT);
+    }
+    if count == 0 {
+        return Ok(FloatPlane { width: width as usize, height: height as usize, values: Vec::new() });
+    }
+    if values.is_null() {
+        return Err(CASTOR_INVALID_ARGUMENT);
+    }
+    let mut copied: Vec<f32> = Vec::new();
+    reserve_exact(&mut copied, count)?;
+    copied.extend_from_slice(slice::from_raw_parts(values, count));
+    Ok(FloatPlane { width: width as usize, height: height as usize, values: copied })
+}
+
+fn check_f32_output(out: *mut f32, capacity: usize, needed: usize) -> Result<(), i32> {
+    if capacity < needed || (needed > 0 && out.is_null()) {
+        return Err(CASTOR_INVALID_ARGUMENT);
+    }
+    Ok(())
+}
+
+unsafe fn write_f32(out: *mut f32, values: &[f32]) {
+    if !values.is_empty() {
+        slice::from_raw_parts_mut(out, values.len()).copy_from_slice(values);
+    }
+}
+
+fn rows_slice<'a>(rows: *const f32, row_count: usize) -> Result<Option<&'a [f32]>, i32> {
+    if row_count > MAX_RIG_ROWS {
+        return Err(CASTOR_INVALID_ARGUMENT);
+    }
+    if rows.is_null() {
+        return if row_count == 0 { Ok(None) } else { Err(CASTOR_INVALID_ARGUMENT) };
+    }
+    Ok(Some(unsafe { slice::from_raw_parts(rows, row_count) }))
+}
+
 crate::castor_ffi! {
     /// Diffusion inpainting of `hole` inside the inclusive region of an RGBA8
     /// premultiplied bitmap. `hole` holds one byte per region pixel.
@@ -24,15 +143,42 @@ crate::castor_ffi! {
         working_max_dimension: u32,
         iterations: u32,
     ) -> i32 {
-        if rgba.is_null() || hole.is_null() || working_max_dimension == 0 {
+        if rgba.is_null() || hole.is_null() || working_max_dimension == 0 || working_max_dimension > MAX_RIG_DIMENSION {
             return CASTOR_INVALID_ARGUMENT;
         }
-        let pixels = slice::from_raw_parts_mut(rgba, rgba_length);
-        let mask = slice::from_raw_parts(hole, hole_length);
+        if width == 0 || height == 0 {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let Some(pixels_count) = checked_dimensions(width, height).ok() else {
+            return CASTOR_INVALID_ARGUMENT;
+        };
+        let Some(byte_count) = pixels_count.checked_mul(4) else {
+            return CASTOR_INVALID_ARGUMENT;
+        };
+        if rgba_length < byte_count {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        if max_x <= min_x || max_y <= min_y {
+            return CASTOR_OK;
+        }
+        if max_x >= width || max_y >= height {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let region_width = (max_x - min_x + 1) as usize;
+        let region_height = (max_y - min_y + 1) as usize;
+        let Some(mask_count) = region_width.checked_mul(region_height) else {
+            return CASTOR_INVALID_ARGUMENT;
+        };
+        if hole_length < mask_count {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let pixels = slice::from_raw_parts_mut(rgba, byte_count);
+        let mask = slice::from_raw_parts(hole, mask_count);
         let region = Region { min_x: min_x as usize, min_y: min_y as usize, max_x: max_x as usize, max_y: max_y as usize };
         let settings = Settings { working_max_dimension: working_max_dimension as usize, iterations: iterations as usize };
         match fill_hole(pixels, width as usize, height as usize, region, mask, settings) {
             Ok(()) => CASTOR_OK,
+            Err(FillError::OutOfMemory) => CASTOR_INTERNAL_ERROR,
             Err(FillError::InvalidBitmap | FillError::InvalidRegion | FillError::InvalidMask) => CASTOR_INVALID_ARGUMENT,
         }
     }
@@ -40,13 +186,6 @@ crate::castor_ffi! {
 
 use castor_rig::image::{Bitmap, FloatPlane};
 use castor_rig::subject_mask;
-
-unsafe fn bitmap(pixels: *const u8, length: usize, width: u32, height: u32) -> Option<Bitmap> {
-    if pixels.is_null() {
-        return None;
-    }
-    Bitmap::new(width as usize, height as usize, slice::from_raw_parts(pixels, length).to_vec())
-}
 
 crate::castor_ffi! {
     /// Border-colour flood fill on a premultiplied RGBA8 bitmap. Writes
@@ -61,13 +200,20 @@ crate::castor_ffi! {
         mask_length: usize,
         out_found: *mut u8,
     ) -> i32 {
-        let Some(b) = bitmap(pixels, pixel_length, width, height) else { return CASTOR_INVALID_ARGUMENT };
-        if out_mask.is_null() || out_found.is_null() || mask_length < b.width * b.height {
+        let Ok(pixels_count) = checked_dimensions(width, height) else { return CASTOR_INVALID_ARGUMENT };
+        if out_mask.is_null() || out_found.is_null() || mask_length < pixels_count {
             return CASTOR_INVALID_ARGUMENT;
         }
+        let b = match bitmap(pixels, pixel_length, width, height) {
+            Ok(b) => b,
+            Err(status) => return status,
+        };
         match subject_mask::border_background_mask(&b) {
             Some(mask) => {
-                slice::from_raw_parts_mut(out_mask, mask.values.len()).copy_from_slice(&mask.values);
+                if mask.values.len() != pixels_count {
+                    return CASTOR_INTERNAL_ERROR;
+                }
+                write_f32(out_mask, &mask.values);
                 *out_found = 1;
             }
             None => *out_found = 0,
@@ -80,6 +226,7 @@ crate::castor_ffi! {
     /// Edge-aware upsampling of a mask to `full`'s size (all sizes non-zero).
     fn castor_rig_guided_upsample(
         source: *const f32,
+        source_length: usize,
         source_width: u32,
         source_height: u32,
         low_pixels: *const u8,
@@ -93,21 +240,30 @@ crate::castor_ffi! {
         out_mask: *mut f32,
         mask_length: usize,
     ) -> i32 {
-        let (sw, sh) = (source_width as usize, source_height as usize);
-        let (Some(low), Some(full)) = (bitmap(low_pixels, low_length, low_width, low_height), bitmap(full_pixels, full_length, full_width, full_height)) else {
+        if source_width == 0 || source_height == 0 || full_width == 0 || full_height == 0 {
             return CASTOR_INVALID_ARGUMENT;
+        }
+        let Ok(full_count) = checked_dimensions(full_width, full_height) else { return CASTOR_INVALID_ARGUMENT };
+        if let Err(status) = check_f32_output(out_mask, mask_length, full_count) {
+            return status;
+        }
+        let plane = match plane(source, source_length, source_width, source_height) {
+            Ok(v) => v,
+            Err(status) => return status,
         };
-        if source.is_null() || out_mask.is_null() || sw == 0 || sh == 0 || full.width == 0 || full.height == 0
-            || mask_length < full.width * full.height
-        {
-            return CASTOR_INVALID_ARGUMENT;
-        }
-        let plane = FloatPlane { width: sw, height: sh, values: slice::from_raw_parts(source, sw * sh).to_vec() };
+        let low = match bitmap(low_pixels, low_length, low_width, low_height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
+        let full = match bitmap(full_pixels, full_length, full_width, full_height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
         let result = subject_mask::guided_upsampled(&plane, &low, &full);
-        if result.values.len() != full.width * full.height {
-            return CASTOR_INVALID_ARGUMENT;
+        if result.values.len() != full_count {
+            return CASTOR_INTERNAL_ERROR;
         }
-        slice::from_raw_parts_mut(out_mask, result.values.len()).copy_from_slice(&result.values);
+        write_f32(out_mask, &result.values);
         CASTOR_OK
     }
 }
@@ -135,6 +291,7 @@ crate::castor_ffi! {
     /// receives removed fraction, edge alignment before and after, tolerance.
     fn castor_rig_refine_mask(
         mask: *const f32,
+        mask_length: usize,
         mask_width: u32,
         mask_height: u32,
         pixels: *const u8,
@@ -147,13 +304,20 @@ crate::castor_ffi! {
         out_stats: *mut f32,
         out_accepted: *mut u8,
     ) -> i32 {
-        let Some(image) = bitmap(pixels, pixel_length, width, height) else { return CASTOR_INVALID_ARGUMENT };
-        let (mw, mh) = (mask_width as usize, mask_height as usize);
-        if mask.is_null() || options.is_null() || out_mask.is_null() || out_stats.is_null() || out_accepted.is_null()
-            || out_length < mw * mh
+        let Ok(mask_count) = checked_dimensions(mask_width, mask_height) else { return CASTOR_INVALID_ARGUMENT };
+        if options.is_null() || out_stats.is_null() || out_accepted.is_null()
+            || out_length < mask_count || (mask_count > 0 && out_mask.is_null())
         {
             return CASTOR_INVALID_ARGUMENT;
         }
+        let mask = match plane(mask, mask_length, mask_width, mask_height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
+        let image = match bitmap(pixels, pixel_length, width, height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
         let o = &*options;
         let options = RefineOptions {
             band_fraction: o.band_fraction,
@@ -167,12 +331,11 @@ crate::castor_ffi! {
             maximum_removed_fraction: o.maximum_removed_fraction,
             edge_alignment_slack: o.edge_alignment_slack,
         };
-        let plane = FloatPlane { width: mw, height: mh, values: slice::from_raw_parts(mask, mw * mh).to_vec() };
-        let r = mask_refinement::refine(&plane, &image, options);
-        if r.mask.values.len() != mw * mh {
+        let r = mask_refinement::refine(&mask, &image, options);
+        if r.mask.values.len() != mask_count {
             return CASTOR_INTERNAL_ERROR;
         }
-        slice::from_raw_parts_mut(out_mask, mw * mh).copy_from_slice(&r.mask.values);
+        write_f32(out_mask, &r.mask.values);
         let stats = slice::from_raw_parts_mut(out_stats, 4);
         stats.copy_from_slice(&[r.removed_fraction, r.edge_alignment_before, r.edge_alignment_after, r.tolerance]);
         *out_accepted = r.accepted as u8;
@@ -181,23 +344,6 @@ crate::castor_ffi! {
 }
 
 use castor_rig::mask_fusion::{self, FusionOptions};
-
-unsafe fn plane(values: *const f32, width: u32, height: u32) -> Option<FloatPlane> {
-    let (w, h) = (width as usize, height as usize);
-    if values.is_null() && w * h > 0 {
-        return None;
-    }
-    let v = if w * h == 0 { Vec::new() } else { slice::from_raw_parts(values, w * h).to_vec() };
-    Some(FloatPlane { width: w, height: h, values: v })
-}
-
-unsafe fn write(out: *mut f32, capacity: usize, values: &[f32]) -> bool {
-    if out.is_null() || capacity < values.len() {
-        return false;
-    }
-    slice::from_raw_parts_mut(out, values.len()).copy_from_slice(values);
-    true
-}
 
 /// Mirrors `CastorFusionOptions` in castor_rig.h.
 #[repr(C)]
@@ -223,9 +369,11 @@ crate::castor_ffi! {
     /// SubjectMaskFusion.fuse; `out_found` 0 = nil.
     fn castor_rig_fuse_masks(
         vision: *const f32,
+        vision_length: usize,
         vision_width: u32,
         vision_height: u32,
         model: *const f32,
+        model_length: usize,
         model_width: u32,
         model_height: u32,
         options: *const CastorFusionOptions,
@@ -234,17 +382,26 @@ crate::castor_ffi! {
         out_agreement: *mut f32,
         out_found: *mut u8,
     ) -> i32 {
-        let (Some(v), Some(m)) = (plane(vision, vision_width, vision_height), plane(model, model_width, model_height)) else {
-            return CASTOR_INVALID_ARGUMENT;
-        };
-        if options.is_null() || out_agreement.is_null() || out_found.is_null() {
+        let Ok(vision_count) = checked_dimensions(vision_width, vision_height) else { return CASTOR_INVALID_ARGUMENT };
+        if options.is_null() || out_agreement.is_null() || out_found.is_null()
+            || out_length < vision_count || (vision_count > 0 && out_mask.is_null())
+        {
             return CASTOR_INVALID_ARGUMENT;
         }
+        let v = match plane(vision, vision_length, vision_width, vision_height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
+        let m = match plane(model, model_length, model_width, model_height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
         match mask_fusion::fuse(&v, &m, &fusion_options(&*options)) {
             Some((mask, agreement)) => {
-                if !write(out_mask, out_length, &mask.values) {
-                    return CASTOR_INVALID_ARGUMENT;
+                if mask.values.len() != vision_count {
+                    return CASTOR_INTERNAL_ERROR;
                 }
+                write_f32(out_mask, &mask.values);
                 *out_agreement = agreement;
                 *out_found = 1;
             }
@@ -258,6 +415,7 @@ crate::castor_ffi! {
     /// SubjectMaskFusion.modelOnly; `out_found` 0 = nil.
     fn castor_rig_model_only_mask(
         model: *const f32,
+        model_length: usize,
         width: u32,
         height: u32,
         options: *const CastorFusionOptions,
@@ -265,15 +423,20 @@ crate::castor_ffi! {
         out_length: usize,
         out_found: *mut u8,
     ) -> i32 {
-        let Some(m) = plane(model, width, height) else { return CASTOR_INVALID_ARGUMENT };
-        if options.is_null() || out_found.is_null() {
+        let Ok(count) = checked_dimensions(width, height) else { return CASTOR_INVALID_ARGUMENT };
+        if options.is_null() || out_found.is_null() || out_length < count || (count > 0 && out_mask.is_null()) {
             return CASTOR_INVALID_ARGUMENT;
         }
+        let m = match plane(model, model_length, width, height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
         match mask_fusion::model_only(&m, &fusion_options(&*options)) {
             Some(mask) => {
-                if !write(out_mask, out_length, &mask.values) {
-                    return CASTOR_INVALID_ARGUMENT;
+                if mask.values.len() != count {
+                    return CASTOR_INTERNAL_ERROR;
                 }
+                write_f32(out_mask, &mask.values);
                 *out_found = 1;
             }
             None => *out_found = 0,
@@ -288,20 +451,28 @@ crate::castor_ffi! {
     /// through `out_count`.
     fn castor_rig_subject_components(
         mask: *const f32,
+        mask_length: usize,
         width: u32,
         height: u32,
         out_components: *mut u64,
         capacity: usize,
         out_count: *mut usize,
     ) -> i32 {
-        let Some(m) = plane(mask, width, height) else { return CASTOR_INVALID_ARGUMENT };
         if out_count.is_null() || (out_components.is_null() && capacity > 0) {
             return CASTOR_INVALID_ARGUMENT;
         }
+        let m = match plane(mask, mask_length, width, height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
         let (components, _) = mask_fusion::detect(&m);
+        if components.len() > MAX_RIG_COMPONENTS {
+            return CASTOR_INVALID_ARGUMENT;
+        }
         let written = components.len().min(capacity);
         if written > 0 {
-            let out = slice::from_raw_parts_mut(out_components, written * 6);
+            let Some(layout_count) = written.checked_mul(6) else { return CASTOR_INVALID_ARGUMENT };
+            let out = slice::from_raw_parts_mut(out_components, layout_count);
             for (k, c) in components.iter().take(written).enumerate() {
                 out[k * 6..k * 6 + 6].copy_from_slice(&[c.id as u64, c.pixel_count as u64, c.min_x as u64, c.min_y as u64, c.max_x as u64, c.max_y as u64]);
             }
@@ -315,6 +486,7 @@ crate::castor_ffi! {
     /// SubjectCandidates.mask(in:selecting:); `out_found` 0 = nil.
     fn castor_rig_select_subject(
         mask: *const f32,
+        mask_length: usize,
         width: u32,
         height: u32,
         candidate: u64,
@@ -322,15 +494,21 @@ crate::castor_ffi! {
         out_length: usize,
         out_found: *mut u8,
     ) -> i32 {
-        let Some(m) = plane(mask, width, height) else { return CASTOR_INVALID_ARGUMENT };
-        if out_found.is_null() {
+        let Ok(count) = checked_dimensions(width, height) else { return CASTOR_INVALID_ARGUMENT };
+        if out_found.is_null() || out_length < count || (count > 0 && out_mask.is_null()) {
             return CASTOR_INVALID_ARGUMENT;
         }
-        match mask_fusion::select(&m, candidate as usize) {
+        let m = match plane(mask, mask_length, width, height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
+        let selected = usize::try_from(candidate).ok().and_then(|c| mask_fusion::select(&m, c));
+        match selected {
             Some(result) => {
-                if !write(out_mask, out_length, &result.values) {
-                    return CASTOR_INVALID_ARGUMENT;
+                if result.values.len() != count {
+                    return CASTOR_INTERNAL_ERROR;
                 }
+                write_f32(out_mask, &result.values);
                 *out_found = 1;
             }
             None => *out_found = 0,
@@ -343,23 +521,34 @@ crate::castor_ffi! {
     /// SubjectCandidates.extractionMask(_:supportedBy:); writes extraction-size values.
     fn castor_rig_supported_extraction_mask(
         extraction: *const f32,
+        extraction_length: usize,
         extraction_width: u32,
         extraction_height: u32,
         selected: *const f32,
+        selected_length: usize,
         selected_width: u32,
         selected_height: u32,
         out_mask: *mut f32,
         out_length: usize,
     ) -> i32 {
-        let (Some(e), Some(s)) = (plane(extraction, extraction_width, extraction_height), plane(selected, selected_width, selected_height)) else {
+        let Ok(count) = checked_dimensions(extraction_width, extraction_height) else { return CASTOR_INVALID_ARGUMENT };
+        if out_length < count || (count > 0 && out_mask.is_null()) {
             return CASTOR_INVALID_ARGUMENT;
+        }
+        let e = match plane(extraction, extraction_length, extraction_width, extraction_height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
+        let s = match plane(selected, selected_length, selected_width, selected_height) {
+            Ok(v) => v,
+            Err(status) => return status,
         };
         let result = mask_fusion::extraction_mask(&e, &s);
-        if write(out_mask, out_length, &result.values) {
-            CASTOR_OK
-        } else {
-            CASTOR_INVALID_ARGUMENT
+        if result.values.len() != count {
+            return CASTOR_INTERNAL_ERROR;
         }
+        write_f32(out_mask, &result.values);
+        CASTOR_OK
     }
 }
 
@@ -383,6 +572,7 @@ crate::castor_ffi! {
     fn castor_rig_estimate_depth(
         strategy: i32,
         mask: *const f32,
+        mask_length: usize,
         width: u32,
         height: u32,
         rows: *const f32,
@@ -397,23 +587,39 @@ crate::castor_ffi! {
         out_depth: *mut f32,
         out_length: usize,
     ) -> i32 {
-        let Some(m) = plane(mask, width, height) else { return CASTOR_INVALID_ARGUMENT };
-        let thickness = if rows.is_null() { None } else { Some(slice::from_raw_parts(rows, row_count)) };
+        if strategy != 0 && strategy != 1 {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let Ok(count) = checked_dimensions(width, height) else { return CASTOR_INVALID_ARGUMENT };
+        if out_length < count || (count > 0 && out_depth.is_null()) {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let thickness = match rows_slice(rows, row_count) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
+        let m = match plane(mask, mask_length, width, height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
         let result = match strategy {
             0 => depth::silhouette(&m, thickness, default_thickness),
             1 => {
-                let (Some(plan), Some(source)) = (read_plan(plan_rects), bitmap(pixels, pixel_length, source_width, source_height)) else {
+                let (Some(plan), Some(source)) = (read_plan(plan_rects), match bitmap(pixels, pixel_length, source_width, source_height) {
+                    Ok(v) => Some(v),
+                    Err(status) => return status,
+                }) else {
                     return CASTOR_INVALID_ARGUMENT;
                 };
                 depth::face_aware(&Ribbon { default_thickness, boundary_ribbon_pixels }, &m, thickness, &plan, &source)
             }
             _ => return CASTOR_INVALID_ARGUMENT,
         };
-        if write(out_depth, out_length, &result.values) {
-            CASTOR_OK
-        } else {
-            CASTOR_INVALID_ARGUMENT
+        if result.values.len() != count {
+            return CASTOR_INTERNAL_ERROR;
         }
+        write_f32(out_depth, &result.values);
+        CASTOR_OK
     }
 }
 
@@ -422,9 +628,11 @@ crate::castor_ffi! {
     /// fringe-face separation and fringe coverage into `out_values`.
     fn castor_rig_depth_diagnostics(
         depth_values: *const f32,
+        depth_length: usize,
         depth_width: u32,
         depth_height: u32,
         mask: *const f32,
+        mask_length: usize,
         width: u32,
         height: u32,
         rows: *const f32,
@@ -439,20 +647,29 @@ crate::castor_ffi! {
         source_height: u32,
         out_values: *mut f32,
     ) -> i32 {
-        let (Some(d), Some(m), Some(plan), Some(source)) = (
-            plane(depth_values, depth_width, depth_height),
-            plane(mask, width, height),
-            read_plan(plan_rects),
-            bitmap(pixels, pixel_length, source_width, source_height),
-        ) else {
-            return CASTOR_INVALID_ARGUMENT;
-        };
         if out_values.is_null() {
             return CASTOR_INVALID_ARGUMENT;
         }
-        let thickness = if rows.is_null() { None } else { Some(slice::from_raw_parts(rows, row_count)) };
+        let thickness = match rows_slice(rows, row_count) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
+        let d = match plane(depth_values, depth_length, depth_width, depth_height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
+        let m = match plane(mask, mask_length, width, height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
+        let Some(plan) = read_plan(plan_rects) else { return CASTOR_INVALID_ARGUMENT };
+        let source = match bitmap(pixels, pixel_length, source_width, source_height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
         let (a, b, c) = depth::diagnostics(&Ribbon { default_thickness, boundary_ribbon_pixels }, &d, &m, &plan, &source, thickness, includes_fringe_relief != 0);
-        slice::from_raw_parts_mut(out_values, 3).copy_from_slice(&[a, b, c]);
+        let out = slice::from_raw_parts_mut(out_values, 3);
+        out.copy_from_slice(&[a, b, c]);
         CASTOR_OK
     }
 }
@@ -479,15 +696,29 @@ pub struct CastorLayerPlan {
     pub vertical_extent: f32,
 }
 
-unsafe fn layer_plan(p: &CastorLayerPlan) -> (LayerPlan, Envelope) {
-    let rect = |r: [f64; 4]| Rect { x: r[0], y: r[1], w: r[2], h: r[3] };
-    let points = |ptr: *const f64, n: usize| -> Vec<(f64, f64)> {
-        if ptr.is_null() || n == 0 {
-            return Vec::new();
-        }
-        slice::from_raw_parts(ptr, n * 2).chunks(2).map(|c| (c[0], c[1])).collect()
+unsafe fn landmark_points(ptr: *const f64, count: usize) -> Result<Vec<(f64, f64)>, i32> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    if ptr.is_null() || count > MAX_RIG_VERTICES {
+        return Err(CASTOR_INVALID_ARGUMENT);
+    }
+    let Some(value_count) = count.checked_mul(2) else {
+        return Err(CASTOR_INVALID_ARGUMENT);
     };
-    (
+    let mut points = Vec::new();
+    reserve_exact(&mut points, count)?;
+    for chunk in slice::from_raw_parts(ptr, value_count).chunks(2) {
+        points.push((chunk[0], chunk[1]));
+    }
+    Ok(points)
+}
+
+unsafe fn layer_plan(p: &CastorLayerPlan) -> Result<(LayerPlan, Envelope), i32> {
+    let rect = |r: [f64; 4]| Rect { x: r[0], y: r[1], w: r[2], h: r[3] };
+    let eye_left_landmarks = landmark_points(p.eye_left_landmarks, p.eye_left_landmark_count)?;
+    let eye_right_landmarks = landmark_points(p.eye_right_landmarks, p.eye_right_landmark_count)?;
+    Ok((
         LayerPlan {
             image_width: p.image_width as usize,
             image_height: p.image_height as usize,
@@ -497,11 +728,11 @@ unsafe fn layer_plan(p: &CastorLayerPlan) -> (LayerPlan, Envelope) {
             eye_right: rect(p.eye_right),
             mouth: rect(p.mouth),
             collar_height: p.collar_height,
-            eye_left_landmarks: points(p.eye_left_landmarks, p.eye_left_landmark_count),
-            eye_right_landmarks: points(p.eye_right_landmarks, p.eye_right_landmark_count),
+            eye_left_landmarks,
+            eye_right_landmarks,
         },
         Envelope { horizontal_opaque_depth: p.horizontal_opaque_depth, horizontal_extent: p.horizontal_extent, vertical_extent: p.vertical_extent },
-    )
+    ))
 }
 
 /// The six extracted layers (body, neck seam, head, left eye, right eye, mouth).
@@ -530,6 +761,7 @@ crate::castor_ffi! {
         width: u32,
         height: u32,
         mask: *const f32,
+        mask_length: usize,
         mask_width: u32,
         mask_height: u32,
         plan: *const CastorLayerPlan,
@@ -540,21 +772,32 @@ crate::castor_ffi! {
         inpainted_height: u32,
         out_layers: *mut *mut CastorLayers,
     ) -> i32 {
-        let (Some(source), Some(m)) = (bitmap(pixels, pixel_length, width, height), plane(mask, mask_width, mask_height)) else {
-            return CASTOR_INVALID_ARGUMENT;
-        };
-        if plan.is_null() || out_layers.is_null() {
+        if out_layers.is_null() {
             return CASTOR_INVALID_ARGUMENT;
         }
+        let source = match bitmap(pixels, pixel_length, width, height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
+        let m = match plane(mask, mask_length, mask_width, mask_height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
+        if plan.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let (plan, envelope) = match layer_plan(&*plan) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
         let inpainted = if inpainted.is_null() {
             None
         } else {
             match bitmap(inpainted, inpainted_length, inpainted_width, inpainted_height) {
-                Some(b) => Some(b),
-                None => return CASTOR_INVALID_ARGUMENT,
+                Ok(b) => Some(b),
+                Err(status) => return status,
             }
         };
-        let (plan, envelope) = layer_plan(&*plan);
         let e = layers::extract(&source, &m, &plan, sharpen_mask_edges != 0, inpainted.as_ref(), &envelope);
         *out_layers = Box::into_raw(Box::new(CastorLayers {
             layers: [e.body, e.neck_seam, e.head, e.eye_left, e.eye_right, e.mouth],
@@ -604,6 +847,7 @@ crate::castor_ffi! {
         width: u32,
         height: u32,
         mask: *const f32,
+        mask_length: usize,
         mask_width: u32,
         mask_height: u32,
         plan: *const CastorLayerPlan,
@@ -612,19 +856,34 @@ crate::castor_ffi! {
         out_length: usize,
         out_found: *mut u8,
     ) -> i32 {
-        let (Some(source), Some(m)) = (bitmap(pixels, pixel_length, width, height), plane(mask, mask_width, mask_height)) else {
-            return CASTOR_INVALID_ARGUMENT;
-        };
-        if plan.is_null() || out_found.is_null() {
+        let Ok(pixel_count) = checked_dimensions(width, height) else { return CASTOR_INVALID_ARGUMENT };
+        let Some(byte_count) = pixel_count.checked_mul(4) else { return CASTOR_INVALID_ARGUMENT };
+        if out_found.is_null() || out_length < byte_count || (byte_count > 0 && out_pixels.is_null()) {
             return CASTOR_INVALID_ARGUMENT;
         }
-        let (plan, envelope) = layer_plan(&*plan);
+        let source = match bitmap(pixels, pixel_length, width, height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
+        let m = match plane(mask, mask_length, mask_width, mask_height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
+        if plan.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let (plan, envelope) = match layer_plan(&*plan) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
         match layers::occlusion_repair_mask(&source, &m, &plan, sharpen_mask_edges != 0, &envelope) {
             Some(b) => {
-                if out_pixels.is_null() || out_length < b.pixels.len() {
-                    return CASTOR_INVALID_ARGUMENT;
+                if b.pixels.len() != byte_count {
+                    return CASTOR_INTERNAL_ERROR;
                 }
-                slice::from_raw_parts_mut(out_pixels, b.pixels.len()).copy_from_slice(&b.pixels);
+                if byte_count > 0 {
+                    slice::from_raw_parts_mut(out_pixels, byte_count).copy_from_slice(&b.pixels);
+                }
                 *out_found = 1;
             }
             None => *out_found = 0,
@@ -655,6 +914,56 @@ pub struct CastorIntegrityPart {
     pub unknown_height: u32,
 }
 
+unsafe fn pairs_required<'a>(p: *const f32, n: usize) -> Result<&'a [[f32; 2]], i32> {
+    if n > MAX_RIG_VERTICES {
+        return Err(CASTOR_INVALID_ARGUMENT);
+    }
+    if n == 0 {
+        return Ok(&[]);
+    }
+    if p.is_null() {
+        return Err(CASTOR_INVALID_ARGUMENT);
+    }
+    Ok(slice::from_raw_parts(p as *const [f32; 2], n))
+}
+
+unsafe fn pairs_optional<'a>(p: *const f32, n: usize) -> Result<Option<&'a [[f32; 2]]>, i32> {
+    if n > MAX_RIG_VERTICES {
+        return Err(CASTOR_INVALID_ARGUMENT);
+    }
+    if p.is_null() {
+        return if n == 0 { Ok(None) } else { Err(CASTOR_INVALID_ARGUMENT) };
+    }
+    Ok(Some(if n == 0 { &[] } else { slice::from_raw_parts(p as *const [f32; 2], n) }))
+}
+
+unsafe fn optional_plane(values: *const f32, width: u32, height: u32) -> Result<Option<FloatPlane>, i32> {
+    if values.is_null() {
+        return if width == 0 && height == 0 { Ok(None) } else { Err(CASTOR_INVALID_ARGUMENT) };
+    }
+    let count = checked_dimensions(width, height)?;
+    Ok(Some(plane(values, count, width, height)?))
+}
+
+fn integrity_canvas_pixels(width: i64, height: i64, resolution: i64) -> Result<usize, i32> {
+    if width <= 0 || height <= 0 || resolution <= 0
+        || width > MAX_RIG_DIMENSION as i64 || height > MAX_RIG_DIMENSION as i64
+        || resolution > MAX_RIG_DIMENSION as i64
+    {
+        return Err(CASTOR_INVALID_ARGUMENT);
+    }
+    let (w, h) = if width >= height {
+        (resolution, 1i64.max((height as f32 / width as f32 * resolution as f32).round() as i64))
+    } else {
+        (1i64.max((width as f32 / height as f32 * resolution as f32).round() as i64), resolution)
+    };
+    let pixels = (w as usize).checked_mul(h as usize).ok_or(CASTOR_INVALID_ARGUMENT)?;
+    if pixels > MAX_RIG_PIXELS {
+        return Err(CASTOR_INVALID_ARGUMENT);
+    }
+    Ok(pixels)
+}
+
 crate::castor_ffi! {
     /// RigIntegrityMetrics.measure (2D): parts in draw order. Writes inversion
     /// count and hole / ghost / unknown-exposure areas.
@@ -667,40 +976,81 @@ crate::castor_ffi! {
         out_inversions: *mut i64,
         out_areas: *mut f32,
     ) -> i32 {
-        if (parts.is_null() && part_count > 0) || out_inversions.is_null() || out_areas.is_null() {
+        if (parts.is_null() && part_count > 0) || out_inversions.is_null() || out_areas.is_null()
+            || part_count > MAX_RIG_PARTS
+        {
             return CASTOR_INVALID_ARGUMENT;
         }
+        if let Err(status) = integrity_canvas_pixels(image_width, image_height, raster_resolution) {
+            return status;
+        }
         let raw: &[CastorIntegrityPart] = if part_count == 0 { &[] } else { slice::from_raw_parts(parts, part_count) };
-        let pairs = |p: *const f32, n: usize| -> Option<&[[f32; 2]]> {
-            if p.is_null() {
-                None
-            } else if n == 0 {
-                Some(&[])
-            } else {
-                Some(slice::from_raw_parts(p as *const [f32; 2], n))
-            }
-        };
-        let mut planes: Vec<(Option<FloatPlane>, Option<FloatPlane>)> = Vec::with_capacity(raw.len());
         for p in raw {
-            let a = if p.alpha.is_null() { None } else { plane(p.alpha, p.alpha_width, p.alpha_height) };
-            let u = if p.unknown.is_null() { None } else { plane(p.unknown, p.unknown_width, p.unknown_height) };
+            if p.uv_count > MAX_RIG_VERTICES || p.index_count > MAX_RIG_INDICES
+                || p.evaluated_count > MAX_RIG_VERTICES || p.reference_count > MAX_RIG_VERTICES
+            {
+                return CASTOR_INVALID_ARGUMENT;
+            }
+            if p.index_count > 0 && p.indices.is_null() {
+                return CASTOR_INVALID_ARGUMENT;
+            }
+            if let Err(status) = pairs_required(p.uvs, p.uv_count) {
+                return status;
+            }
+            if let Err(status) = pairs_optional(p.evaluated, p.evaluated_count) {
+                return status;
+            }
+            if let Err(status) = pairs_optional(p.reference, p.reference_count) {
+                return status;
+            }
+        }
+        let mut planes: Vec<(Option<FloatPlane>, Option<FloatPlane>)> = Vec::new();
+        if let Err(status) = reserve_exact(&mut planes, raw.len()) {
+            return status;
+        }
+        for p in raw {
+            let a = match optional_plane(p.alpha, p.alpha_width, p.alpha_height) {
+                Ok(v) => v,
+                Err(status) => return status,
+            };
+            let u = match optional_plane(p.unknown, p.unknown_width, p.unknown_height) {
+                Ok(v) => v,
+                Err(status) => return status,
+            };
             planes.push((a, u));
         }
-        let mut list: Vec<IntegrityPart> = Vec::with_capacity(raw.len());
+        let mut list: Vec<IntegrityPart> = Vec::new();
+        if let Err(status) = reserve_exact(&mut list, raw.len()) {
+            return status;
+        }
         for (p, (a, u)) in raw.iter().zip(&planes) {
+            let uvs = match pairs_required(p.uvs, p.uv_count) {
+                Ok(v) => v,
+                Err(status) => return status,
+            };
+            let indices: &[u32] = if p.index_count == 0 { &[] } else { slice::from_raw_parts(p.indices, p.index_count) };
+            let evaluated = match pairs_optional(p.evaluated, p.evaluated_count) {
+                Ok(v) => v,
+                Err(status) => return status,
+            };
+            let reference = match pairs_optional(p.reference, p.reference_count) {
+                Ok(v) => v,
+                Err(status) => return status,
+            };
             list.push(IntegrityPart {
-                uvs: pairs(p.uvs, p.uv_count).unwrap_or(&[]),
-                indices: if p.indices.is_null() || p.index_count == 0 { &[] } else { slice::from_raw_parts(p.indices, p.index_count) },
+                uvs,
+                indices,
                 opacity: p.opacity,
-                evaluated: pairs(p.evaluated, p.evaluated_count),
-                reference: pairs(p.reference, p.reference_count),
+                evaluated,
+                reference,
                 alpha: a.as_ref(),
                 unknown: u.as_ref(),
             });
         }
         let r = integrity::measure(&list, image_width, image_height, raster_resolution);
         *out_inversions = r.mesh_inversion_count;
-        slice::from_raw_parts_mut(out_areas, 3).copy_from_slice(&[r.hole_area, r.ghost_area, r.unknown_exposure]);
+        let areas = slice::from_raw_parts_mut(out_areas, 3);
+        areas.copy_from_slice(&[r.hole_area, r.ghost_area, r.unknown_exposure]);
         CASTOR_OK
     }
 }
@@ -714,18 +1064,21 @@ crate::castor_ffi! {
     fn castor_rig_part_plan(
         layout_rects: *const f64,
         mask: *const f32,
+        mask_length: usize,
         mask_width: u32,
         mask_height: u32,
         image_width: i64,
         image_height: i64,
         out_values: *mut f64,
     ) -> i32 {
-        let (Some(p), Some(m)) = (read_plan(layout_rects), plane(mask, mask_width, mask_height)) else {
-            return CASTOR_INVALID_ARGUMENT;
-        };
         if out_values.is_null() {
             return CASTOR_INVALID_ARGUMENT;
         }
+        let Some(p) = read_plan(layout_rects) else { return CASTOR_INVALID_ARGUMENT };
+        let m = match plane(mask, mask_length, mask_width, mask_height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
         let layout = part_plan::Layout { head: p.head, eye_left: p.eye_left, eye_right: p.eye_right, mouth: p.mouth };
         let (s, h, l, r, mo, collar) = part_plan::part_plan(&layout, &m, image_width, image_height);
         let out = slice::from_raw_parts_mut(out_values, 21);
@@ -745,12 +1098,24 @@ crate::castor_ffi! {
         out_offsets: *mut f32,
         out_length: usize,
     ) -> i32 {
-        if (vertices.is_null() && vertex_count > 0) || out_offsets.is_null() || out_length < vertex_count * 10 {
+        if vertex_count > MAX_RIG_VERTICES || out_offsets.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        if vertices.is_null() && vertex_count > 0 {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let Some(input_floats) = vertex_count.checked_mul(2) else { return CASTOR_INVALID_ARGUMENT };
+        let Some(output_floats) = vertex_count.checked_mul(10) else { return CASTOR_INVALID_ARGUMENT };
+        if out_length < output_floats {
             return CASTOR_INVALID_ARGUMENT;
         }
         let v: &[[f32; 2]] = if vertex_count == 0 { &[] } else { slice::from_raw_parts(vertices as *const [f32; 2], vertex_count) };
+        let _ = input_floats;
         let keys = part_plan::mouth_warp_offsets(v);
-        let out = slice::from_raw_parts_mut(out_offsets, vertex_count * 10);
+        if keys.len() != 5 || keys.iter().any(|key| key.len() != vertex_count) {
+            return CASTOR_INTERNAL_ERROR;
+        }
+        let out = if output_floats == 0 { &mut [][..] } else { slice::from_raw_parts_mut(out_offsets, output_floats) };
         for (k, key) in keys.iter().enumerate() {
             for (i, o) in key.iter().enumerate() {
                 out[(k * vertex_count + i) * 2] = o[0];
@@ -769,6 +1134,7 @@ crate::castor_ffi! {
         image_width: i64,
         image_height: i64,
         depth: *const f32,
+        depth_length: usize,
         depth_width: u32,
         depth_height: u32,
         scale: f32,
@@ -777,13 +1143,23 @@ crate::castor_ffi! {
         out_depths: *mut f32,
         out_length: usize,
     ) -> i32 {
-        let Some(d) = plane(depth, depth_width, depth_height) else { return CASTOR_INVALID_ARGUMENT };
-        if (vertices.is_null() && vertex_count > 0) || out_depths.is_null() || out_length < vertex_count {
+        if vertex_count > MAX_RIG_VERTICES || out_length < vertex_count
+            || (vertex_count > 0 && (vertices.is_null() || out_depths.is_null()))
+        {
             return CASTOR_INVALID_ARGUMENT;
         }
+        let d = match plane(depth, depth_length, depth_width, depth_height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
         let v: &[[f32; 2]] = if vertex_count == 0 { &[] } else { slice::from_raw_parts(vertices as *const [f32; 2], vertex_count) };
         let values = part_plan::sampled_depths(v, image_width, image_height, &d, scale, (has_cap != 0).then_some(cap));
-        slice::from_raw_parts_mut(out_depths, vertex_count).copy_from_slice(&values);
+        if values.len() != vertex_count {
+            return CASTOR_INTERNAL_ERROR;
+        }
+        if vertex_count > 0 {
+            slice::from_raw_parts_mut(out_depths, vertex_count).copy_from_slice(&values);
+        }
         CASTOR_OK
     }
 }
@@ -800,18 +1176,24 @@ crate::castor_ffi! {
         width: u32,
         height: u32,
         mask: *const f32,
+        mask_length: usize,
         mask_width: u32,
         mask_height: u32,
         out_rects: *mut f64,
         out_confidence: *mut f32,
         out_found: *mut u8,
     ) -> i32 {
-        let (Some(b), Some(m)) = (bitmap(pixels, pixel_length, width, height), plane(mask, mask_width, mask_height)) else {
-            return CASTOR_INVALID_ARGUMENT;
-        };
         if out_rects.is_null() || out_confidence.is_null() || out_found.is_null() {
             return CASTOR_INVALID_ARGUMENT;
         }
+        let b = match bitmap(pixels, pixel_length, width, height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
+        let m = match plane(mask, mask_length, mask_width, mask_height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
         match face::estimate_layout(&b, &m) {
             Some(l) => {
                 let out = slice::from_raw_parts_mut(out_rects, 16);
@@ -843,17 +1225,23 @@ crate::castor_ffi! {
         width: u32,
         height: u32,
         mask: *const f32,
+        mask_length: usize,
         mask_width: u32,
         mask_height: u32,
         out_histogram: *mut f32,
         out_masked_count: *mut f32,
     ) -> i32 {
-        let (Some(b), Some(m)) = (bitmap(pixels, pixel_length, width, height), plane(mask, mask_width, mask_height)) else {
-            return CASTOR_INVALID_ARGUMENT;
-        };
         if out_histogram.is_null() || out_masked_count.is_null() {
             return CASTOR_INVALID_ARGUMENT;
         }
+        let b = match bitmap(pixels, pixel_length, width, height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
+        let m = match plane(mask, mask_length, mask_width, mask_height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
         let r = review::quality_metrics(&b, &m);
         slice::from_raw_parts_mut(out_histogram, review::HISTOGRAM_BINS).copy_from_slice(&r.histogram);
         *out_masked_count = r.masked_pixel_count;
@@ -867,6 +1255,7 @@ crate::castor_ffi! {
         rects: *const f64,
         confidence: f32,
         mask: *const f32,
+        mask_length: usize,
         mask_width: u32,
         mask_height: u32,
         image_width: i64,
@@ -874,12 +1263,13 @@ crate::castor_ffi! {
         out_issues: *mut u32,
         out_confidence: *mut f32,
     ) -> i32 {
-        let Some(m) = plane(mask, mask_width, mask_height) else {
-            return CASTOR_INVALID_ARGUMENT;
-        };
         if rects.is_null() || out_issues.is_null() || out_confidence.is_null() {
             return CASTOR_INVALID_ARGUMENT;
         }
+        let m = match plane(mask, mask_length, mask_width, mask_height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
         let (issues, c) = review::review(&read_rects(rects), confidence, &m, image_width, image_height);
         *out_issues = issues;
         *out_confidence = c;
@@ -903,8 +1293,14 @@ crate::castor_ffi! {
             return CASTOR_INVALID_ARGUMENT;
         }
         let b = slice::from_raw_parts(bbox, 4);
-        let p: Vec<[f64; 3]> =
-            slice::from_raw_parts(points, review::LANDMARK_COUNT * 3).chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
+        let Some(point_count) = review::LANDMARK_COUNT.checked_mul(3) else { return CASTOR_INTERNAL_ERROR };
+        let mut p: Vec<[f64; 3]> = Vec::new();
+        if reserve_exact(&mut p, review::LANDMARK_COUNT).is_err() {
+            return CASTOR_INTERNAL_ERROR;
+        }
+        for c in slice::from_raw_parts(points, point_count).chunks(3) {
+            p.push([c[0], c[1], c[2]]);
+        }
         match review::landmark_layout(width, height, [b[0], b[1], b[2], b[3]], &p) {
             Some(l) => {
                 let out = slice::from_raw_parts_mut(out_rects, 16);
@@ -933,15 +1329,25 @@ crate::castor_ffi! {
         out_pixels: *mut u8,
         out_length: usize,
     ) -> i32 {
-        let Some(b) = bitmap(pixels, pixel_length, width, height) else {
-            return CASTOR_INVALID_ARGUMENT;
-        };
-        let (nw, nh) = (new_width as usize, new_height as usize);
-        if nw == 0 || nh == 0 || out_pixels.is_null() || out_length != nw * nh * 4 {
+        if new_width == 0 || new_height == 0 {
             return CASTOR_INVALID_ARGUMENT;
         }
-        let r = b.area_downscaled(nw, nh);
-        slice::from_raw_parts_mut(out_pixels, out_length).copy_from_slice(&r.pixels);
+        let Ok(new_count) = checked_dimensions(new_width, new_height) else { return CASTOR_INVALID_ARGUMENT };
+        let Some(needed) = new_count.checked_mul(4) else { return CASTOR_INVALID_ARGUMENT };
+        if out_length != needed || (needed > 0 && out_pixels.is_null()) {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let b = match bitmap(pixels, pixel_length, width, height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
+        let r = b.area_downscaled(new_width as usize, new_height as usize);
+        if r.pixels.len() != needed {
+            return CASTOR_INTERNAL_ERROR;
+        }
+        if needed > 0 {
+            slice::from_raw_parts_mut(out_pixels, needed).copy_from_slice(&r.pixels);
+        }
         CASTOR_OK
     }
 }

@@ -57,6 +57,7 @@ pub enum FillError {
     InvalidBitmap,
     InvalidRegion,
     InvalidMask,
+    OutOfMemory,
 }
 
 /// `rgba` is premultiplied RGBA8, `width * height * 4` bytes. `hole` holds one
@@ -70,7 +71,10 @@ pub fn fill_hole(
     hole: &[u8],
     settings: Settings,
 ) -> Result<(), FillError> {
-    if width == 0 || height == 0 || rgba.len() < width * height * 4 {
+    let Some(bitmap_bytes) = width.checked_mul(height).and_then(|pixels| pixels.checked_mul(4)) else {
+        return Err(FillError::InvalidBitmap);
+    };
+    if width == 0 || height == 0 || rgba.len() < bitmap_bytes {
         return Err(FillError::InvalidBitmap);
     }
     let Region { min_x, min_y, max_x, max_y } = region;
@@ -82,7 +86,10 @@ pub fn fill_hole(
     }
     let region_width = max_x - min_x + 1;
     let region_height = max_y - min_y + 1;
-    if hole.len() < region_width * region_height {
+    let Some(region_pixels) = region_width.checked_mul(region_height) else {
+        return Err(FillError::InvalidMask);
+    };
+    if hole.len() < region_pixels {
         return Err(FillError::InvalidMask);
     }
     let is_hole_pixel = |x: usize, y: usize| hole[y * region_width + x] != 0;
@@ -104,9 +111,16 @@ pub fn fill_hole(
     };
     let grid_width = 2usize.max((region_width as f32 * scale) as usize);
     let grid_height = 2usize.max((region_height as f32 * scale) as usize);
+    let Some(grid_pixels) = grid_width.checked_mul(grid_height) else {
+        return Err(FillError::OutOfMemory);
+    };
 
-    let mut colors: Vec<V4> = vec![[0.0; 4]; grid_width * grid_height];
-    let mut is_hole = vec![false; grid_width * grid_height];
+    let mut colors: Vec<V4> = Vec::new();
+    colors.try_reserve_exact(grid_pixels).map_err(|_| FillError::OutOfMemory)?;
+    colors.resize(grid_pixels, [0.0; 4]);
+    let mut is_hole: Vec<bool> = Vec::new();
+    is_hole.try_reserve_exact(grid_pixels).map_err(|_| FillError::OutOfMemory)?;
+    is_hole.resize(grid_pixels, false);
     let mut known_sum: V4 = [0.0; 4];
     let mut known_count: f32 = 0.0;
 
@@ -158,7 +172,9 @@ pub fn fill_hole(
         }
     }
 
-    let mut next = colors.clone();
+    let mut next: Vec<V4> = Vec::new();
+    next.try_reserve_exact(grid_pixels).map_err(|_| FillError::OutOfMemory)?;
+    next.extend_from_slice(&colors);
     for _ in 0..settings.iterations {
         for gy in 0..grid_height {
             for gx in 0..grid_width {

@@ -1,7 +1,7 @@
 //! Ports of `SubjectMaskFusion` and `SubjectCandidates`
 //! (ArilsRigPortable/SubjectMaskFusion.swift, SubjectCandidates.swift).
 
-use crate::image::{smax, smin, FloatPlane};
+use crate::image::{alloc_filled, alloc_with_capacity, smax, smin, FloatPlane};
 
 #[derive(Clone, Copy, Debug)]
 pub struct FusionOptions {
@@ -41,8 +41,8 @@ pub fn fuse(vision: &FloatPlane, model: &FloatPlane, o: &FusionOptions) -> Optio
     }
     let count = width * height;
     let (mut region, mut agreeing) = (0usize, 0usize);
-    let mut distance = vec![i32::MAX; count];
-    let mut queue: Vec<usize> = Vec::with_capacity(count / 4);
+    let mut distance = alloc_filled(count, i32::MAX);
+    let mut queue: Vec<usize> = alloc_with_capacity(count / 4);
     for i in 0..count {
         if vision.values[i] >= 0.5 {
             region += 1;
@@ -97,9 +97,12 @@ pub fn fuse(vision: &FloatPlane, model: &FloatPlane, o: &FusionOptions) -> Optio
 pub fn remove_thick_additions(mask: &mut FloatPlane, outside_region: impl Fn(usize) -> bool, limit: i32) {
     let (width, height) = (mask.width, mask.height);
     let count = width * height;
-    let is_addition: Vec<bool> = (0..count).map(|i| mask.values[i] >= 0.5 && outside_region(i)).collect();
-    let mut depth = vec![i32::MAX; count];
-    let mut queue: Vec<usize> = Vec::new();
+    let mut is_addition: Vec<bool> = alloc_filled(count, false);
+    for (i, value) in is_addition.iter_mut().enumerate() {
+        *value = mask.values[i] >= 0.5 && outside_region(i);
+    }
+    let mut depth = alloc_filled(count, i32::MAX);
+    let mut queue: Vec<usize> = alloc_with_capacity(count);
     for i in 0..count {
         if !is_addition[i] {
             continue;
@@ -124,12 +127,12 @@ pub fn remove_thick_additions(mask: &mut FloatPlane, outside_region: impl Fn(usi
             }
         }
     }
-    let mut visited = vec![false; count];
+    let mut visited = alloc_filled(count, false);
     for start in 0..count {
         if !is_addition[start] || visited[start] {
             continue;
         }
-        let mut component = vec![start];
+        let mut component = { let mut v = alloc_with_capacity(1); v.push(start); v };
         visited[start] = true;
         let mut head = 0;
         let mut thick = false;
@@ -191,14 +194,14 @@ pub fn detect(mask: &FloatPlane) -> (Vec<Component>, Vec<i64>) {
         return (Vec::new(), Vec::new());
     }
     let count = w * h;
-    let mut labels = vec![-1i64; count];
+    let mut labels = alloc_filled(count, -1i64);
     let mut components = Vec::new();
     for start in 0..count {
         if labels[start] != -1 || !(mask.values[start] >= THRESHOLD) {
             continue;
         }
         let id = components.len();
-        let mut queue = vec![start];
+        let mut queue = { let mut v = alloc_with_capacity(count); v.push(start); v };
         labels[start] = id as i64;
         let mut c = Component { id, pixel_count: 0, min_x: start % w, min_y: start / w, max_x: start % w, max_y: start / w };
         let mut cursor = 0;

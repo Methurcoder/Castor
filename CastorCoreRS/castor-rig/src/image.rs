@@ -21,16 +21,59 @@ pub fn smax(x: f32, y: f32) -> f32 {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// Allocates a vector fallibly; an allocation failure becomes a panic caught
+/// at the FFI boundary as CASTOR_INTERNAL_ERROR instead of aborting the
+/// process. Every image-sized (and larger) buffer in castor-rig goes through
+/// one of these helpers so `try_reserve` is used consistently.
+#[inline]
+pub fn alloc_filled<T: Clone>(len: usize, value: T) -> Vec<T> {
+    let mut values = Vec::new();
+    if values.try_reserve_exact(len).is_err() {
+        panic!("castor-rig allocation failed");
+    }
+    values.resize(len, value);
+    values
+}
+
+#[inline]
+pub fn alloc_with_capacity<T>(capacity: usize) -> Vec<T> {
+    let mut values = Vec::new();
+    if values.try_reserve_exact(capacity).is_err() {
+        panic!("castor-rig allocation failed");
+    }
+    values
+}
+
+#[inline]
+pub fn alloc_copy<T: Clone>(source: &[T]) -> Vec<T> {
+    let mut values = Vec::new();
+    if values.try_reserve_exact(source.len()).is_err() {
+        panic!("castor-rig allocation failed");
+    }
+    values.extend(source.iter().cloned());
+    values
+}
+
+#[derive(Debug, PartialEq)]
 pub struct Bitmap {
     pub width: usize,
     pub height: usize,
     pub pixels: Vec<u8>,
 }
 
+impl Clone for Bitmap {
+    fn clone(&self) -> Self {
+        Self { width: self.width, height: self.height, pixels: alloc_copy(&self.pixels) }
+    }
+}
+
 impl Bitmap {
     pub fn empty(width: usize, height: usize) -> Self {
-        Self { width, height, pixels: vec![0; width * height * 4] }
+        let bytes = width
+            .checked_mul(height)
+            .and_then(|pixels| pixels.checked_mul(4))
+            .expect("bitmap size overflow");
+        Self { width, height, pixels: alloc_filled(bytes, 0) }
     }
 
     pub fn new(width: usize, height: usize, pixels: Vec<u8>) -> Option<Self> {
@@ -148,16 +191,23 @@ impl Bitmap {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct FloatPlane {
     pub width: usize,
     pub height: usize,
     pub values: Vec<f32>,
 }
 
+impl Clone for FloatPlane {
+    fn clone(&self) -> Self {
+        Self { width: self.width, height: self.height, values: alloc_copy(&self.values) }
+    }
+}
+
 impl FloatPlane {
     pub fn filled(width: usize, height: usize, fill: f32) -> Self {
-        Self { width, height, values: vec![fill; width * height] }
+        let count = width.checked_mul(height).expect("plane size overflow");
+        Self { width, height, values: alloc_filled(count, fill) }
     }
 
     #[inline(always)]

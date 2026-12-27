@@ -4,7 +4,7 @@
 
 use crate::depth::{HeadProfile, Plan};
 use crate::hole_filler::{fill_hole, Region, Settings};
-use crate::image::{dmax, dmin, smax, smin, Bitmap, FloatPlane, Rect, V4};
+use crate::image::{alloc_copy, alloc_filled, alloc_with_capacity, dmax, dmin, smax, smin, Bitmap, FloatPlane, Rect, V4};
 
 pub const HOLE_SETTINGS: Settings = Settings { working_max_dimension: 128, iterations: 170 };
 
@@ -124,9 +124,9 @@ impl EyeShape {
         if l.len() != 6 || !l.iter().all(|p| p.0.is_finite() && p.1.is_finite()) {
             return None;
         }
-        let mut upper = l[0..3].to_vec();
+        let mut upper = alloc_copy(&l[0..3]);
         upper.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
-        let mut lower = l[3..6].to_vec();
+        let mut lower = alloc_copy(&l[3..6]);
         lower.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
         let mut min_x = l[0].0;
         let mut max_x = l[0].0;
@@ -217,7 +217,7 @@ impl EyeShape {
 
 fn closed_catmull_rom(points: &[(f64, f64)], samples: usize) -> Vec<(f64, f64)> {
     let count = points.len();
-    let mut result = Vec::with_capacity(count * samples);
+    let mut result = alloc_with_capacity(count.checked_mul(samples).expect("outline size overflow"));
     for i in 0..count {
         let p0 = points[(i + count - 1) % count];
         let p1 = points[i];
@@ -246,7 +246,7 @@ pub fn fill_hole_in_rect(bitmap: &mut Bitmap, region: &Rect, hole: impl Fn(usize
         return;
     }
     let (rw, rh) = ((max_x - min_x + 1) as usize, (max_y - min_y + 1) as usize);
-    let mut mask = vec![0u8; rw * rh];
+    let mut mask = alloc_filled(rw.checked_mul(rh).expect("hole mask size overflow"), 0u8);
     for y in 0..rh {
         for x in 0..rw {
             if hole(x, y) {

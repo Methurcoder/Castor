@@ -498,6 +498,7 @@ fn output_parameters_untouched_on_validation_failure() {
         assert_eq!(
             crate::rig::castor_rig_subject_components(
                 std::ptr::null(),
+                4,
                 2,
                 2,
                 components.as_mut_ptr(),
@@ -1145,5 +1146,540 @@ fn saved_pet_read_validates_arguments_and_writes_outputs_only_on_success() {
         format::castor_format_result_free(out, length);
 
         format::castor_format_result_free(std::ptr::null_mut(), 0);
+    }
+}
+
+
+#[test]
+fn rig_ffi_limits_reject_malformed_and_oversized_inputs() {
+    unsafe {
+        // fill_hole: malformed lengths, over-limit dimensions and oversized
+        // working grids leave the bitmap and outputs alone.
+        let mut hole_pixels = [0u8; 4 * 4 * 4];
+        let hole_mask = [0u8; 16];
+        assert_eq!(
+            crate::rig::castor_rig_fill_hole(
+                hole_pixels.as_mut_ptr(), 64, 65_536, 1, 0, 0, 1, 1,
+                hole_mask.as_ptr(), hole_mask.len(), 128, 170,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            crate::rig::castor_rig_fill_hole(
+                hole_pixels.as_mut_ptr(), 63, 4, 4, 0, 0, 1, 1,
+                hole_mask.as_ptr(), hole_mask.len(), 128, 170,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            crate::rig::castor_rig_fill_hole(
+                hole_pixels.as_mut_ptr(), 64, 4, 4, 0, 0, 1, 1,
+                hole_mask.as_ptr(), hole_mask.len(), 65_536, 170,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            crate::rig::castor_rig_fill_hole(
+                hole_pixels.as_mut_ptr(), 64, 4, 4, 0, 0, 2, 1,
+                hole_mask.as_ptr(), 3, 128, 170,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(hole_pixels.iter().all(|&v| v == 0));
+
+        let rgba = [0u8; 16];
+        let mask = [0f32; 4];
+        let mut out_mask = [7f32; 4];
+        let mut found = 9u8;
+        assert_eq!(
+            crate::rig::castor_rig_border_background_mask(
+                rgba.as_ptr(), 16, 65_536, 1, out_mask.as_mut_ptr(), 4, &mut found,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            crate::rig::castor_rig_border_background_mask(
+                rgba.as_ptr(), 16, 65_535, 65_535, out_mask.as_mut_ptr(), 4, &mut found,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            crate::rig::castor_rig_border_background_mask(
+                rgba.as_ptr(), 15, 2, 2, out_mask.as_mut_ptr(), 4, &mut found,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            crate::rig::castor_rig_border_background_mask(
+                rgba.as_ptr(), 16, 2, 2, out_mask.as_mut_ptr(), 3, &mut found,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(found, 9);
+        assert!(out_mask.iter().all(|&v| v == 7.0));
+
+        assert_eq!(
+            crate::rig::castor_rig_guided_upsample(
+                mask.as_ptr(), 3, 2, 2, rgba.as_ptr(), 16, 2, 2, rgba.as_ptr(), 16, 2, 2,
+                out_mask.as_mut_ptr(), 4,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            crate::rig::castor_rig_guided_upsample(
+                mask.as_ptr(), 4, 2, 2, rgba.as_ptr(), 16, 2, 2, rgba.as_ptr(), 16, 2, 2,
+                out_mask.as_mut_ptr(), 3,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(found, 9);
+        assert!(out_mask.iter().all(|&v| v == 7.0));
+
+        let options = std::mem::zeroed::<crate::rig::CastorRefineOptions>();
+        let mut stats = [9f32; 4];
+        let mut accepted = 9u8;
+        assert_eq!(
+            crate::rig::castor_rig_refine_mask(
+                mask.as_ptr(), 3, 2, 2, rgba.as_ptr(), 16, 2, 2, &options,
+                out_mask.as_mut_ptr(), 4, stats.as_mut_ptr(), &mut accepted,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(out_mask.iter().all(|&v| v == 7.0));
+        assert!(stats.iter().all(|&v| v == 9.0));
+        assert_eq!(accepted, 9);
+        assert_eq!(
+            crate::rig::castor_rig_refine_mask(
+                mask.as_ptr(), 4, 2, 2, rgba.as_ptr(), 16, 2, 2, &options,
+                out_mask.as_mut_ptr(), 4, stats.as_mut_ptr(), &mut accepted,
+            ),
+            CASTOR_OK
+        );
+
+        let fusion = std::mem::zeroed::<crate::rig::CastorFusionOptions>();
+        let mut agreement = 9f32;
+        let mut found = 9u8;
+        let mut out_mask = [7f32; 4];
+        assert_eq!(
+            crate::rig::castor_rig_fuse_masks(
+                mask.as_ptr(), 3, 2, 2, mask.as_ptr(), 4, 2, 2, &fusion,
+                out_mask.as_mut_ptr(), 4, &mut agreement, &mut found,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            crate::rig::castor_rig_fuse_masks(
+                mask.as_ptr(), 4, 2, 2, mask.as_ptr(), 4, 65_536, 2, &fusion,
+                out_mask.as_mut_ptr(), 4, &mut agreement, &mut found,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!((agreement, found), (9.0, 9));
+        assert!(out_mask.iter().all(|&v| v == 7.0));
+        assert_eq!(
+            crate::rig::castor_rig_model_only_mask(
+                mask.as_ptr(), 3, 2, 2, &fusion, out_mask.as_mut_ptr(), 4, &mut found,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(found, 9);
+        assert!(out_mask.iter().all(|&v| v == 7.0));
+
+        let mut count = 99usize;
+        let mut components = [123u64; 6];
+        assert_eq!(
+            crate::rig::castor_rig_subject_components(
+                mask.as_ptr(), 3, 2, 2, components.as_mut_ptr(), 1, &mut count,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(count, 99);
+        assert!(components.iter().all(|&v| v == 123));
+        assert_eq!(
+            crate::rig::castor_rig_select_subject(
+                mask.as_ptr(), 3, 2, 2, 0, out_mask.as_mut_ptr(), 4, &mut found,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!((found, out_mask[0]), (9, 7.0));
+        assert_eq!(
+            crate::rig::castor_rig_supported_extraction_mask(
+                mask.as_ptr(), 3, 2, 2, mask.as_ptr(), 4, 2, 2, out_mask.as_mut_ptr(), 4,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            crate::rig::castor_rig_supported_extraction_mask(
+                mask.as_ptr(), 4, 2, 2, mask.as_ptr(), 4, 2, 2, out_mask.as_mut_ptr(), 3,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(out_mask.iter().all(|&v| v == 7.0));
+
+        let mut depth = [7f32; 4];
+        assert_eq!(
+            crate::rig::castor_rig_estimate_depth(
+                0, mask.as_ptr(), 3, 2, 2, std::ptr::null(), 0, 0.5, 0.0,
+                std::ptr::null(), std::ptr::null(), 0, 0, 0, depth.as_mut_ptr(), 4,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            crate::rig::castor_rig_estimate_depth(
+                0, mask.as_ptr(), 4, 2, 2, std::ptr::null(), 65_536, 0.5, 0.0,
+                std::ptr::null(), std::ptr::null(), 0, 0, 0, depth.as_mut_ptr(), 4,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            crate::rig::castor_rig_estimate_depth(
+                2, mask.as_ptr(), 4, 2, 2, std::ptr::null(), 0, 0.5, 0.0,
+                std::ptr::null(), std::ptr::null(), 0, 0, 0, depth.as_mut_ptr(), 4,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            crate::rig::castor_rig_estimate_depth(
+                1, mask.as_ptr(), 4, 2, 2, std::ptr::null(), 0, 0.5, 0.0,
+                std::ptr::null(), std::ptr::null(), 0, 0, 0, depth.as_mut_ptr(), 4,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(depth.iter().all(|&v| v == 7.0));
+
+        let mut diagnostics = [7f32; 3];
+        assert_eq!(
+            crate::rig::castor_rig_depth_diagnostics(
+                mask.as_ptr(), 3, 2, 2, mask.as_ptr(), 4, 2, 2, std::ptr::null(), 0,
+                0.5, 0.0, 0, std::ptr::null(), rgba.as_ptr(), 16, 2, 2, diagnostics.as_mut_ptr(),
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            crate::rig::castor_rig_depth_diagnostics(
+                mask.as_ptr(), 4, 2, 2, mask.as_ptr(), 4, 2, 2, std::ptr::null(), 65_536,
+                0.5, 0.0, 0, std::ptr::null(), rgba.as_ptr(), 16, 2, 2, diagnostics.as_mut_ptr(),
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            crate::rig::castor_rig_depth_diagnostics(
+                mask.as_ptr(), 4, 2, 2, mask.as_ptr(), 4, 2, 2, std::ptr::null(), 0,
+                0.5, 0.0, 0, std::ptr::null(), rgba.as_ptr(), 16, 2, 2, diagnostics.as_mut_ptr(),
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(diagnostics.iter().all(|&v| v == 7.0));
+
+        // Layer extraction and repair masks: invalid sizes keep out pointers.
+        let mut out_layers = 1usize as *mut crate::rig::CastorLayers;
+        assert_eq!(
+            crate::rig::castor_rig_extract_layers(
+                rgba.as_ptr(), 15, 2, 2, mask.as_ptr(), 4, 2, 2, std::ptr::null(), 0,
+                std::ptr::null(), 0, 0, 0, &mut out_layers,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(out_layers as usize, 1);
+        let plan = crate::rig::CastorLayerPlan {
+            image_width: 2,
+            image_height: 2,
+            subject: [0.0, 0.0, 2.0, 2.0],
+            head: [0.0, 0.0, 2.0, 2.0],
+            eye_left: [0.0, 0.0, 1.0, 1.0],
+            eye_right: [1.0, 0.0, 1.0, 1.0],
+            mouth: [0.5, 1.0, 1.0, 0.5],
+            collar_height: 1.0,
+            eye_left_landmarks: std::ptr::null(),
+            eye_left_landmark_count: 0,
+            eye_right_landmarks: std::ptr::null(),
+            eye_right_landmark_count: 0,
+            horizontal_opaque_depth: 0.5,
+            horizontal_extent: 1.0,
+            vertical_extent: 1.0,
+        };
+        assert_eq!(
+            crate::rig::castor_rig_extract_layers(
+                rgba.as_ptr(), 16, 2, 2, mask.as_ptr(), 4, 2, 2, &plan, 0,
+                std::ptr::null(), 0, 0, 0, &mut out_layers,
+            ),
+            CASTOR_OK
+        );
+        assert!(!out_layers.is_null());
+        crate::rig::castor_rig_layers_destroy(out_layers);
+
+        let mut out_layers = 1usize as *mut crate::rig::CastorLayers;
+        let bad_plan = crate::rig::CastorLayerPlan {
+            eye_left_landmark_count: crate::rig::MAX_RIG_VERTICES + 1,
+            ..plan
+        };
+        assert_eq!(
+            crate::rig::castor_rig_extract_layers(
+                rgba.as_ptr(), 16, 2, 2, mask.as_ptr(), 4, 2, 2, &bad_plan, 0,
+                std::ptr::null(), 0, 0, 0, &mut out_layers,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(out_layers as usize, 1);
+
+        let mut repair = [0xABu8; 16];
+        let mut found = 9u8;
+        assert_eq!(
+            crate::rig::castor_rig_occlusion_repair_mask(
+                rgba.as_ptr(), 16, 2, 2, mask.as_ptr(), 3, 2, 2, &plan, 0,
+                repair.as_mut_ptr(), 16, &mut found,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            crate::rig::castor_rig_occlusion_repair_mask(
+                rgba.as_ptr(), 16, 2, 2, mask.as_ptr(), 4, 2, 2, &plan, 0,
+                repair.as_mut_ptr(), 15, &mut found,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(found, 9);
+        assert!(repair.iter().all(|&v| v == 0xAB));
+
+        // Integrity limits: parts, point/vertex/index counts, planes and canvas.
+        let mut areas = [7f32; 3];
+        let mut inversions = 99i64;
+        assert_eq!(
+            crate::rig::castor_rig_integrity(
+                std::ptr::null(), crate::rig::MAX_RIG_PARTS + 1, 2, 2, 2,
+                &mut inversions, areas.as_mut_ptr(),
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            crate::rig::castor_rig_integrity(std::ptr::null(), 0, 65_536, 2, 2, &mut inversions, areas.as_mut_ptr()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            crate::rig::castor_rig_integrity(std::ptr::null(), 0, 2, 2, 16_385, &mut inversions, areas.as_mut_ptr()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!((inversions, areas[0]), (99, 7.0));
+        let mut part = std::mem::zeroed::<crate::rig::CastorIntegrityPart>();
+        part.uv_count = crate::rig::MAX_RIG_VERTICES + 1;
+        assert_eq!(
+            crate::rig::castor_rig_integrity(&part, 1, 2, 2, 2, &mut inversions, areas.as_mut_ptr()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        let mut part = std::mem::zeroed::<crate::rig::CastorIntegrityPart>();
+        part.alpha = mask.as_ptr();
+        part.alpha_width = 65_536;
+        part.alpha_height = 1;
+        assert_eq!(
+            crate::rig::castor_rig_integrity(&part, 1, 2, 2, 2, &mut inversions, areas.as_mut_ptr()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        let mut part = std::mem::zeroed::<crate::rig::CastorIntegrityPart>();
+        part.index_count = crate::rig::MAX_RIG_INDICES + 1;
+        assert_eq!(
+            crate::rig::castor_rig_integrity(&part, 1, 2, 2, 2, &mut inversions, areas.as_mut_ptr()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!((inversions, areas[0]), (99, 7.0));
+
+        let layout = [0f64; 16];
+        let mut plan_values = [7f64; 21];
+        assert_eq!(
+            crate::rig::castor_rig_part_plan(
+                layout.as_ptr(), mask.as_ptr(), 3, 2, 2, 2, 2, plan_values.as_mut_ptr(),
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            crate::rig::castor_rig_part_plan(
+                std::ptr::null(), mask.as_ptr(), 4, 2, 2, 2, 2, plan_values.as_mut_ptr(),
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(plan_values.iter().all(|&v| v == 7.0));
+
+        let vertices = [0f32; 2];
+        let mut offsets = [7f32; 10];
+        assert_eq!(
+            crate::rig::castor_rig_mouth_warp_offsets(
+                vertices.as_ptr(), crate::rig::MAX_RIG_VERTICES + 1,
+                offsets.as_mut_ptr(), offsets.len(),
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            crate::rig::castor_rig_mouth_warp_offsets(vertices.as_ptr(), 1, offsets.as_mut_ptr(), 9),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(offsets.iter().all(|&v| v == 7.0));
+
+        let mut depths = [7f32; 1];
+        assert_eq!(
+            crate::rig::castor_rig_sampled_depths(
+                vertices.as_ptr(), 1, 2, 2, mask.as_ptr(), 3, 2, 2, 1.0, 0.0, 0,
+                depths.as_mut_ptr(), 1,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            crate::rig::castor_rig_sampled_depths(
+                vertices.as_ptr(), crate::rig::MAX_RIG_VERTICES + 1, 2, 2, mask.as_ptr(), 4, 2, 2,
+                1.0, 0.0, 0, depths.as_mut_ptr(), depths.len(),
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(depths[0], 7.0);
+
+        let mut rects = [7f64; 16];
+        let mut confidence = 7f32;
+        let mut found = 9u8;
+        assert_eq!(
+            crate::rig::castor_rig_estimate_face(
+                rgba.as_ptr(), 16, 2, 2, mask.as_ptr(), 3, 2, 2,
+                rects.as_mut_ptr(), &mut confidence, &mut found,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(rects.iter().all(|&v| v == 7.0));
+        assert_eq!((confidence, found), (7.0, 9));
+
+        let mut histogram = [7f32; 64];
+        let mut masked_count = 7f32;
+        assert_eq!(
+            crate::rig::castor_rig_quality_metrics(
+                rgba.as_ptr(), 16, 2, 2, mask.as_ptr(), 3, 2, 2,
+                histogram.as_mut_ptr(), &mut masked_count,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(histogram.iter().all(|&v| v == 7.0));
+        assert_eq!(masked_count, 7.0);
+
+        let mut issues = 77u32;
+        let mut confidence = 7f32;
+        let review_rects = [0f64; 16];
+        assert_eq!(
+            crate::rig::castor_rig_review_face_layout(
+                review_rects.as_ptr(), 0.5, mask.as_ptr(), 3, 2, 2, 2, 2,
+                &mut issues, &mut confidence,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!((issues, confidence), (77, 7.0));
+
+        let mut downscaled = [0xABu8; 4];
+        assert_eq!(
+            crate::rig::castor_rig_area_downscale(
+                rgba.as_ptr(), 16, 2, 2, 65_535, 65_535, downscaled.as_mut_ptr(), downscaled.len(),
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            crate::rig::castor_rig_area_downscale(
+                rgba.as_ptr(), 16, 2, 2, 1, 1, downscaled.as_mut_ptr(), 3,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            crate::rig::castor_rig_area_downscale(
+                rgba.as_ptr(), 15, 2, 2, 1, 1, downscaled.as_mut_ptr(), 4,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(downscaled.iter().all(|&v| v == 0xAB));
+    }
+}
+
+#[test]
+fn rig_ffi_allocation_failure_reports_internal_error_and_keeps_outputs() {
+    unsafe {
+        let pixels = [255u8; 4 * 4 * 4];
+        let mut mask = [7f32; 16];
+        let mut found = 9u8;
+        crate::rig::fail_next_allocation();
+        assert_eq!(
+            crate::rig::castor_rig_border_background_mask(
+                pixels.as_ptr(), pixels.len(), 4, 4, mask.as_mut_ptr(), mask.len(), &mut found,
+            ),
+            CASTOR_INTERNAL_ERROR
+        );
+        assert_eq!(found, 9);
+        assert!(mask.iter().all(|&v| v == 7.0));
+        // The same call succeeds once the allocation works again.
+        assert_eq!(
+            crate::rig::castor_rig_border_background_mask(
+                pixels.as_ptr(), pixels.len(), 4, 4, mask.as_mut_ptr(), mask.len(), &mut found,
+            ),
+            CASTOR_OK
+        );
+
+        let model = [0f32; 4];
+        let options = std::mem::zeroed::<crate::rig::CastorFusionOptions>();
+        let mut out_mask = [7f32; 4];
+        found = 9;
+        crate::rig::fail_next_allocation();
+        assert_eq!(
+            crate::rig::castor_rig_model_only_mask(
+                model.as_ptr(), model.len(), 2, 2, &options, out_mask.as_mut_ptr(), out_mask.len(), &mut found,
+            ),
+            CASTOR_INTERNAL_ERROR
+        );
+        assert_eq!(found, 9);
+        assert!(out_mask.iter().all(|&v| v == 7.0));
+        assert_eq!(
+            crate::rig::castor_rig_model_only_mask(
+                model.as_ptr(), model.len(), 2, 2, &options, out_mask.as_mut_ptr(), out_mask.len(), &mut found,
+            ),
+            CASTOR_OK
+        );
+    }
+}
+
+#[test]
+fn rig_layer_handles_reject_bad_indices_and_stay_usable() {
+    unsafe {
+        let pixels = vec![200u8; 8 * 8 * 4];
+        let mask = vec![1f32; 8 * 8];
+        let plan = crate::rig::CastorLayerPlan {
+            image_width: 8,
+            image_height: 8,
+            subject: [0.0, 0.0, 8.0, 8.0],
+            head: [0.0, 0.0, 8.0, 6.0],
+            eye_left: [1.0, 1.0, 2.0, 2.0],
+            eye_right: [5.0, 1.0, 2.0, 2.0],
+            mouth: [3.0, 4.0, 2.0, 1.0],
+            collar_height: 2.0,
+            eye_left_landmarks: std::ptr::null(),
+            eye_left_landmark_count: 0,
+            eye_right_landmarks: std::ptr::null(),
+            eye_right_landmark_count: 0,
+            horizontal_opaque_depth: 0.5,
+            horizontal_extent: 1.0,
+            vertical_extent: 1.0,
+        };
+        let mut layers: *mut crate::rig::CastorLayers = std::ptr::null_mut();
+        assert_eq!(
+            crate::rig::castor_rig_extract_layers(
+                pixels.as_ptr(), pixels.len(), 8, 8, mask.as_ptr(), mask.len(), 8, 8,
+                &plan, 0, std::ptr::null(), 0, 0, 0, &mut layers,
+            ),
+            CASTOR_OK
+        );
+        assert!(!layers.is_null());
+        let mut width = 77u32;
+        let mut height = 88u32;
+        let mut bytes = 0x10usize as *const u8;
+        assert_eq!(
+            crate::rig::castor_rig_layers_get(layers, 6, &mut width, &mut height, &mut bytes),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!((width, height, bytes as usize), (77, 88, 0x10));
+        assert_eq!(
+            crate::rig::castor_rig_layers_get(layers, 0, &mut width, &mut height, &mut bytes),
+            CASTOR_OK
+        );
+        assert!(width > 0 && height > 0 && !bytes.is_null());
+        crate::rig::castor_rig_layers_destroy(layers);
+        crate::rig::castor_rig_layers_destroy(std::ptr::null_mut());
     }
 }

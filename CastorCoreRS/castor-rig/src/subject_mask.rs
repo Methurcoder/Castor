@@ -1,7 +1,7 @@
 //! Ports of `BorderBackgroundSubjectMaskProvider.analysisMask` and
 //! `SubjectMaskResampling.guidedUpsampled` (ArilsRigPortable/SubjectMask.swift).
 
-use crate::image::{smax, smin, Bitmap, FloatPlane};
+use crate::image::{alloc_filled, alloc_with_capacity, smax, smin, Bitmap, FloatPlane};
 
 #[inline(always)]
 fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -22,7 +22,7 @@ pub fn border_background_mask(bitmap: &Bitmap) -> Option<FloatPlane> {
         return None;
     }
     let straight = |x: i64, y: i64| bitmap.straight_rgb(x, y, 0.98);
-    let mut border: Vec<[f32; 3]> = Vec::with_capacity(((w + h) * 2) as usize);
+    let mut border: Vec<[f32; 3]> = alloc_with_capacity(((w + h) * 2) as usize);
     for x in 0..w {
         if let Some(c) = straight(x, 0) {
             border.push(c);
@@ -63,8 +63,8 @@ pub fn border_background_mask(bitmap: &Bitmap) -> Option<FloatPlane> {
     let threshold = smin(0.18, smax(0.055, 0.055 + deviation * 2.5));
 
     let total = (w * h) as usize;
-    let mut is_background = vec![false; total];
-    let mut queue: Vec<usize> = Vec::with_capacity(total / 2);
+    let mut is_background = alloc_filled(total, false);
+    let mut queue: Vec<usize> = alloc_with_capacity(total / 2);
     let is_background_color = |x: i64, y: i64| match straight(x, y) {
         Some(c) => {
             let d = sub3(c, mean);

@@ -1,7 +1,7 @@
 //! Port of `SubjectMaskBoundaryRefinement` (ArilsRigPortable/SubjectMaskRefinement.swift):
 //! peels background-coloured pixels off the inside of a mask boundary.
 
-use crate::image::{smax, smin, Bitmap, FloatPlane};
+use crate::image::{alloc_filled, alloc_with_capacity, smax, smin, Bitmap, FloatPlane};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
@@ -71,7 +71,7 @@ fn neighbors(index: usize, width: usize, height: usize, mut body: impl FnMut(usi
 }
 
 pub fn edge_strength(colors: &[C3], width: usize, height: usize) -> Vec<f32> {
-    let mut edges = vec![0f32; colors.len()];
+    let mut edges = alloc_filled(colors.len(), 0f32);
     for y in 0..height {
         for x in 0..width {
             let i = y * width + x;
@@ -134,13 +134,13 @@ pub fn refine(mask: &FloatPlane, image: &Bitmap, options: Options) -> Refinement
         return unchanged(mask, 0.0);
     }
     let count = width * height;
-    let mut colors = vec![[0f32; 3]; count];
+    let mut colors = alloc_filled(count, [0f32; 3]);
     for y in 0..height {
         for x in 0..width {
             colors[y * width + x] = image.straight_rgb(x as i64, y as i64, 0.001).unwrap_or([0.0; 3]);
         }
     }
-    let mut inside = vec![false; count];
+    let mut inside = alloc_filled(count, false);
     let mut inside_count = 0usize;
     for i in 0..count {
         if mask.values[i] >= 0.5 {
@@ -154,8 +154,8 @@ pub fn refine(mask: &FloatPlane, image: &Bitmap, options: Options) -> Refinement
     let diagonal = ((width * width + height * height) as f32).sqrt();
     let depth = 4i64.max((options.band_fraction * diagonal) as i64) as i32;
 
-    let mut dist = vec![i32::MAX; count];
-    let mut queue: Vec<usize> = Vec::with_capacity(count / 4);
+    let mut dist = alloc_filled(count, i32::MAX);
+    let mut queue: Vec<usize> = alloc_with_capacity(count / 4);
     for i in 0..count {
         if inside[i] {
             continue;
@@ -184,7 +184,7 @@ pub fn refine(mask: &FloatPlane, image: &Bitmap, options: Options) -> Refinement
 
     let edges = edge_strength(&colors, width, height);
 
-    let mut outside_ring = vec![false; count];
+    let mut outside_ring = alloc_filled(count, false);
     queue.clear();
     for i in 0..count {
         if !inside[i] {
@@ -197,7 +197,7 @@ pub fn refine(mask: &FloatPlane, image: &Bitmap, options: Options) -> Refinement
             }
         });
     }
-    let mut ring_distance = vec![0i32; count];
+    let mut ring_distance = alloc_filled(count, 0i32);
     cursor = 0;
     while cursor < queue.len() {
         let i = queue[cursor];
@@ -214,7 +214,10 @@ pub fn refine(mask: &FloatPlane, image: &Bitmap, options: Options) -> Refinement
             }
         });
     }
-    let mut ring_edges: Vec<f32> = queue.iter().map(|&i| edges[i]).collect();
+    let mut ring_edges: Vec<f32> = alloc_with_capacity(queue.len());
+    for &i in &queue {
+        ring_edges.push(edges[i]);
+    }
     ring_edges.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let background_noise = if ring_edges.is_empty() { 0.0 } else { ring_edges[ring_edges.len() / 2] };
     let adaptive = smax(options.minimum_color_tolerance, 0.015 + options.noise_scale * background_noise);
@@ -225,8 +228,8 @@ pub fn refine(mask: &FloatPlane, image: &Bitmap, options: Options) -> Refinement
     let barrier = smax(options.edge_barrier, tolerance);
 
     let seed_depth = 4i32;
-    let mut reached = vec![false; count];
-    let mut reference = vec![[0f32; 3]; count];
+    let mut reached = alloc_filled(count, false);
+    let mut reference = alloc_filled(count, [0f32; 3]);
     queue.clear();
     for i in 0..count {
         if outside_ring[i] && ring_distance[i] >= seed_depth {
@@ -257,15 +260,18 @@ pub fn refine(mask: &FloatPlane, image: &Bitmap, options: Options) -> Refinement
             queue.push(n);
         });
     }
-    let mut removed: Vec<bool> = (0..count).map(|i| reached[i] && inside[i]).collect();
+    let mut removed: Vec<bool> = alloc_filled(count, false);
+    for i in 0..count {
+        removed[i] = reached[i] && inside[i];
+    }
 
-    let mut label = vec![-1i32; count];
+    let mut label = alloc_filled(count, -1i32);
     let mut next_label = 0i32;
     for start in 0..count {
         if !(removed[start] && label[start] < 0) {
             continue;
         }
-        let mut component = vec![start];
+        let mut component = { let mut v = alloc_with_capacity(1); v.push(start); v };
         label[start] = next_label;
         let mut head = 0;
         let (mut interface, mut lined) = (0usize, 0usize);
@@ -273,7 +279,7 @@ pub fn refine(mask: &FloatPlane, image: &Bitmap, options: Options) -> Refinement
             let i = component[head];
             head += 1;
             let reference_i = reference[i];
-            let mut found: Vec<usize> = Vec::new();
+            let mut found: Vec<usize> = alloc_with_capacity(4);
             neighbors(i, width, height, |n| {
                 if removed[n] {
                     if label[n] < 0 {
@@ -298,7 +304,7 @@ pub fn refine(mask: &FloatPlane, image: &Bitmap, options: Options) -> Refinement
     }
 
     if options.pocket_color_share > 0.0 {
-        let mut seeds: Vec<C3> = Vec::new();
+        let mut seeds: Vec<C3> = alloc_with_capacity(count / 4 + 1);
         for i in 0..count {
             if outside_ring[i] && ring_distance[i] >= seed_depth {
                 seeds.push(colors[i]);
@@ -306,7 +312,10 @@ pub fn refine(mask: &FloatPlane, image: &Bitmap, options: Options) -> Refinement
         }
         if !seeds.is_empty() {
             let median = |k: usize| {
-                let mut v: Vec<f32> = seeds.iter().map(|c| c[k]).collect();
+                let mut v: Vec<f32> = alloc_with_capacity(seeds.len());
+                for c in &seeds {
+                    v.push(c[k]);
+                }
                 v.sort_by(|a, b| a.partial_cmp(b).unwrap());
                 v[v.len() / 2]
             };
@@ -314,7 +323,7 @@ pub fn refine(mask: &FloatPlane, image: &Bitmap, options: Options) -> Refinement
             let pocket_tolerance = tolerance * options.pocket_color_share;
             let minimum_area = 24usize.max(count / 15_000);
             let maximum_area = minimum_area.max(inside_count / 250);
-            let mut visited = vec![false; count];
+            let mut visited = alloc_filled(count, false);
             let is_candidate = |i: usize, removed: &[bool]| {
                 inside[i] && !removed[i] && dist[i] <= depth && edges[i] < barrier && distance(colors[i], background) <= pocket_tolerance
             };
@@ -322,7 +331,7 @@ pub fn refine(mask: &FloatPlane, image: &Bitmap, options: Options) -> Refinement
                 if visited[start] || !is_candidate(start, &removed) {
                     continue;
                 }
-                let mut component = vec![start];
+                let mut component = { let mut v = alloc_with_capacity(1); v.push(start); v };
                 visited[start] = true;
                 let mut head = 0;
                 let (mut interface, mut lined) = (0usize, 0usize);
@@ -330,7 +339,7 @@ pub fn refine(mask: &FloatPlane, image: &Bitmap, options: Options) -> Refinement
                 while head < component.len() {
                     let i = component[head];
                     head += 1;
-                    let mut found: Vec<usize> = Vec::new();
+                    let mut found: Vec<usize> = alloc_with_capacity(4);
                     neighbors(i, width, height, |n| {
                         if is_candidate(n, &removed) {
                             if !visited[n] {

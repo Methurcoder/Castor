@@ -1,7 +1,7 @@
 //! Ports of `PartPlanner.plan`, `LayerFactory.mouthWarpKeyforms` and the depth
 //! sampling of `BindingSynthesizer.makeDepthRig`.
 
-use crate::image::{dmax, dmin, smax, smin, FloatPlane, Rect};
+use crate::image::{alloc_with_capacity, dmax, dmin, smax, smin, FloatPlane, Rect};
 
 /// The face layout fields the planner reads.
 #[derive(Clone, Copy, Debug)]
@@ -114,29 +114,33 @@ pub fn mouth_warp_offsets(vertices: &[[f32; 2]]) -> Vec<Vec<[f32; 2]>> {
         let open_scale_y = 1.15 - form * 0.12;
         let scale_y = 0.16 + (open_scale_y - 0.16) * open;
         let downward = open * height * 0.06;
-        vertices
-            .iter()
-            .map(|v| {
-                let target = [center_x + (v[0] - center_x) * scale_x, pivot_y + (v[1] - pivot_y) * scale_y + downward];
-                [target[0] - v[0], target[1] - v[1]]
-            })
-            .collect()
+        let mut result = alloc_with_capacity(vertices.len());
+        for v in vertices {
+            let target = [center_x + (v[0] - center_x) * scale_x, pivot_y + (v[1] - pivot_y) * scale_y + downward];
+            result.push([target[0] - v[0], target[1] - v[1]]);
+        }
+        result
     };
-    vec![offsets(0.0, -1.0), offsets(0.0, 1.0), offsets(1.0, -1.0), offsets(1.0, 1.0), offsets(0.5, 0.0)]
+    let mut keys = alloc_with_capacity(5);
+    keys.push(offsets(0.0, -1.0));
+    keys.push(offsets(0.0, 1.0));
+    keys.push(offsets(1.0, -1.0));
+    keys.push(offsets(1.0, 1.0));
+    keys.push(offsets(0.5, 0.0));
+    keys
 }
 
 /// The per-vertex depths `makeDepthRig` samples; `cap` None = uncapped.
 pub fn sampled_depths(vertices: &[[f32; 2]], image_width: i64, image_height: i64, depth: &FloatPlane, scale: f32, cap: Option<f32>) -> Vec<f32> {
-    vertices
-        .iter()
-        .map(|v| {
-            let u = v[0] / image_width.max(1) as f32;
-            let w = v[1] / image_height.max(1) as f32;
-            let sampled = depth.sample(u, w) * scale;
-            match cap {
-                Some(c) => smin(sampled, c),
-                None => sampled,
-            }
-        })
-        .collect()
+    let mut result = alloc_with_capacity(vertices.len());
+    for v in vertices {
+        let u = v[0] / image_width.max(1) as f32;
+        let w = v[1] / image_height.max(1) as f32;
+        let sampled = depth.sample(u, w) * scale;
+        result.push(match cap {
+            Some(c) => smin(sampled, c),
+            None => sampled,
+        });
+    }
+    result
 }

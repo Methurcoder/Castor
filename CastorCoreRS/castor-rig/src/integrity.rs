@@ -1,7 +1,7 @@
 //! Port of `RigIntegrityAnalyzer` (ArilsRigPortable/RigIntegrityMetrics.swift):
 //! mesh inversions and coverage hole / ghost / unknown-exposure areas.
 
-use crate::image::{smax, smin, FloatPlane};
+use crate::image::{alloc_filled, smax, smin, FloatPlane};
 
 type V2 = [f32; 2];
 
@@ -49,12 +49,12 @@ struct Canvas {
 
 fn rasterize(parts: &[IntegrityPart], use_reference: bool, use_unknown: bool, image: (i64, i64), size: (usize, usize)) -> Canvas {
     let n = size.0 * size.1;
-    let mut canvas = Canvas { accumulated: vec![0.0; n], union: vec![0.0; n], visible_unknown: vec![0.0; n] };
+    let mut canvas = Canvas { accumulated: alloc_filled(n, 0.0), union: alloc_filled(n, 0.0), visible_unknown: alloc_filled(n, 0.0) };
     let scale = [size.0 as f32 / image.0.max(1) as f32, size.1 as f32 / image.1.max(1) as f32];
     for part in parts {
         let Some(vertices) = (if use_reference { part.reference } else { part.evaluated }) else { continue };
-        let mut coverage = vec![0f32; n];
-        let mut unknown_cov = vec![0f32; n];
+        let mut coverage = alloc_filled(n, 0f32);
+        let mut unknown_cov = alloc_filled(n, 0f32);
         let unknown_plane = if use_unknown { part.unknown } else { None };
         let indices = part.indices;
         let usable = indices.len() - indices.len() % 3;

@@ -161,7 +161,7 @@ OS 固有の薄いアダプタを残して、段階的に Rust へ移す。11/11
 | `subjectCandidates` | 範囲不足 | `ArilsRigTests/RustMaskFusionParityTests` | 同上（フェーズ3） |
 | `downscale` | 範囲不足 | `ArilsRigTests/RustFaceReviewParityTests` | 同上（フェーズ3） |
 | `holeFiller` | 範囲不足 | `ArilsRigTests/RustHoleFillerParityTests` | 比較テストは一致（5ケース）。4条件は未確認（フェーズ3） |
-| `layers` | 不一致 | `ArilsRigTests/RustLayerExtractionParityTests`（known issue 6） | オンにすると10枚中10枚でキャラクターの作成が失敗する（大きさ0の口の中の絵を作るため）。`castor_rig_layers_get` が失敗しても Swift に戻らず空の層になる。`mouthCavity` と瞳孔分割も Rust に無い |
+| `layers` | 不一致 | `ArilsRigTests/RustLayerExtractionParityTests`（known issue 6） | オンにすると10枚中10枚でキャラクターの作成が失敗する（大きさ0の口の中の絵を作るため）。`mouthCavity` と瞳孔分割も Rust に無い。フェーズ3準備で、抽出・層の取得のどちらが失敗しても抽出全体を Swift でやり直し、`recordFallback(.layers)` を1回記録するようにした |
 | `mouthKeyforms` | 不一致 | `ArilsRigTests/RustPlanBindingParityTests.rustAndSwiftMouthKeyformsMatch`（known issue 6） | Rust は古い5ポーズの口。基準側は描かれた口を静止時に保つ形＋口内レイヤー |
 | `partPlan` | 不一致 | `ArilsRigTests/RustPlanBindingParityTests.rustAndSwiftPlanningMatches`（known issue 6） | 基準側で増えた頭頂への切り出し延長、口ボックスの縮小、hidden eye の引き継ぎが Rust に無い |
 | `silhouetteDepth` | 範囲不足 | `ArilsRigTests/RustDepthParityTests` | 比較テストは一致。4条件は未確認（フェーズ3） |
@@ -305,7 +305,7 @@ Mac アプリの大きさとビルド時間（Release、arm64、同じソース�
 | `subjectCandidates` | 範囲不足 | `ArilsRigTests/RustMaskFusionParityTests` | 未確認 | 未確認 | 未確認 | 未確認（フェーズ3） |
 | `downscale` | 範囲不足 | `ArilsRigTests/RustFaceReviewParityTests` | 未確認 | 未確認 | 未確認 | 未確認（フェーズ3） |
 | `holeFiller` | 範囲不足 | `ArilsRigTests/RustHoleFillerParityTests` | 未確認 | 未確認 | 未確認 | 未確認（フェーズ3。下の注意） |
-| `layers` | 不一致 | `ArilsRigTests/RustLayerExtractionParityTests`（known issue 6） | 未確認 | 未確認 | 未確認 | 10枚中10枚で作成失敗（大きさ0の口の中の絵）。エラー時も Swift に戻らず空の層 |
+| `layers` | 不一致 | `ArilsRigTests/RustLayerExtractionParityTests`（known issue 6） | 未確認 | 未確認 | 未確認 | 10枚中10枚で作成失敗（大きさ0の口の中の絵）。フェーズ3準備で失敗時は抽出全体を Swift でやり直すように修正 |
 | `mouthKeyforms` | 不一致 | `ArilsRigTests/RustPlanBindingParityTests.rustAndSwiftMouthKeyformsMatch`（known issue 6） | 未確認 | 未確認 | 未確認 | Rust は古い5ポーズの口。基準側は描かれた口を保つ形＋口内レイヤー |
 | `partPlan` | 不一致 | `ArilsRigTests/RustPlanBindingParityTests.rustAndSwiftPlanningMatches`（known issue 6） | 未確認 | 未確認 | 未確認 | 頭頂への延長・口ボックスの縮小・hidden eye の引き継ぎが Rust に無い |
 | `silhouetteDepth` | 範囲不足 | `ArilsRigTests/RustDepthParityTests` | 未確認 | 未確認 | 未確認 | 未確認（フェーズ3） |
@@ -369,10 +369,13 @@ GIF writer をクラスで包んだフェーズ0の修正はそのまま。
 | raster | 寸法 1〜65535、画素数 `2^28`、部品数 65,536、`light` は頂点数と一致 | `CASTOR_INVALID_ARGUMENT` | `CASTOR_INTERNAL_ERROR` |
 | deformation | ブレンド 256MiB、総頂点 1,048,576、件数 `2^22`、version 2 のみ | `CASTOR_INVALID_ARGUMENT` | `CASTOR_INTERNAL_ERROR` |
 | motion | パラメータ 4096、揺れ 256、名前表 1MiB、口パク標本 `2^26`、フレーム `2^24` | `CASTOR_INVALID_ARGUMENT` | `CASTOR_INTERNAL_ERROR` |
+| rig（フェーズ3準備） | 画像・マスク・深度の1辺 65,535、全体 `2^28` 画素、部品 65,536、点・頂点 1,048,576、インデックス・候補 4,194,304、厚み行 65,535、`fill_hole` 作業格子の1辺 65,535。入力の RGBA8 と float 平面は `bitmap()` / `plane()` が長さを照合（`plane()` も長さを受け取る） | `CASTOR_INVALID_ARGUMENT` | `CASTOR_INTERNAL_ERROR` |
 
 上限は呼び出し元の配列を読む前・出力を書く前に検査し、失敗しても既存ハンドルと出力ポインタは変えない。
 `try_reserve` は GIF の量子化・LZW・フレーム予約、raster の作成・縮小・描画、変形のブレンド読み込みと評価、
-モーションの作成・パラメータ追加に使っている。
+モーションの作成・パラメータ追加、rig の入力コピー（`bitmap()` / `plane()`）・レイヤー点列・整合性の部品表と平面、
+`castor-rig` 内の画像サイズの確保（`alloc_filled` / `alloc_with_capacity` / `alloc_copy`、失敗は FFI の `catch_unwind` が
+`CASTOR_INTERNAL_ERROR` に変換）に使っている。rig のレイヤーハンドルは不正な取得のあとも再利用でき、`*_destroy` は常に解放する。
 
 ### テスト件数（フェーズ1）
 
@@ -459,7 +462,8 @@ B の14関数を足す前は 19,324,024 bytes・74個）。
   （1.100.1）で実行した。Xcode がパッケージのマニフェスト評価をキャッシュする件はフェーズ0と同じ。
 - `layers` は口の中の大きさ0の絵を作るため10枚中10枚で作成が失敗する。`castor_rig_layers_get` が失敗しても Swift に戻らず
   空の層になる。`mouthKeyforms`・`partPlan`・`landmarkLayout` の不一致も残る（known issue 20件）。
-- `HoleFiller` は `.rust` を選んだとき、エラーが起きても黙って戻るだけで Swift に切り替わらない。フェーズ3で直す。
+- ~~`HoleFiller` は `.rust` を選んだとき、エラーが起きても黙って戻るだけで Swift に切り替わらない。フェーズ3で直す。~~
+  フェーズ3準備で修正済み: Rust の失敗は `recordFallback(.holeFiller)` を1回記録し、元の絵を書き換えずに Swift でやり直す。
 - Debug Swift から直接 FFI を使う場合は、変形の前に `castor_core_set_swift_debug_math(1)` を呼ばないと
   Release 最適化の `__sincosf_stret` と Debug の別々の sin/cos で回転がわずかにずれる。Swift の包みは Debug で設定する。
 

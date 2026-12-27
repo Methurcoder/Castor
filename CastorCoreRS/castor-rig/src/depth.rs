@@ -1,7 +1,7 @@
 //! Ports of `SilhouetteDepthEstimator`, `ThicknessProfile.sample`,
 //! `HeadRegionProfile` and `FaceAwareRibbonDepthEstimator`.
 
-use crate::image::{dmax, dmin, smax, smin, Bitmap, FloatPlane, Rect};
+use crate::image::{alloc_filled, dmax, dmin, smax, smin, Bitmap, FloatPlane, Rect};
 
 /// `Interpolation.smoothstep`.
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
@@ -326,7 +326,7 @@ fn inside_boundary_distance(m: &FloatPlane) -> Vec<f32> {
         return Vec::new();
     }
     let far = (w + h) as f32;
-    let mut d = vec![0f32; w * h];
+    let mut d = alloc_filled(w.checked_mul(h).expect("depth size overflow"), 0f32);
     for y in 0..h {
         for x in 0..w {
             if m.values[y * w + x] >= 0.5 {

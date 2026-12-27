@@ -2,7 +2,7 @@
 //! and the Bitmap/FloatPlane analysis helpers it uses. Returns the layout at
 //! analysis resolution; the caller scales it to the original image.
 
-use crate::image::{smax, smin, Bitmap, FloatPlane, Rect};
+use crate::image::{alloc_copy, alloc_filled, alloc_with_capacity, smax, smin, Bitmap, FloatPlane, Rect};
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     if !(e1 > e0) {
@@ -159,8 +159,8 @@ pub fn estimate_layout(bitmap: &Bitmap, mask: &FloatPlane) -> Option<FaceLayout>
     let resolution_scale = smax(1.0, width.max(height) as f32 / 256.0);
     let evidence_area_scale = resolution_scale * resolution_scale;
     let hu = height as usize;
-    let mut row_span: Vec<Option<(i64, i64)>> = vec![None; hu];
-    let mut row_width = vec![0f32; hu];
+    let mut row_span: Vec<Option<(i64, i64)>> = alloc_filled(hu, None);
+    let mut row_width = alloc_filled(hu, 0f32);
     let (mut top_row, mut bottom_row) = (-1i64, -1i64);
     for y in 0..height {
         let (mut min_x, mut max_x, mut coverage) = (i64::MAX, i64::MIN, 0f32);
@@ -184,7 +184,7 @@ pub fn estimate_layout(bitmap: &Bitmap, mask: &FloatPlane) -> Option<FaceLayout>
         return None;
     }
     let subject_height = bottom_row - top_row;
-    let mut smooth = row_width.clone();
+    let mut smooth = alloc_copy(&row_width);
     for y in 0..height {
         let (mut sum, mut count) = (0f32, 0f32);
         for o in -2..=2 {
@@ -197,7 +197,12 @@ pub fn estimate_layout(bitmap: &Bitmap, mask: &FloatPlane) -> Option<FaceLayout>
         }
         smooth[y as usize] = sum / smax(1.0, count);
     }
-    let mut nonempty: Vec<f32> = smooth[top_row as usize..=bottom_row as usize].iter().copied().filter(|&v| v > 0.0).collect();
+    let mut nonempty: Vec<f32> = alloc_with_capacity((bottom_row - top_row + 1).max(0) as usize);
+    for &v in &smooth[top_row as usize..=bottom_row as usize] {
+        if v > 0.0 {
+            nonempty.push(v);
+        }
+    }
     nonempty.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let last = (nonempty.len() as i64 - 1).max(0);
     let representative_index = last.min((last as f32 * 0.75) as i64);
@@ -301,7 +306,9 @@ pub fn estimate_layout(bitmap: &Bitmap, mask: &FloatPlane) -> Option<FaceLayout>
         if !(eye_band_bottom > eye_band_top) {
             return None;
         }
-        let mut ranked: Vec<((i64, i64), f32)> = Vec::new();
+        let ranked_capacity = ((eye_band_bottom - eye_band_top + 1).max(0) as usize)
+            .saturating_mul((column_hi - column_lo + 1).max(0) as usize);
+        let mut ranked: Vec<((i64, i64), f32)> = alloc_with_capacity(ranked_capacity);
         for y in eye_band_top..=eye_band_bottom {
             for x in column_lo..=column_hi {
                 let v = density.get(x, y);
@@ -316,7 +323,7 @@ pub fn estimate_layout(bitmap: &Bitmap, mask: &FloatPlane) -> Option<FaceLayout>
             return None;
         }
         let suppression = smax(2.0, 0.09 * feature_w);
-        let mut candidates: Vec<((i64, i64), f32)> = Vec::new();
+        let mut candidates: Vec<((i64, i64), f32)> = alloc_with_capacity(12);
         for peak in &ranked {
             if !(peak.1 >= strongest.1 * 0.18) {
                 break;
