@@ -1,0 +1,367 @@
+// Developer-only: Swift vs Rust on every character-creation kernel, with real
+// pictures that are cropped, shrunk, put on backgrounds and given noisy masks
+// and face boxes. Never shipped.
+//
+//   rig-compare FROM TO PICTURE.png ...        compare (seeds FROM..<TO); same seed, same input
+import ArilsCore
+import ArilsPlayer
+import ArilsRigPortable
+import Foundation
+import PetRuntime
+
+struct Random: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+    mutating func f(_ low: Float, _ high: Float) -> Float { Float.random(in: low...high, using: &self) }
+    mutating func d(_ low: Double, _ high: Double) -> Double { Double.random(in: low...high, using: &self) }
+    mutating func i(_ low: Int, _ high: Int) -> Int { Int.random(in: low...high, using: &self) }
+    mutating func chance(_ p: Double) -> Bool { Double.random(in: 0..<1, using: &self) < p }
+}
+
+// Every value goes into the hash by its bits; all NaNs count as one.
+struct Bits {
+    var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+    mutating func add(_ v: UInt64) { hash = (hash ^ v) &* 0x100_0000_01b3; hash ^= hash >> 29 }
+    mutating func f(_ v: Float) { add(v.isNaN ? 0x7fc0_0000 : UInt64(v.bitPattern)) }
+    mutating func d(_ v: CGFloat) { add(v.isNaN ? 0x7ff8_0000_0000_0000 : Double(v).bitPattern) }
+    mutating func s(_ v: String) { add(UInt64(v.utf8.count)); for b in v.utf8 { add(UInt64(b)) } }
+    mutating func rect(_ r: CGRect) { d(r.origin.x); d(r.origin.y); d(r.size.width); d(r.size.height) }
+    mutating func bytes(_ b: [UInt8]) { add(UInt64(b.count)); for v in b { add(UInt64(v)) } }
+    mutating func bitmap(_ b: Bitmap?) { guard let b else { add(1); return }; add(UInt64(b.width)); add(UInt64(b.height)); bytes(b.pixels) }
+    mutating func floats(_ v: [Float]) { add(UInt64(v.count)); for x in v { f(x) } }
+    mutating func plane(_ p: FloatPlane?) { guard let p else { add(2); return }; add(UInt64(p.width)); add(UInt64(p.height)); floats(p.values) }
+    mutating func layout(_ l: FaceLayout?) {
+        guard let l else { add(3); return }
+        rect(l.headRect); rect(l.eyeLeftRect); rect(l.eyeRightRect); rect(l.mouthRect); f(l.confidence)
+        for p in l.eyeLeftLandmarks + l.eyeRightLandmarks { d(p.x); d(p.y) }
+        add(UInt64(l.eyeLeftLandmarks.count)); add(l.eyeLeftHidden ? 1 : 0); add(l.eyeRightHidden ? 1 : 0)
+    }
+    mutating func plan(_ p: PartPlan) {
+        rect(p.subjectRect); rect(p.headRect); rect(p.eyeLeftRect); rect(p.eyeRightRect); rect(p.mouthRect); d(p.collarHeight)
+        for q in p.eyeLeftLandmarks + p.eyeRightLandmarks { d(q.x); d(q.y) }
+        add(p.eyeLeftHidden ? 1 : 0); add(p.eyeRightHidden ? 1 : 0)
+    }
+    mutating func pupil(_ s: PupilSplit?) {
+        guard let s else { add(4); return }
+        bitmap(s.white); bitmap(s.iris); bitmap(s.overlay); f(s.travel.x); f(s.travel.y)
+    }
+    mutating func keys(_ k: [WarpKeyformKey]) {
+        add(UInt64(k.count))
+        for key in k { f(key.parameterXValue); f(key.parameterYValue); for o in key.vertexOffsets { f(o.x); f(o.y) } }
+    }
+    mutating func metrics(_ m: RigIntegrityMetrics) {
+        add(UInt64(m.meshInversionCount)); add(UInt64(m.nonFiniteVertexCount)); f(m.holeArea); f(m.ghostArea); f(m.unknownExposure)
+    }
+    mutating func limits(_ l: ValidatedPoseLimits) {
+        f(l.minimumYawDegrees); f(l.maximumYawDegrees); f(l.minimumPitchDegrees); f(l.maximumPitchDegrees)
+    }
+}
+
+struct Tally { var same = 0, different = 0, swift = 0.0, rust = 0.0, leftRust = 0; var seeds: [Int] = [] }
+nonisolated(unsafe) var tally: [String: Tally] = [:]
+nonisolated(unsafe) var order: [String] = []
+nonisolated(unsafe) var seed = 0
+nonisolated(unsafe) var splitIrises = 0, hiddenEyes = 0
+let names: [String: CoreModule] = Dictionary(uniqueKeysWithValues: CoreModule.allCases.map { ($0.rawValue, $0) })
+
+func finish(_ name: String, _ a: Bits, _ b: Bits, _ ta: Double, _ tb: Double, _ used: Bool) {
+    if tally[name] == nil { order.append(name) }
+    var t = tally[name] ?? Tally()
+    if a.hash == b.hash { t.same += 1 } else { t.different += 1; if t.seeds.count < 6 { t.seeds.append(seed) } }
+    if !used { t.leftRust += 1 }
+    t.swift += ta; t.rust += tb
+    tally[name] = t
+}
+/// Runs `body` with both backends. The part before "." names the module whose
+/// success counter must move when Rust runs.
+func check(_ name: String, _ body: (CoreBackend, inout Bits) -> Void) {
+    let module = names[String(name.split(separator: ".")[0])]!
+    var a = Bits(), b = Bits()
+    let t0 = Date(); body(.swift, &a)
+    let t1 = Date()
+    RustCoreActivity.beginThreadCapture()
+    body(.rust, &b)
+    let t2 = Date()
+    let used = RustCoreActivity.threadCounts(module).rust > 0
+    RustCoreActivity.endThreadCapture()
+    finish(name, a, b, t1.timeIntervalSince(t0), t2.timeIntervalSince(t1), used)
+}
+func check(_ name: String, _ body: (CoreBackend, inout Bits) async -> Void) async {
+    let module = names[String(name.split(separator: ".")[0])]!
+    var a = Bits(), b = Bits()
+    let t0 = Date(); await body(.swift, &a)
+    let t1 = Date()
+    RustCoreActivity.beginThreadCapture()
+    await body(.rust, &b)
+    let t2 = Date()
+    let used = RustCoreActivity.threadCounts(module).rust > 0
+    RustCoreActivity.endThreadCapture()
+    finish(name, a, b, t1.timeIntervalSince(t0), t2.timeIntervalSince(t1), used)
+}
+
+func paste(_ picture: Bitmap, _ random: inout Random) -> (opaque: Bitmap, alpha: FloatPlane) {
+    let base = SIMD3(random.f(0, 1), random.f(0, 1), random.f(0, 1))
+    let slope = random.chance(0.5) ? SIMD3(random.f(-0.2, 0.2), random.f(-0.2, 0.2), random.f(-0.2, 0.2)) : .zero
+    let noise = random.chance(0.4) ? random.f(0, 0.04) : 0
+    var out = picture
+    var alpha = FloatPlane(width: picture.width, height: picture.height)
+    for y in 0..<picture.height {
+        for x in 0..<picture.width {
+            let p = picture.rgba(x: x, y: y)
+            var c = base + slope * (Float(y) / Float(picture.height))
+            if noise > 0 { c += SIMD3(repeating: random.f(-noise, noise)) }
+            c = c.clamped(lowerBound: .zero, upperBound: .one)
+            let r = SIMD3(p.x, p.y, p.z) + c * (1 - p.w)
+            out.setRGBA(x: x, y: y, SIMD4(r.x, r.y, r.z, 1))
+            alpha[x, y] = p.w
+        }
+    }
+    return (out, alpha)
+}
+/// An imperfect cut-out: shifted, blurred, with stray holes and islands.
+func rough(_ mask: FloatPlane, _ random: inout Random) -> FloatPlane {
+    var out = mask
+    let dx = random.i(-3, 3), dy = random.i(-3, 3)
+    for y in 0..<mask.height { for x in 0..<mask.width { out[x, y] = mask[x + dx, y + dy] } }
+    if random.chance(0.6) { out = out.boxBlurred(radius: random.i(1, 4)) }
+    for _ in 0..<random.i(0, 5) {
+        let cx = random.i(0, mask.width - 1), cy = random.i(0, mask.height - 1), r = random.i(1, max(2, mask.width / 10))
+        let v = random.chance(0.5) ? random.f(0, 1) : (random.chance(0.5) ? 0 : 1)
+        for y in max(0, cy - r)...min(mask.height - 1, cy + r) {
+            for x in max(0, cx - r)...min(mask.width - 1, cx + r) where (x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r { out[x, y] = v }
+        }
+    }
+    return out
+}
+func jitter(_ r: CGRect, _ amount: Double, _ random: inout Random) -> CGRect {
+    CGRect(x: Double(r.minX) + random.d(-amount, amount) * Double(r.width), y: Double(r.minY) + random.d(-amount, amount) * Double(r.height),
+           width: Double(r.width) * (1 + random.d(-amount, amount)), height: Double(r.height) * (1 + random.d(-amount, amount)))
+}
+/// Six lid points inside an eye box, as the landmark model gives them.
+func lids(_ r: CGRect, _ random: inout Random) -> [CGPoint] {
+    func p(_ u: Double, _ v: Double) -> CGPoint {
+        CGPoint(x: Double(r.minX) + (u + random.d(-0.03, 0.03)) * Double(r.width), y: Double(r.minY) + (v + random.d(-0.03, 0.03)) * Double(r.height))
+    }
+    return [p(0.24, 0.42), p(0.5, 0.3), p(0.76, 0.42), p(0.27, 0.68), p(0.5, 0.78), p(0.73, 0.68)]
+}
+
+/// Paints an eye (white, iris, lash line) into an eye box, so the iris split
+/// has something to find; random boxes almost never land on the drawn eyes.
+func drawEye(_ image: inout Bitmap, _ r: CGRect, _ random: inout Random) {
+    let iris = SIMD3(random.f(0, 0.6), random.f(0, 0.5), random.f(0, 0.7)), white = random.f(0.8, 1)
+    let width = random.f(0.12, 0.3), shift = random.f(-0.08, 0.08)
+    for y in max(0, Int(r.minY))..<max(0, min(image.height, Int(r.maxY))) {
+        for x in max(0, Int(r.minX))..<max(0, min(image.width, Int(r.maxX))) {
+            let u = (Float(x) + 0.5 - Float(r.minX)) / Float(r.width) - 0.5, v = (Float(y) + 0.5 - Float(r.minY)) / Float(r.height) - 0.54
+            var c = SIMD3<Float>(0.96, 0.84, 0.76)
+            if u * u / 0.09 + v * v / 0.07 < 1 {
+                c = SIMD3(repeating: white)
+                if (u - shift) * (u - shift) / (width * width) + v * v / 0.1 < 1 { c = iris }
+                if v < -0.16 { c = SIMD3(0.12, 0.08, 0.1) }
+            }
+            image.setRGBA(x: x, y: y, SIMD4(c.x, c.y, c.z, 1))
+        }
+    }
+}
+
+func compare(_ full: Bitmap, _ random: inout Random) async {
+    // A random crop, shrunk to a random size: many shapes, quick to run.
+    let cropW = random.i(full.width / 2, full.width), cropH = random.i(full.height / 2, full.height)
+    let crop = random.chance(0.35) ? full : full.cropped(to: CGRect(x: random.i(0, full.width - cropW), y: random.i(0, full.height - cropH), width: cropW, height: cropH))
+    let target = random.i(90, 520)
+    check("downscale") { b, h in h.bitmap(crop.downscaled(maxDimension: target, backend: b)) }
+    let picture = crop.downscaled(maxDimension: target, backend: .swift)
+    let (opaque, alpha) = paste(picture, &random)
+    let w = picture.width, height = picture.height
+    guard let context = AnalysisContext(bitmap: opaque, analysisMaxDimension: random.i(48, 256)) else { return }
+
+    // Cut-out.
+    await check("subjectMask") { b, h in
+        let m = await BorderBackgroundSubjectMaskProvider(backend: b).masks(for: context)
+        h.plane(m?.analysis); h.plane(m?.extraction)
+    }
+    let analysisMask = rough(alpha.resized(width: context.analysis.width, height: context.analysis.height), &random)
+    if analysisMask.width != w || analysisMask.height != height { check("subjectMask.upsample") { b, h in
+        h.plane(SubjectMaskResampling.guidedUpsampled(analysisMask, lowResolutionGuide: context.analysis, fullResolutionGuide: opaque, backend: b))
+    } }
+    let vision = rough(alpha, &random), model = rough(alpha, &random)
+    check("maskRefinement") { b, h in
+        let r = SubjectMaskBoundaryRefinement.refine(vision, image: opaque, backend: b)
+        h.plane(r.mask); h.f(r.removedFraction); h.f(r.edgeAlignmentBefore); h.f(r.edgeAlignmentAfter); h.add(r.accepted ? 1 : 0); h.f(r.tolerance)
+    }
+    check("maskFusion") { b, h in
+        let r = SubjectMaskFusion.fuse(vision: vision, model: model, backend: b)
+        h.plane(r?.mask); h.f(r?.agreement ?? -1); h.plane(SubjectMaskFusion.modelOnly(model, backend: b))
+    }
+    check("subjectCandidates") { b, h in
+        let list = SubjectCandidates.candidates(in: analysisMask, backend: b)
+        for c in list {
+            h.add(UInt64(c.id))
+            let m = SubjectCandidates.mask(in: analysisMask, selecting: c.id, backend: b)
+            h.plane(m)
+            if let m { h.plane(SubjectCandidates.extractionMask(vision, supportedBy: m, backend: b)) }
+        }
+        h.plane(SubjectCandidates.mask(in: analysisMask, selecting: 9_999, backend: b))
+    }
+
+    // Face.
+    let estimated = await AnimeFaceEstimator(backend: .swift).estimateLayout(context: context, subjectMask: analysisMask)
+    await check("faceEstimate") { b, h in
+        h.layout(await AnimeFaceEstimator(backend: b).estimateLayout(context: context, subjectMask: analysisMask))
+    }
+    let template = FaceLayout(
+        headRect: CGRect(x: Double(w) * 0.25, y: Double(height) * 0.06, width: Double(w) * 0.5, height: Double(height) * 0.4),
+        eyeLeftRect: CGRect(x: Double(w) * 0.33, y: Double(height) * 0.24, width: Double(w) * 0.12, height: Double(height) * 0.08),
+        eyeRightRect: CGRect(x: Double(w) * 0.55, y: Double(height) * 0.24, width: Double(w) * 0.12, height: Double(height) * 0.08),
+        mouthRect: CGRect(x: Double(w) * 0.45, y: Double(height) * 0.36, width: Double(w) * 0.1, height: Double(height) * 0.04), confidence: 0.6)
+    let base = random.chance(0.7) ? (estimated ?? template) : template
+    let amount = random.chance(0.15) ? 0.9 : 0.12
+    var layout = FaceLayout(headRect: jitter(base.headRect, amount, &random), eyeLeftRect: jitter(base.eyeLeftRect, amount, &random),
+                            eyeRightRect: jitter(base.eyeRightRect, amount, &random), mouthRect: jitter(base.mouthRect, amount, &random),
+                            confidence: random.f(0, 1))
+    if random.chance(0.7) { layout.eyeLeftLandmarks = lids(layout.eyeLeftRect, &random); layout.eyeRightLandmarks = lids(layout.eyeRightRect, &random) }
+    if random.chance(0.15) { layout.eyeLeftHidden = true; layout.eyeLeftLandmarks = [] }
+    if random.chance(0.15) { layout.eyeRightHidden = true; layout.eyeRightLandmarks = [] }
+    if layout.eyeLeftHidden || layout.eyeRightHidden { hiddenEyes += 1 }
+    check("faceReview") { b, h in
+        let r = FaceLayoutReviewer.review(layout: layout, subjectMask: analysisMask, imageWidth: w, imageHeight: height, backend: b)
+        h.f(r.confidence); for i in r.issues { h.s("\(i)") }
+    }
+    var points: [[CGFloat]] = []
+    let head = layout.headRect
+    let hiddenSide = random.chance(0.3) ? random.i(0, 1) : -1
+    for k in 0..<28 {
+        let weak = random.chance(0.1) || (hiddenSide >= 0 && (hiddenSide == 0 ? (11...16) : (17...22)).contains(k))
+        let score = weak ? random.d(0, 0.4) : random.d(0.4, 1)
+        let eye = [layout.eyeLeftRect, layout.eyeRightRect][k % 2]
+        let box = k < 11 ? head : (k < 23 ? eye : layout.mouthRect)
+        points.append([CGFloat(random.d(Double(box.minX), Double(box.maxX))), CGFloat(random.d(Double(box.minY), Double(box.maxY))), CGFloat(score)])
+    }
+    let detection = AnimeLandmarkLayout.Detection(bbox: [head.minX, head.minY, head.maxX, head.maxY], score: 0.9, keypoints: points)
+    check("landmarkLayout") { b, h in
+        h.layout(AnimeLandmarkLayout.layout(width: CGFloat(w), height: CGFloat(height), faces: [detection], minimumDetectionScore: 0.3, backend: b))
+    }
+
+    // Plan, layers, rig.
+    check("partPlan") { b, h in h.plan(PartPlanner.plan(layout: layout, subjectMask: analysisMask, imageWidth: w, imageHeight: height, backend: b)) }
+    let plan = PartPlanner.plan(layout: layout, subjectMask: analysisMask, imageWidth: w, imageHeight: height, backend: .swift)
+    let holeRect = jitter(plan.eyeLeftRect.union(plan.mouthRect), 0.3, &random)
+    let rx = max(1, Float(holeRect.width) * 0.4), ry = max(1, Float(holeRect.height) * 0.4)
+    check("holeFiller") { b, h in
+        var image = picture
+        HoleFiller.fillHole(in: &image, region: holeRect, backend: b) { x, y in
+            let dx = (Float(x) - rx * 1.2) / rx, dy = (Float(y) - ry * 1.2) / ry
+            return dx * dx + dy * dy <= 1
+        }
+        h.bitmap(image)
+    }
+    let mesh = DeformableMesh.grid(rect: plan.mouthRect, columns: 4, rows: 4)
+    check("mouthKeyforms") { b, h in h.keys(LayerFactory.mouthWarpKeyforms(mesh: mesh, backend: b)) }
+    var source = random.chance(0.5) ? picture : opaque
+    if random.chance(0.6) {
+        if !layout.eyeLeftHidden { drawEye(&source, layout.eyeLeftRect, &random) }
+        if !layout.eyeRightHidden { drawEye(&source, layout.eyeRightRect, &random) }
+    }
+    let cut = random.chance(0.5) ? alpha : vision
+    let sharpen = random.chance(0.5)
+    let inpainted: Bitmap? = random.chance(0.25) ? opaque : nil
+    check("layers.repairMask") { b, h in h.bitmap(LayerFactory.occlusionRepairMask(source: source, subjectMask: cut, plan: plan, sharpenMaskEdges: sharpen, backend: b)) }
+    // One line per layer, so a difference names the layer it is in.
+    let t0 = Date()
+    let a = LayerFactory.extract(source: source, subjectMask: cut, plan: plan, sharpenMaskEdges: sharpen, inpaintedSource: inpainted, backend: .swift)
+    let t1 = Date()
+    RustCoreActivity.beginThreadCapture()
+    let r = LayerFactory.extract(source: source, subjectMask: cut, plan: plan, sharpenMaskEdges: sharpen, inpaintedSource: inpainted, backend: .rust)
+    let t2 = Date()
+    let used = RustCoreActivity.threadCounts(.layers).rust > 0
+    RustCoreActivity.endThreadCapture()
+    func layer(_ name: String, _ hash: (ExtractedLayers, inout Bits) -> Void) {
+        var x = Bits(), y = Bits()
+        hash(a, &x); hash(r, &y)
+        finish("layers." + name, x, y, t1.timeIntervalSince(t0), t2.timeIntervalSince(t1), used)
+    }
+    layer("body") { $1.bitmap($0.body) }
+    layer("neckSeam") { $1.bitmap($0.neckSeam) }
+    layer("head") { $1.bitmap($0.head) }
+    layer("eyeLeft") { $1.bitmap($0.eyeLeft) }
+    layer("eyeRight") { $1.bitmap($0.eyeRight) }
+    layer("mouth") { $1.bitmap($0.mouth) }
+    layer("mouthCavity") { $1.bitmap($0.mouthCavity) }
+    layer("pupils") { $1.pupil($0.eyeLeftPupil); $1.pupil($0.eyeRightPupil) }
+    for s in [a.eyeLeftPupil, a.eyeRightPupil] where s != nil { splitIrises += 1 }
+
+    // Depth and pose checks.
+    let side = rough(analysisMask, &random)
+    let thickness: ThicknessProfile? = random.chance(0.8) ? ThicknessProfile.fromSideMask(side) : nil
+    check("silhouetteDepth") { b, h in h.floats(SilhouetteDepthEstimator(backend: b).estimate(frontMask: analysisMask, sideThickness: thickness).values) }
+    check("ribbonDepth") { b, h in
+        let e = FaceAwareRibbonDepthEstimator(backend: b)
+        let d = e.estimate(frontMask: analysisMask, sideThickness: thickness, plan: plan, source: opaque)
+        h.floats(d.values)
+    }
+    let depth = FaceAwareRibbonDepthEstimator(backend: .swift).estimate(frontMask: analysisMask, sideThickness: thickness, plan: plan, source: opaque)
+    let cap: Float? = random.chance(0.5) ? random.f(2, 80) : nil
+    let resolution = random.i(12, 30)
+    check("bindingDepth") { b, h in
+        let rig = BindingSynthesizer.makeDepthRig(plan: plan, depthMap: depth, maximumHeadDepthPixels: cap, headMeshResolution: resolution, backend: b)
+        for part in rig.parts { h.s(part.id); h.floats(part.mesh.depths); h.add(UInt64(part.deformations.count)) }
+    }
+    let depthRig = BindingSynthesizer.makeDepthRig(plan: plan, depthMap: depth, maximumHeadDepthPixels: cap, headMeshResolution: resolution, backend: .swift)
+    let rig = random.chance(0.5) ? depthRig : BindingSynthesizer.makeRig(plan: plan)
+    var coverage: [String: FloatPlane] = [:]
+    for part in rig.parts { coverage[part.id] = source.cropped(to: part.rect).alphaPlane() }
+    let evaluated = DeformationEvaluator3D(rig: rig, backend: .swift).evaluate(parameters: [.angleX: random.f(-25, 25), .angleY: random.f(-8, 8), .angleZ: random.f(-10, 10)])
+    let raster = random.i(32, 256)
+    check("integrity") { b, h in
+        h.metrics(RigIntegrityMetrics.measure(rig: rig, evaluatedVertices: evaluated, alphaCoverageByPartID: coverage, unknownCoverageByPartID: [:], rasterResolution: raster, backend: b))
+    }
+    if random.chance(0.1) {
+        check("integrity.sweep") { b, h in
+            let r = PoseSweepValidator.validate(rig: rig, plan: .supportedHead, alphaCoverageByPartID: coverage, backend: b)
+            h.limits(r.validatedPoseLimits); h.limits(r.safetyPoseLimits)
+        }
+    }
+    await check("pairColor") { b, h in
+        let r = await QualityPairInspector.assess(front: (context, analysisMask), side: (context, side), faceEstimator: AnimeFaceEstimator(backend: .swift), sideFileName: "side.png", backend: b)
+        h.s("\(r)")
+    }
+}
+
+func load(_ path: String) -> Bitmap? {
+    guard let image = try? PortableRigImage(data: Data(contentsOf: URL(fileURLWithPath: path))) else { return nil }
+    return LayeredRigging.bitmap(from: image)
+}
+func report() {
+    print("kernel".padding(toLength: 22, withPad: " ", startingAt: 0) + "same  different  not-Rust   swift ms    rust ms  first different seeds")
+    var bad = 0
+    for name in order {
+        let t = tally[name]!, n = Double(t.same + t.different)
+        bad += t.different + t.leftRust
+        print(name.padding(toLength: 22, withPad: " ", startingAt: 0)
+            + String(format: "%4d  %9d  %8d  %9.3f  %9.3f  ", t.same, t.different, t.leftRust, t.swift / n * 1000, t.rust / n * 1000)
+            + t.seeds.map(String.init).joined(separator: ","))
+    }
+    print(bad == 0 ? "PASS" : "NOT YET: \(bad)")
+}
+
+let args = Array(CommandLine.arguments.dropFirst())
+if args.count >= 3, let from = Int(args[0]), let to = Int(args[1]) {
+    let pictures = args[2...].compactMap(load)
+    guard !pictures.isEmpty else { print("no readable pictures"); exit(2) }
+    for s in from..<to {
+        seed = s
+        var random = Random(state: UInt64(s) &* 0x2545_F491_4F6C_DD1D)
+        await compare(pictures[s % pictures.count], &random)
+    }
+    print("split irises seen: \(splitIrises), hidden eyes seen: \(hiddenEyes)")
+    report()
+} else {
+    print("usage: rig-compare FROM TO PICTURE.png ...")
+    exit(2)
+}

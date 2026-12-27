@@ -40,8 +40,9 @@ let package = Package(
         .executable(name: "pet-snapshot", targets: ["PetSnapshot"]),
         .executable(name: "pet-rig", targets: ["PetRig"]),
     ] + (rustCoreEnabled ? [
-        // Developer-only randomized Swift-vs-Rust comparison tool.
+        // Developer-only randomized Swift-vs-Rust comparison tools.
         .executable(name: "random-compare", targets: ["RandomCompare"]),
+        .executable(name: "rig-compare", targets: ["RigCompare"]),
     ] : []),
     dependencies: [
         .package(path: "../Arils"),
@@ -105,8 +106,9 @@ let package = Package(
         .executableTarget(name: "PetSnapshot", dependencies: ["PetRuntime"]),
         .executableTarget(name: "PetRig", dependencies: ["PetRuntime"]),
     ] + (rustCoreEnabled ? [
-        // Developer-only randomized Swift-vs-Rust comparison tool; never shipped.
+        // Developer-only randomized Swift-vs-Rust comparison tools; never shipped.
         .executableTarget(name: "RandomCompare", dependencies: ["PetRuntime"]),
+        .executableTarget(name: "RigCompare", dependencies: ["PetRuntime", .product(name: "ArilsPortable", package: "Arils")]),
     ] : []) + [
         .testTarget(name: "PetRuntimeTests", dependencies: ["PetRuntime", .product(name: "ArilsPortable", package: "Arils")],
                     exclude: ["Fixtures"], swiftSettings: rustSwiftSettings),

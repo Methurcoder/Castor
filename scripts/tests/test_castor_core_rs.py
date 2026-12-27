@@ -378,6 +378,42 @@ class RustCoreContractTests(unittest.TestCase):
         self.assertEqual(sorted(selected - counted), [], "selected modules with no success counter")
         self.assertEqual(sorted(counted - selected), [], "success counters for modules never selected")
 
+    def test_rig_portable_modules_record_fallback_on_failure(self):
+        # Every Rust call in ArilsRigPortable must have a failure counter next
+        # to it; the per-module interference tests live in
+        # Arils/Tests/ArilsRigTests/RigPortableFallbackTests.swift.
+        folder = ROOT / "Arils/Sources/ArilsRigPortable"
+        selected_all, fallback_all = set(), set()
+        for source in folder.glob("*.swift"):
+            text = source.read_text()
+            selected = set(re.findall(r"runsRust\(\.([A-Za-z0-9_]+)\)", text))
+            if not selected:
+                continue
+            fallback = set(re.findall(r"recordFallback\(\.([A-Za-z0-9_]+)\)", text))
+            self.assertEqual(sorted(selected - fallback), [], f"{source.name}: modules without recordFallback")
+            selected_all |= selected
+            fallback_all |= fallback
+        self.assertEqual(
+            selected_all,
+            {"downscale", "subjectMask", "maskRefinement", "maskFusion", "subjectCandidates",
+             "faceEstimate", "landmarkLayout", "faceReview", "holeFiller", "layers",
+             "mouthKeyforms", "partPlan", "silhouetteDepth", "ribbonDepth", "bindingDepth",
+             "integrity", "pairColor"},
+        )
+        self.assertEqual(fallback_all, selected_all)
+        hook_tests = (ROOT / "Arils/Tests/ArilsRigTests/RigPortableFallbackTests.swift").read_text()
+        for module in sorted(selected_all):
+            self.assertIn(f".{module}", hook_tests)
+
+    def test_module_compare_supports_phase3_flat_backdrops_and_refusals(self):
+        compare = (ROOT / "scripts/rust-module-compare.py").read_text()
+        self.assertIn("def read_core_modules", compare)
+        self.assertIn("APPROVED_MODULES", compare)
+        self.assertIn('--modules all', compare)
+        self.assertIn("make_flat_backdrop", compare)
+        self.assertIn("subjectNotFound", compare)
+        self.assertIn("flat-rig/", compare)
+
     def test_saved_pet_read_activity_is_counted_once_on_success(self):
         source = (ROOT / "CastorDesktop/Sources/PetRuntime/SavedPetRead.swift").read_text()
         self.assertIn("runsRust(.savedPetRead)", source)
@@ -462,21 +498,24 @@ class RustCoreContractTests(unittest.TestCase):
         for declaration in (
             r'(?s)rustCoreEnabled \? \[.*?\.executable\(name: "random-compare", targets: \["RandomCompare"\]\).*?\] : \[\]',
             r'(?s)rustCoreEnabled \? \[.*?\.executableTarget\(name: "RandomCompare", dependencies: \["PetRuntime"\]\).*?\] : \[\]',
+            r'(?s)rustCoreEnabled \? \[.*?\.executable\(name: "rig-compare", targets: \["RigCompare"\]\).*?\] : \[\]',
+            r'(?s)rustCoreEnabled \? \[.*?\.executableTarget\(name: "RigCompare", dependencies: \["PetRuntime", \.product\(name: "ArilsPortable", package: "Arils"\)\]\).*?\] : \[\]',
         ):
             self.assertRegex(desktop, declaration)
         ungated = re.sub(r"rustCoreEnabled \? \[.*?\] : \[\]", "", desktop, flags=re.S)
-        self.assertNotIn("random-compare", ungated)
-        self.assertNotIn("RandomCompare", ungated)
+        for name in ("random-compare", "RandomCompare", "rig-compare", "RigCompare"):
+            self.assertNotIn(name, ungated)
         for name in ("main.swift", "surface.swift", "extra.swift"):
             self.assertTrue((ROOT / "CastorDesktop/Sources/RandomCompare" / name).is_file(), name)
+        self.assertTrue((ROOT / "CastorDesktop/Sources/RigCompare/main.swift").is_file())
         shipping = [ROOT / "scripts" / name for name in (
             "build-castor-app.py", "build-castor-setup.py", "build-castor-dmg.py", "prepare-castor-release.py")]
         shipping.append(ROOT / "Castor/Castor.xcodeproj/project.pbxproj")
         shipping += sorted((ROOT / ".github/workflows").glob("*.yml"))
         for path in shipping:
             text = path.read_text(errors="ignore")
-            self.assertNotIn("random-compare", text, str(path))
-            self.assertNotIn("RandomCompare", text, str(path))
+            for name in ("random-compare", "RandomCompare", "rig-compare", "RigCompare"):
+                self.assertNotIn(name, text, str(path))
 
 
 if __name__ == "__main__":
