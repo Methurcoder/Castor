@@ -62,6 +62,13 @@ crate::castor_ffi! {
     }
 }
 
+crate::castor_ffi! {
+    fn castor_test_panic_on_layers(layers: *mut rig::CastorLayers) handle(layers) -> i32 {
+        let _ = layers;
+        panic!("test layers handle panic");
+    }
+}
+
 // -------------------------------------------------------------- helpers ---
 
 unsafe fn new_motion_controller() -> *mut motion::CastorMotionController {
@@ -1740,5 +1747,191 @@ fn rig_layer_handles_reject_bad_indices_and_stay_usable() {
         assert_eq!(travel_present, 0);
         crate::rig::castor_rig_layers_destroy(layers);
         crate::rig::castor_rig_layers_destroy(std::ptr::null_mut());
+    }
+}
+
+#[test]
+fn rig_phase3_b_landmark_layout_reports_hidden_and_rejects_nonfinite_scores() {
+    unsafe {
+        let bbox = [0.0f64, 0.0, 100.0, 120.0];
+        let mut points = [[0.0f64; 3]; 28];
+        for (i, p) in points.iter_mut().enumerate() {
+            p[0] = 20.0 + (i % 7) as f64 * 10.0;
+            p[1] = 20.0 + (i / 7) as f64 * 20.0;
+            p[2] = if (11..=16).contains(&i) { 0.4 } else { 0.95 };
+        }
+        let mut rects = [7f64; 16];
+        let mut confidence = 7f32;
+        let mut found = 9u8;
+        let mut hidden = 9u8;
+        assert_eq!(
+            crate::rig::castor_rig_landmark_layout(
+                200.0, 200.0, bbox.as_ptr(), points.as_ptr() as *const f64,
+                rects.as_mut_ptr(), &mut confidence, &mut found, std::ptr::null_mut(),
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!((confidence, found, hidden), (7.0, 9, 9));
+        assert!(rects.iter().all(|&v| v == 7.0));
+        assert_eq!(
+            crate::rig::castor_rig_landmark_layout(
+                200.0, 200.0, bbox.as_ptr(), points.as_ptr() as *const f64,
+                rects.as_mut_ptr(), &mut confidence, &mut found, &mut hidden,
+            ),
+            CASTOR_OK
+        );
+        assert_eq!((found, hidden), (1, 1));
+        assert_ne!(confidence, 7.0);
+        assert!(rects.iter().all(|v| v.is_finite()));
+
+        points[5][2] = f64::NAN;
+        rects = [7f64; 16];
+        confidence = 7.0;
+        found = 9;
+        hidden = 9;
+        assert_eq!(
+            crate::rig::castor_rig_landmark_layout(
+                200.0, 200.0, bbox.as_ptr(), points.as_ptr() as *const f64,
+                rects.as_mut_ptr(), &mut confidence, &mut found, &mut hidden,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!((confidence, found, hidden), (7.0, 9, 9));
+        assert!(rects.iter().all(|&v| v == 7.0));
+    }
+}
+
+#[test]
+fn rig_phase3_b_mouth_cavity_helpers_reject_invalid_inputs() {
+    unsafe {
+        let nan_vertices = [f32::NAN, 0.0];
+        let mut offsets = [7f32; 8];
+        for f in [crate::rig::castor_rig_mouth_warp_keyforms, crate::rig::castor_rig_mouth_cavity_keyforms] {
+            assert_eq!(f(nan_vertices.as_ptr(), 1, offsets.as_mut_ptr(), 8), CASTOR_INVALID_ARGUMENT);
+            assert!(offsets.iter().all(|&v| v == 7.0));
+        }
+        let bad_mouth = [0.0f64, 0.0, f64::NAN, 10.0];
+        let mut cavity = [7f64; 4];
+        assert_eq!(
+            crate::rig::castor_rig_mouth_cavity_rect(bad_mouth.as_ptr(), cavity.as_mut_ptr()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(cavity.iter().all(|&v| v == 7.0));
+        assert_eq!(
+            crate::rig::castor_rig_mouth_cavity_rect([0.0f64; 4].as_ptr(), std::ptr::null_mut()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        let good_mouth = [10.0f64, 20.0, 40.0, 20.0];
+        assert_eq!(
+            crate::rig::castor_rig_mouth_cavity_rect(good_mouth.as_ptr(), cavity.as_mut_ptr()),
+            CASTOR_OK
+        );
+        assert_eq!(cavity[0], 10.0 + 40.0 * 0.5 - 40.0 * 0.32);
+        assert_eq!(cavity[1], 20.0 + 20.0 * 0.5);
+        assert_eq!(cavity[2], 40.0 * 0.64);
+        assert_eq!(cavity[3], 20.0 * (0.55f32 as f64));
+    }
+}
+
+#[test]
+fn rig_phase3_b_layers_report_missing_hidden_zero_size_and_poison() {
+    unsafe {
+        let pixels = vec![200u8; 8 * 8 * 4];
+        let mask = vec![1f32; 8 * 8];
+        let base_plan = crate::rig::CastorLayerPlan {
+            image_width: 8,
+            image_height: 8,
+            subject: [0.0, 0.0, 8.0, 8.0],
+            head: [0.0, 0.0, 8.0, 8.0],
+            eye_left: [1.0, 1.0, 2.0, 2.0],
+            eye_right: [4.0, 1.0, 2.0, 2.0],
+            mouth: [3.0, 4.0, 2.0, 1.0],
+            collar_height: 2.0,
+            eye_left_landmarks: std::ptr::null(),
+            eye_left_landmark_count: 0,
+            eye_right_landmarks: std::ptr::null(),
+            eye_right_landmark_count: 0,
+            horizontal_opaque_depth: 0.5,
+            vertical_opaque_depth: 0.5,
+            horizontal_extent: 1.0,
+            vertical_extent: 1.0,
+            eye_left_hidden: 1,
+            eye_right_hidden: 0,
+        };
+        let mut layers: *mut crate::rig::CastorLayers = std::ptr::null_mut();
+        assert_eq!(
+            crate::rig::castor_rig_extract_layers(
+                pixels.as_ptr(), pixels.len(), 8, 8, mask.as_ptr(), mask.len(), 8, 8,
+                &base_plan, 0, std::ptr::null(), 0, 0, 0, &mut layers,
+            ),
+            CASTOR_OK
+        );
+        assert!(!layers.is_null());
+        let mut width = 77u32;
+        let mut height = 88u32;
+        let mut bytes = 0x10usize as *const u8;
+        let mut present = 9u8;
+        // Hidden left eye keeps a present 2x2 empty bitmap.
+        assert_eq!(
+            crate::rig::castor_rig_layers_get(layers, 3, &mut width, &mut height, &mut bytes, &mut present),
+            CASTOR_OK
+        );
+        assert_eq!((width, height, present), (2, 2, 1));
+        assert!(!bytes.is_null());
+        let slice = std::slice::from_raw_parts(bytes, 2 * 2 * 4);
+        assert!(slice.iter().all(|&b| b == 0));
+        // No split: pupil layers are missing (present 0), distinct from a
+        // present zero-sized bitmap below.
+        assert_eq!(
+            crate::rig::castor_rig_layers_get(layers, 7, &mut width, &mut height, &mut bytes, &mut present),
+            CASTOR_OK
+        );
+        assert_eq!((width, height, bytes.is_null(), present), (0, 0, true, 0));
+        // Mouth cavity layer is present.
+        assert_eq!(
+            crate::rig::castor_rig_layers_get(layers, 6, &mut width, &mut height, &mut bytes, &mut present),
+            CASTOR_OK
+        );
+        assert!(width >= 2 && height >= 2 && present == 1);
+
+        // Poisoning makes getters fail without touching outputs; destroy still frees.
+        assert_eq!(crate::tests::castor_test_panic_on_layers(layers), CASTOR_INTERNAL_ERROR);
+        width = 77;
+        height = 88;
+        bytes = 0x10usize as *const u8;
+        present = 9;
+        assert_eq!(
+            crate::rig::castor_rig_layers_get(layers, 0, &mut width, &mut height, &mut bytes, &mut present),
+            CASTOR_INTERNAL_ERROR
+        );
+        assert_eq!((width, height, bytes as usize, present), (77, 88, 0x10, 9));
+        let mut travel = [7f32; 2];
+        let mut travel_present = 9u8;
+        assert_eq!(
+            crate::rig::castor_rig_layers_pupil_travel(layers, 0, &mut travel_present, travel.as_mut_ptr()),
+            CASTOR_INTERNAL_ERROR
+        );
+        assert_eq!(travel_present, 9);
+        crate::rig::castor_rig_layers_destroy(layers);
+
+        // A zero-sized base layer is present=1 with 0x0 size.
+        let empty_plan = crate::rig::CastorLayerPlan {
+            eye_left: [20.0, 20.0, 1.0, 1.0],
+            ..base_plan
+        };
+        let mut layers: *mut crate::rig::CastorLayers = std::ptr::null_mut();
+        assert_eq!(
+            crate::rig::castor_rig_extract_layers(
+                pixels.as_ptr(), pixels.len(), 8, 8, mask.as_ptr(), mask.len(), 8, 8,
+                &empty_plan, 0, std::ptr::null(), 0, 0, 0, &mut layers,
+            ),
+            CASTOR_OK
+        );
+        assert_eq!(
+            crate::rig::castor_rig_layers_get(layers, 3, &mut width, &mut height, &mut bytes, &mut present),
+            CASTOR_OK
+        );
+        assert_eq!((width, height, present), (0, 0, 1));
+        crate::rig::castor_rig_layers_destroy(layers);
     }
 }

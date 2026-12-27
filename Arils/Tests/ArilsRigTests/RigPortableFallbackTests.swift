@@ -90,9 +90,19 @@ private func layersEqual(_ a: ExtractedLayers, _ b: ExtractedLayers) -> Bool {
     func same(_ x: Bitmap, _ y: Bitmap) -> Bool {
         x.width == y.width && x.height == y.height && x.pixels == y.pixels
     }
+    func samePupil(_ x: PupilSplit?, _ y: PupilSplit?) -> Bool {
+        switch (x, y) {
+        case (nil, nil): return true
+        case let (x?, y?):
+            return same(x.white, y.white) && same(x.iris, y.iris) && same(x.overlay, y.overlay)
+                && x.travel.x.bitPattern == y.travel.x.bitPattern && x.travel.y.bitPattern == y.travel.y.bitPattern
+        default: return false
+        }
+    }
     return same(a.body, b.body) && same(a.neckSeam, b.neckSeam) && same(a.head, b.head)
         && same(a.eyeLeft, b.eyeLeft) && same(a.eyeRight, b.eyeRight) && same(a.mouth, b.mouth)
         && same(a.mouthCavity, b.mouthCavity)
+        && samePupil(a.eyeLeftPupil, b.eyeLeftPupil) && samePupil(a.eyeRightPupil, b.eyeRightPupil)
 }
 
 @Test func rustRigImageModulesRecordFallbackOnFailure() {
@@ -197,6 +207,8 @@ private func layersEqual(_ a: ExtractedLayers, _ b: ExtractedLayers) -> Bool {
             let rect = k < 11 ? layout.headRect : (k < 23 ? layout.eyeLeftRect : layout.mouthRect)
             return [rect.midX, rect.midY, 0.95]
         })
+    let swiftLandmark = AnimeLandmarkLayout.layout(width: 24, height: 24, faces: [detection],
+                                                   minimumDetectionScore: 0.3, backend: .swift)
     RustRigTestHooks.failNext(.landmarkLayout)
     var landmark: FaceLayout?
     let landmarkCounts = capture(.landmarkLayout) {
@@ -204,7 +216,7 @@ private func layersEqual(_ a: ExtractedLayers, _ b: ExtractedLayers) -> Bool {
                                               minimumDetectionScore: 0.3, backend: .rust)
     }
     #expect(landmarkCounts.rust == 0 && landmarkCounts.fallback == 1, "landmarkLayout: \(landmarkCounts)")
-    #expect(landmark != nil)
+    #expect(landmark != nil && landmark == swiftLandmark)
 
     RustRigTestHooks.failNext(.faceReview)
     var review: FaceLayoutReview?
@@ -378,5 +390,67 @@ private func layersEqual(_ a: ExtractedLayers, _ b: ExtractedLayers) -> Bool {
     }
     #expect(counts.rust == 0 && counts.fallback == 1, "integrity: \(counts)")
     #expect(measured == swift)
+}
+
+@Test func rustRigBModulesRecordSuccessOnceAndManualSwiftBackendStaysSwift() {
+    let source = fixtureBitmap(width: 32, height: 32)
+    let mask = fixtureMask(width: 32, height: 32)
+    let plan = fixturePlan(width: 32, height: 32)
+    let layout = fixtureLayout(width: 32, height: 32)
+    let detection = AnimeLandmarkLayout.Detection(
+        bbox: [layout.headRect.minX, layout.headRect.minY, layout.headRect.maxX, layout.headRect.maxY],
+        score: 0.9,
+        keypoints: (0..<28).map { k in
+            let rect = k < 11 ? layout.headRect : (k < 23 ? layout.eyeLeftRect : layout.mouthRect)
+            return [rect.midX, rect.midY, k == 13 ? 0.2 : 0.95]
+        })
+    func landmark(_ backend: CoreBackend) -> FaceLayout? {
+        AnimeLandmarkLayout.layout(width: 32, height: 32, faces: [detection], minimumDetectionScore: 0.3, backend: backend)
+    }
+    func partPlan(_ backend: CoreBackend) -> PartPlan {
+        PartPlanner.plan(layout: layout, subjectMask: mask, imageWidth: 32, imageHeight: 32, backend: backend)
+    }
+    let mesh = DeformableMesh.grid(rect: plan.mouthRect, columns: 4, rows: 4)
+    let cavityRect = LayerFactory.mouthCavityRect(for: plan, backend: .swift)
+    let cavityMesh = DeformableMesh.grid(rect: cavityRect, columns: 4, rows: 4)
+    func layers(_ backend: CoreBackend) -> ExtractedLayers {
+        LayerFactory.extract(source: source, subjectMask: mask, plan: plan, backend: backend)
+    }
+
+    // Explicit .swift runs no Rust and records no fallback.
+    var counts = capture(.landmarkLayout) { _ = landmark(.swift) }
+    #expect(counts.rust == 0 && counts.fallback == 0)
+    counts = capture(.partPlan) { _ = partPlan(.swift) }
+    #expect(counts.rust == 0 && counts.fallback == 0)
+    counts = capture(.mouthKeyforms) {
+        _ = LayerFactory.mouthWarpKeyforms(mesh: mesh, backend: .swift)
+        _ = LayerFactory.mouthCavityKeyforms(mesh: cavityMesh, backend: .swift)
+        _ = LayerFactory.mouthCavityRect(for: plan, backend: .swift)
+    }
+    #expect(counts.rust == 0 && counts.fallback == 0)
+    counts = capture(.layers) { _ = layers(.swift) }
+    #expect(counts.rust == 0 && counts.fallback == 0)
+
+    // Each successful Rust call records exactly once with no fallback.
+    let swiftLandmark = landmark(.swift)
+    counts = capture(.landmarkLayout) { _ = landmark(.rust) }
+    #expect(counts.rust == 1 && counts.fallback == 0)
+    #expect(landmark(.rust) == swiftLandmark && capture(.landmarkLayout) { _ = landmark(.rust) }.rust == 1)
+    let swiftPlan = partPlan(.swift)
+    counts = capture(.partPlan) { _ = partPlan(.rust) }
+    #expect(counts.rust == 1 && counts.fallback == 0)
+    #expect(partPlan(.rust) == swiftPlan)
+    let swiftWarp = LayerFactory.mouthWarpKeyforms(mesh: mesh, backend: .swift)
+    counts = capture(.mouthKeyforms) { _ = LayerFactory.mouthWarpKeyforms(mesh: mesh, backend: .rust) }
+    #expect(counts.rust == 1 && counts.fallback == 0)
+    #expect(LayerFactory.mouthWarpKeyforms(mesh: mesh, backend: .rust) == swiftWarp)
+    counts = capture(.mouthKeyforms) { _ = LayerFactory.mouthCavityKeyforms(mesh: cavityMesh, backend: .rust) }
+    #expect(counts.rust == 1 && counts.fallback == 0)
+    counts = capture(.mouthKeyforms) { _ = LayerFactory.mouthCavityRect(for: plan, backend: .rust) }
+    #expect(counts.rust == 1 && counts.fallback == 0)
+    let swiftLayers = layers(.swift)
+    counts = capture(.layers) { _ = layers(.rust) }
+    #expect(counts.rust == 1 && counts.fallback == 0)
+    #expect(layersEqual(swiftLayers, layers(.rust)))
 }
 #endif
