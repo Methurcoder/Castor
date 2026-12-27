@@ -157,3 +157,64 @@ unmodified. Its PNG, JPEG, BMP and GIF decoders are compiled.
 The portable GIF writer is Castor code; it does not embed another GIF library.
 Its format reference is the [GIF89a specification](https://www.w3.org/Graphics/GIF/spec-gif89a.txt).
 Graphics Interchange Format and the GIF service mark are attributed to CompuServe Incorporated.
+
+## Rust Standard Library (shared Rust core)
+
+The optional shared Rust core (`CastorCoreRS/`, linked into Windows `CastorPet`
+and the Mac app when built with the Rust core) statically links the Rust
+Standard Library from Rust 1.100.1. The notices below follow the Rust
+distribution's `share/doc/rust/COPYRIGHT-library.html`; the full copyright and
+license texts, including every notice shipped by the Rust toolchain, are in
+that file and `share/doc/rust/licenses/` (Apache-2.0, MIT, BSD-2-Clause,
+LLVM-exception, Unicode-3.0, and others).
+
+- The Rust Standard Library is dual-licensed under **Apache License 2.0 or
+  the MIT License**, at your option. Copyright held by The Rust Project
+  Developers (<https://thanks.rust-lang.org>); the Rust Project is also
+  dual-licensed under Apache-2.0 or MIT.
+- In-tree exceptions listed by the Rust Standard Library notice:
+  `library/core/src/unicode` is **Unicode-3.0** (Copyright 1991-2024 Unicode,
+  Inc.); compiler-builtins/backtrace-related components carry **Apache-2.0 WITH
+  LLVM-exception AND (Apache-2.0 OR MIT)** (Copyright 2003-2019 University of
+  Illinois at Urbana-Champaign and The Rust Project Developers);
+  `library/backtrace` is Apache-2.0 OR MIT (2014 Alex Crichton and The Rust
+  Project Developers); `library/std/src/sync/mpmc` is Apache-2.0 OR MIT (2019
+  The Crossbeam Project Developers); `library/std/src/sys/sync/mutex/fuchsia.rs`
+  is BSD-2-Clause AND (Apache-2.0 OR MIT) (2016 The Fuchsia Authors).
+- Out-of-tree crates listed in Rust 1.100.1 `COPYRIGHT-library.html` (the
+  crates compiled for a target depend on that target):
+  - **MIT OR Apache-2.0**: anstream, anstyle, anstyle-parse, anstyle-query,
+    anstyle-wincon, anyhow, bitflags, bstr, cc, cfg-if, clap, clap_builder,
+    clap_derive, clap_lex, colorchoice, crossbeam-deque, crossbeam-epoch,
+    crossbeam-utils, either, env_filter, env_logger, errno, find-msvc-tools,
+    getopts, getrandom, gimli, hashbrown, heck, hermit-abi, humantime,
+    is_terminal_polyfill, itertools, itoa, leb128fmt, libc, log, moto-rt,
+    once_cell, once_cell_polyfill, ppv-lite86, prettyplease, proc-macro2,
+    quote, rand, rand_chacha, rand_core, rand_xorshift, rayon, rayon-core,
+    regex, regex-automata, regex-syntax, semver, serde, serde_core,
+    serde_derive, serde_json, serde_with, serde_with_macros, serde_yaml,
+    shlex, syn, tempfile, unicode-xid, unwinding, windows-link, windows-sys.
+  - **Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT**: linux-raw-sys,
+    rustix, wasip1, wasip2, wasip3, wasm-encoder, wasm-metadata, wasmparser,
+    wasmprinter, wit-bindgen, wit-bindgen-core, wit-bindgen-rust,
+    wit-bindgen-rust-macro, wit-component, wit-parser.
+  - **MIT**: darling, darling_core, darling_macro, is-terminal, quick-xml,
+    strsim, vex-sdk, zmij.
+  - **Apache-2.0 OR MIT**: autocfg, equivalent, fastrand, indexmap,
+    rustc-literal-escaper, utf8parse.
+  - **MIT/Apache-2.0**: dlmalloc, id-arena, ident_case, linked-hash-map,
+    pretty_env_logger, rustc-demangle, yaml-rust.
+  - **Unlicense OR MIT / Unlicense/MIT**: aho-corasick, memchr, quickcheck,
+    termcolor, winapi-util, same-file, walkdir.
+  - **MIT OR Apache-2.0 OR LGPL-2.1-or-later**: r-efi, r-efi-alloc.
+  - **Zlib**: foldhash.
+  - **BSD-2-Clause OR Apache-2.0 OR MIT**: zerocopy, zerocopy-derive.
+  - **MPL-2.0**: fortanix-sgx-abi.
+  - **Apache-2.0 OR BSL-1.0**: ryu.
+  - **Apache-2.0**: similar.
+  - **BSD-2-Clause**: syscalls.
+  - **(MIT OR Apache-2.0) AND Unicode-3.0**: unicode-ident.
+
+The project crates in `CastorCoreRS` have no third-party dependencies
+(enforced by `scripts/tests/test_castor_core_rs.py`); the crates above are
+only those bundled inside Rust's own Standard Library distribution.
