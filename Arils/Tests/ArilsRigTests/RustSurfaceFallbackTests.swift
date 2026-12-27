@@ -261,10 +261,11 @@ private func fallbackAlpha(_ id: String, _ uv: SIMD2<Float>) -> Float {
     #expect(rust?.reach.x.bitPattern == swift?.reach.x.bitPattern)
 }
 
-@Test func rustSurfaceModulesAreNotInApprovedDefaults() {
-    #expect(!CoreModule.rustByDefault.contains(.surfaceGrip))
-    #expect(!CoreModule.rustByDefault.contains(.surfacePatch))
-    #expect(!CoreModule.rustByDefault.contains(.surfaceMotion))
-    #expect(CoreModule.rustByDefault == [.gif, .spring, .sway, .deformation, .raster, .motion])
+@Test func rustSurfaceModulesAreInApprovedDefaults() {
+    #expect(CoreModule.rustByDefault.contains(.surfaceGrip))
+    #expect(CoreModule.rustByDefault.contains(.surfacePatch))
+    #expect(CoreModule.rustByDefault.contains(.surfaceMotion))
+    #expect(CoreModule.rustByDefault == [.gif, .spring, .sway, .deformation, .raster, .motion,
+                                         .surfaceGrip, .surfacePatch, .surfaceMotion])
 }
 #endif

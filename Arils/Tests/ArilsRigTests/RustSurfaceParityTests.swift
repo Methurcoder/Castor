@@ -297,9 +297,9 @@ private func alphaClosure(_ alphas: [String: (Float) -> Float]) -> (String, SIMD
 
 @Test func rustAndSwiftSurfaceGripHitMatchOnPullSample() throws {
     let sample = PullSample()
-    #expect(!CoreModule.rustByDefault.contains(.surfaceGrip))
-    #expect(!CoreModule.rustByDefault.contains(.surfacePatch))
-    #expect(!CoreModule.rustByDefault.contains(.surfaceMotion))
+    #expect(CoreModule.rustByDefault.contains(.surfaceGrip))
+    #expect(CoreModule.rustByDefault.contains(.surfacePatch))
+    #expect(CoreModule.rustByDefault.contains(.surfaceMotion))
     var hits = 0
     for y in stride(from: Float(55), through: 545, by: 13) {
         for x in stride(from: Float(103), through: 339, by: 7) {
