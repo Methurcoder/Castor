@@ -517,15 +517,23 @@ B の14関数を足す前は 19,324,024 bytes・74個）。
 
 | 対象 | `=0` | `=1` |
 |---|---:|---:|
-| Arils | 352 passed | 408 passed（20 known issues） |
+| Arils | 352 passed | 410 passed（20 known issues） |
 | CastorCore | 168 passed | 168 passed |
-| CastorDesktop | 111 passed | 139 passed |
+| CastorDesktop | 111 passed | 140 passed |
 | Rust `cargo test --offline --workspace` | — | 90 passed（format 37、ffi 16、gif 3、motion 7、player 17、raster 7、rig 3） |
 | Python 4スクリプト | 80 run / 75 passed / 5 skipped（`test_castor_core_rs` 24） | 同左 |
 
-Release の `rust|Rust` フィルタは Arils 48 passed（20 known issues）、CastorDesktop 24 passed。Mac の新規 `SavedPetReadIntegrationTests` を含む `CastorTests` は 49/49 passed。
+Release の `rust|Rust` フィルタは Arils 50 passed（20 known issues）、CastorDesktop 25 passed。Mac の新規 `SavedPetReadIntegrationTests` を含む `CastorTests` は 49/49 passed。
 Release の Mac アプリビルドは成功（`Castor.app` 実行ファイル 19,980,360 bytes、`_castor_*` 91個、`_castor_format_read_saved_pet` を含む）。
 Release 構成の Mac テストは既存設定で `-enable-testing` が無く `@testable import Castor` が使えない（変更外）。
+
+### 2026-12-28 追記: 確認後の修正
+
+- `PetSource.loadAsset` の `CastorPet.json` 内の `qualityArchiveData` / `arilsArchiveData` を選んだ `backend` で読むように直した（Windows の既定読み込みでも `archiveRead` が動く）。JSON の `archiveRead` 活動テスト期待値を更新（XML は Swift のまま）。
+- `RustArchiveRead.swift` / `SavedPetRead.swift` の文字列デコードを `String(decoding:as: UTF8.self)` にし、先頭 U+FEFF を保持するテストを追加した。
+- `SilhouetteDepthEstimator` の二重記録を直し、`RustDepth.estimate` 内の `recordRust(.silhouetteDepth)` を削除した。シルエット深度が1回、リボン深度呼び出しで増えないことをテストで確認した。
+- `THIRD_PARTY_NOTICES.md` に serde / serde_core / serde_json / itoa / zmij / memchr の MIT ライセンス本文を追記した（配布前の残件を解消）。
+- 再テスト: Arils Debug 410 passed（20 known issues）、CastorDesktop 140 passed、Release フィルタ Arils 50 / CastorDesktop 25。
 
 ### 指示と違うやり方をした所・注意
 
