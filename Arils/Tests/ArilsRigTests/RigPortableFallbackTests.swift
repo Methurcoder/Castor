@@ -284,6 +284,31 @@ private func layersEqual(_ a: ExtractedLayers, _ b: ExtractedLayers) -> Bool {
         #expect(a.vertexOffsets.map(\.x.bitPattern) == b.vertexOffsets.map(\.x.bitPattern))
         #expect(a.vertexOffsets.map(\.y.bitPattern) == b.vertexOffsets.map(\.y.bitPattern))
     }
+
+    let cavityRect = LayerFactory.mouthCavityRect(for: plan)
+    let cavityMesh = DeformableMesh.grid(rect: cavityRect, columns: 4, rows: 4)
+    let swiftCavityKeys = LayerFactory.mouthCavityKeyforms(mesh: cavityMesh, backend: .swift)
+    RustRigTestHooks.failNext(.mouthKeyforms)
+    var cavityKeys: [WarpKeyformKey] = []
+    counts = capture(.mouthKeyforms) {
+        cavityKeys = LayerFactory.mouthCavityKeyforms(mesh: cavityMesh, backend: .rust)
+    }
+    #expect(counts.rust == 0 && counts.fallback == 1, "mouthCavityKeyforms: \(counts)")
+    #expect(cavityKeys.count == swiftCavityKeys.count)
+    for (a, b) in zip(cavityKeys, swiftCavityKeys) {
+        #expect(a.parameterXValue == b.parameterXValue && a.parameterYValue == b.parameterYValue)
+        #expect(a.vertexOffsets.map(\.x.bitPattern) == b.vertexOffsets.map(\.x.bitPattern))
+        #expect(a.vertexOffsets.map(\.y.bitPattern) == b.vertexOffsets.map(\.y.bitPattern))
+    }
+
+    let swiftCavityRect = LayerFactory.mouthCavityRect(for: plan, backend: .swift)
+    RustRigTestHooks.failNext(.mouthKeyforms)
+    var cavityRectFallback: CGRect?
+    counts = capture(.mouthKeyforms) {
+        cavityRectFallback = LayerFactory.mouthCavityRect(for: plan, backend: .rust)
+    }
+    #expect(counts.rust == 0 && counts.fallback == 1, "mouthCavityRect: \(counts)")
+    #expect(cavityRectFallback == swiftCavityRect)
 }
 
 @Test func rustRigDepthAndBindingModulesRecordFallbackOnFailure() {

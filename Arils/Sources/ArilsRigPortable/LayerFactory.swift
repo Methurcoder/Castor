@@ -45,15 +45,17 @@ public enum LayerFactory {
         if backend.runsRust(.mouthKeyforms) {
             let count = mesh.vertices.count
             let flat: [Float] = mesh.vertices.flatMap { [$0.x, $0.y] } + [0]
-            var out = [Float](repeating: 0, count: max(1, count * 10))
+            var out = [Float](repeating: 0, count: max(1, count * 8))
             let status = rustRigStatus(.mouthKeyforms) {
                 flat.withUnsafeBufferPointer { v in
-                    out.withUnsafeMutableBufferPointer { o in castor_rig_mouth_warp_offsets(v.baseAddress, count, o.baseAddress, o.count) }
+                    out.withUnsafeMutableBufferPointer { o in
+                        castor_rig_mouth_warp_keyforms(v.baseAddress, count, o.baseAddress, o.count)
+                    }
                 }
             }
             if status == 0 {
                 RustCoreActivity.recordRust(.mouthKeyforms)
-                let keys: [(Float, Float)] = [(0, -1), (0, 1), (1, -1), (1, 1), (0.5, 0)]
+                let keys: [(Float, Float)] = [(0, -1), (0, 1), (1, -1), (1, 1)]
                 return keys.enumerated().map { k, key in
                     WarpKeyformKey(parameterXValue: key.0, parameterYValue: key.1, vertexOffsets: (0..<count).map { i in
                         SIMD2(out[(k * count + i) * 2], out[(k * count + i) * 2 + 1])
@@ -84,7 +86,31 @@ public enum LayerFactory {
 
     /// The mouth interior, drawn over the mouth: collapsed onto the lip line
     /// when closed (no area, so nothing shows), its full height when open.
-    public static func mouthCavityKeyforms(mesh: DeformableMesh) -> [WarpKeyformKey] {
+    public static func mouthCavityKeyforms(mesh: DeformableMesh, backend: CoreBackend = .automatic) -> [WarpKeyformKey] {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.mouthKeyforms) {
+            let count = mesh.vertices.count
+            let flat: [Float] = mesh.vertices.flatMap { [$0.x, $0.y] } + [0]
+            var out = [Float](repeating: 0, count: max(1, count * 8))
+            let status = rustRigStatus(.mouthKeyforms) {
+                flat.withUnsafeBufferPointer { v in
+                    out.withUnsafeMutableBufferPointer { o in
+                        castor_rig_mouth_cavity_keyforms(v.baseAddress, count, o.baseAddress, o.count)
+                    }
+                }
+            }
+            if status == 0 {
+                RustCoreActivity.recordRust(.mouthKeyforms)
+                let keys: [(Float, Float)] = [(0, -1), (0, 1), (1, -1), (1, 1)]
+                return keys.enumerated().map { k, key in
+                    WarpKeyformKey(parameterXValue: key.0, parameterYValue: key.1, vertexOffsets: (0..<count).map { i in
+                        SIMD2(out[(k * count + i) * 2], out[(k * count + i) * 2 + 1])
+                    })
+                }
+            }
+            RustCoreActivity.recordFallback(.mouthKeyforms)
+        }
+        #endif
         let minX = mesh.vertices.map(\.x).min() ?? 0
         let maxX = mesh.vertices.map(\.x).max() ?? minX
         let minY = mesh.vertices.map(\.y).min() ?? 0
@@ -108,7 +134,27 @@ public enum LayerFactory {
     static let mouthCavityDepth: Float = 0.55
 
     /// The mouth interior's box: below the lip line, narrower than the mouth.
-    public static func mouthCavityRect(for plan: PartPlan) -> CGRect {
+    public static func mouthCavityRect(for plan: PartPlan, backend: CoreBackend = .automatic) -> CGRect {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.mouthKeyforms) {
+            let mouth = plan.mouthRect
+            let input: [Double] = [Double(mouth.origin.x), Double(mouth.origin.y),
+                                   Double(mouth.size.width), Double(mouth.size.height)]
+            var out = [Double](repeating: 0, count: 4)
+            let status = rustRigStatus(.mouthKeyforms) {
+                input.withUnsafeBufferPointer { i in
+                    out.withUnsafeMutableBufferPointer { o in
+                        castor_rig_mouth_cavity_rect(i.baseAddress, o.baseAddress)
+                    }
+                }
+            }
+            if status == 0 {
+                RustCoreActivity.recordRust(.mouthKeyforms)
+                return CGRect(x: out[0], y: out[1], width: out[2], height: out[3])
+            }
+            RustCoreActivity.recordFallback(.mouthKeyforms)
+        }
+        #endif
         let mouth = plan.mouthRect
         return CGRect(
             x: mouth.midX - mouth.width * 0.32,

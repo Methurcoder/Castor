@@ -1111,38 +1111,83 @@ crate::castor_ffi! {
     }
 }
 
+fn mouth_keyform_offsets(
+    vertices: *const f32,
+    vertex_count: usize,
+    out_offsets: *mut f32,
+    out_length: usize,
+    cavity: bool,
+) -> i32 {
+    if vertex_count > MAX_RIG_VERTICES || out_offsets.is_null() {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    if vertices.is_null() && vertex_count > 0 {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    let Some(output_floats) = vertex_count.checked_mul(8) else { return CASTOR_INVALID_ARGUMENT };
+    if out_length < output_floats {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    let v: &[[f32; 2]] = if vertex_count == 0 { &[] } else { unsafe { slice::from_raw_parts(vertices as *const [f32; 2], vertex_count) } };
+    if v.iter().any(|p| !p[0].is_finite() || !p[1].is_finite()) {
+        return CASTOR_INVALID_ARGUMENT;
+    }
+    let keys = if cavity {
+        part_plan::mouth_cavity_keyforms(v)
+    } else {
+        part_plan::mouth_warp_keyforms(v)
+    };
+    if keys.len() != 4 || keys.iter().any(|key| key.len() != vertex_count) {
+        return CASTOR_INTERNAL_ERROR;
+    }
+    let out = if output_floats == 0 { &mut [][..] } else { unsafe { slice::from_raw_parts_mut(out_offsets, output_floats) } };
+    for (k, key) in keys.iter().enumerate() {
+        for (i, o) in key.iter().enumerate() {
+            let index = (k * vertex_count + i) * 2;
+            out[index] = o[0];
+            out[index + 1] = o[1];
+        }
+    }
+    CASTOR_OK
+}
+
 crate::castor_ffi! {
-    /// LayerFactory.mouthWarpKeyforms: writes 5 * vertex_count x, y offsets.
-    fn castor_rig_mouth_warp_offsets(
+    /// LayerFactory.mouthWarpKeyforms: writes 4 * vertex_count x, y offsets.
+    fn castor_rig_mouth_warp_keyforms(
         vertices: *const f32,
         vertex_count: usize,
         out_offsets: *mut f32,
         out_length: usize,
     ) -> i32 {
-        if vertex_count > MAX_RIG_VERTICES || out_offsets.is_null() {
+        mouth_keyform_offsets(vertices, vertex_count, out_offsets, out_length, false)
+    }
+}
+
+crate::castor_ffi! {
+    /// LayerFactory.mouthCavityKeyforms: writes 4 * vertex_count x, y offsets.
+    fn castor_rig_mouth_cavity_keyforms(
+        vertices: *const f32,
+        vertex_count: usize,
+        out_offsets: *mut f32,
+        out_length: usize,
+    ) -> i32 {
+        mouth_keyform_offsets(vertices, vertex_count, out_offsets, out_length, true)
+    }
+}
+
+crate::castor_ffi! {
+    /// LayerFactory.mouthCavityRect: mouth rect (x, y, width, height) in, cavity
+    /// rect (x, y, width, height) out.
+    fn castor_rig_mouth_cavity_rect(mouth_rect: *const f64, out_rect: *mut f64) -> i32 {
+        if mouth_rect.is_null() || out_rect.is_null() {
             return CASTOR_INVALID_ARGUMENT;
         }
-        if vertices.is_null() && vertex_count > 0 {
+        let r = slice::from_raw_parts(mouth_rect, 4);
+        if r.iter().any(|v| !v.is_finite()) {
             return CASTOR_INVALID_ARGUMENT;
         }
-        let Some(input_floats) = vertex_count.checked_mul(2) else { return CASTOR_INVALID_ARGUMENT };
-        let Some(output_floats) = vertex_count.checked_mul(10) else { return CASTOR_INVALID_ARGUMENT };
-        if out_length < output_floats {
-            return CASTOR_INVALID_ARGUMENT;
-        }
-        let v: &[[f32; 2]] = if vertex_count == 0 { &[] } else { slice::from_raw_parts(vertices as *const [f32; 2], vertex_count) };
-        let _ = input_floats;
-        let keys = part_plan::mouth_warp_offsets(v);
-        if keys.len() != 5 || keys.iter().any(|key| key.len() != vertex_count) {
-            return CASTOR_INTERNAL_ERROR;
-        }
-        let out = if output_floats == 0 { &mut [][..] } else { slice::from_raw_parts_mut(out_offsets, output_floats) };
-        for (k, key) in keys.iter().enumerate() {
-            for (i, o) in key.iter().enumerate() {
-                out[(k * vertex_count + i) * 2] = o[0];
-                out[(k * vertex_count + i) * 2 + 1] = o[1];
-            }
-        }
+        let rect = part_plan::mouth_cavity_rect(&Rect { x: r[0], y: r[1], w: r[2], h: r[3] });
+        slice::from_raw_parts_mut(out_rect, 4).copy_from_slice(&[rect.x, rect.y, rect.w, rect.h]);
         CASTOR_OK
     }
 }

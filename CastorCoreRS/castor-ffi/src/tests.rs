@@ -158,8 +158,8 @@ fn minimal_rig_blob() -> Vec<u8> {
 // --------------------------------------------------------------- tests ---
 
 #[test]
-fn abi_version_is_four() {
-    assert_eq!(unsafe { castor_core_abi_version() }, 4);
+fn abi_version_is_five() {
+    assert_eq!(unsafe { castor_core_abi_version() }, 5);
 }
 
 #[test]
@@ -512,7 +512,16 @@ fn output_parameters_untouched_on_validation_failure() {
 
         let mut offsets = [9.0f32; 10];
         assert_eq!(
-            crate::rig::castor_rig_mouth_warp_offsets(
+            crate::rig::castor_rig_mouth_warp_keyforms(
+                std::ptr::null(),
+                1,
+                offsets.as_mut_ptr(),
+                offsets.len(),
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            crate::rig::castor_rig_mouth_cavity_keyforms(
                 std::ptr::null(),
                 1,
                 offsets.as_mut_ptr(),
@@ -1518,19 +1527,19 @@ fn rig_ffi_limits_reject_malformed_and_oversized_inputs() {
         assert_eq!(hidden_out, 3);
 
         let vertices = [0f32; 2];
-        let mut offsets = [7f32; 10];
-        assert_eq!(
-            crate::rig::castor_rig_mouth_warp_offsets(
-                vertices.as_ptr(), crate::rig::MAX_RIG_VERTICES + 1,
-                offsets.as_mut_ptr(), offsets.len(),
-            ),
-            CASTOR_INVALID_ARGUMENT
-        );
-        assert_eq!(
-            crate::rig::castor_rig_mouth_warp_offsets(vertices.as_ptr(), 1, offsets.as_mut_ptr(), 9),
-            CASTOR_INVALID_ARGUMENT
-        );
-        assert!(offsets.iter().all(|&v| v == 7.0));
+        let mut offsets = [7f32; 8];
+        for f in [crate::rig::castor_rig_mouth_warp_keyforms, crate::rig::castor_rig_mouth_cavity_keyforms] {
+            assert_eq!(
+                f(vertices.as_ptr(), crate::rig::MAX_RIG_VERTICES + 1, offsets.as_mut_ptr(), offsets.len()),
+                CASTOR_INVALID_ARGUMENT
+            );
+            assert_eq!(f(vertices.as_ptr(), 1, offsets.as_mut_ptr(), 7), CASTOR_INVALID_ARGUMENT);
+            assert!(offsets.iter().all(|&v| v == 7.0));
+        }
+        let mut cavity = [7f64; 4];
+        assert_eq!(crate::rig::castor_rig_mouth_cavity_rect(std::ptr::null(), cavity.as_mut_ptr()), CASTOR_INVALID_ARGUMENT);
+        assert_eq!(crate::rig::castor_rig_mouth_cavity_rect([0.0; 4].as_ptr(), cavity.as_mut_ptr()), CASTOR_OK);
+        assert!(cavity.iter().all(|&v| v.is_finite()));
 
         let mut depths = [7f32; 1];
         assert_eq!(

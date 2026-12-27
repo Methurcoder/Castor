@@ -170,9 +170,15 @@ int32_t castor_rig_part_plan(const double *layout_rects, uint8_t layout_hidden,
                              const float *mask, size_t mask_length, uint32_t mask_width,
                              uint32_t mask_height, int64_t image_width, int64_t image_height,
                              double *out_values, size_t out_length, uint8_t *out_hidden);
-/// LayerFactory.mouthWarpKeyforms offsets: 5 keys x vertex_count x (x, y).
-int32_t castor_rig_mouth_warp_offsets(const float *vertices, size_t vertex_count, float *out_offsets,
-                                      size_t out_length);
+/// LayerFactory.mouthWarpKeyforms offsets: 4 keys x vertex_count x (x, y).
+int32_t castor_rig_mouth_warp_keyforms(const float *vertices, size_t vertex_count, float *out_offsets,
+                                       size_t out_length);
+/// LayerFactory.mouthCavityKeyforms offsets: 4 keys x vertex_count x (x, y).
+int32_t castor_rig_mouth_cavity_keyforms(const float *vertices, size_t vertex_count, float *out_offsets,
+                                         size_t out_length);
+/// LayerFactory.mouthCavityRect: mouth rect (x, y, width, height) in, cavity
+/// rect (x, y, width, height) out.
+int32_t castor_rig_mouth_cavity_rect(const double *mouth_rect, double *out_rect);
 /// BindingSynthesizer.makeDepthRig per-vertex depths.
 int32_t castor_rig_sampled_depths(const float *vertices, size_t vertex_count, int64_t image_width,
                                   int64_t image_height, const float *depth, size_t depth_length,

@@ -125,53 +125,90 @@ pub fn part_plan(layout: &Layout, mask: &FloatPlane, image_width: i64, image_hei
     PartPlan { subject, head, eye_left, eye_right, mouth, collar_height, hidden: layout.hidden & 3 }
 }
 
-/// `LayerFactory.mouthWarpKeyforms`: offsets for the keys
-/// (open, form) = (0,-1), (0,1), (1,-1), (1,1), (0.5,0), in that order.
-pub fn mouth_warp_offsets(vertices: &[[f32; 2]]) -> Vec<Vec<[f32; 2]>> {
-    let first = |k: usize, fallback: f32, less: bool| {
-        let mut it = vertices.iter().map(|v| v[k]);
-        match it.next() {
-            None => fallback,
-            Some(mut best) => {
-                for v in it {
-                    if (less && v < best) || (!less && best < v) {
-                        best = v;
-                    }
-                }
-                best
-            }
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    if !(e1 > e0) {
+        return if x < e0 { 0.0 } else { 1.0 };
+    }
+    let t = smin(smax((x - e0) / (e1 - e0), 0.0), 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn min_max_axis(vertices: &[[f32; 2]], axis: usize) -> (f32, f32) {
+    let mut min = vertices.first().map(|v| v[axis]).unwrap_or(0.0);
+    let mut max = min;
+    for v in vertices {
+        let value = v[axis];
+        if value < min {
+            min = value;
         }
-    };
-    let min_x = first(0, 0.0, true);
-    let max_x = if vertices.is_empty() { min_x } else { first(0, 0.0, false) };
-    let min_y = first(1, 0.0, true);
-    let max_y = if vertices.is_empty() { min_y } else { first(1, 0.0, false) };
+        if max < value {
+            max = value;
+        }
+    }
+    (min, max)
+}
+
+/// `LayerFactory.mouthWarpKeyforms`: offsets for the four keys
+/// (open, form) = (0,-1), (0,1), (1,-1), (1,1), in that order.
+pub fn mouth_warp_keyforms(vertices: &[[f32; 2]]) -> Vec<Vec<[f32; 2]>> {
+    let (min_x, max_x) = min_max_axis(vertices, 0);
+    let (min_y, max_y) = min_max_axis(vertices, 1);
     let height = smax(1.0, max_y - min_y);
     let center_x = (min_x + max_x) * 0.5;
-    let pivot_y = min_y + height * 0.32;
+    let lip_line = min_y + height * 0.5;
     let offsets = |open: f32, form: f32| -> Vec<[f32; 2]> {
-        let form = smin(smax(form, -1.0), 1.0);
-        let open = smin(smax(open, 0.0), 1.0);
-        let closed_scale_x = 0.94 + form * 0.20;
-        let open_scale_x = 0.92 + form * 0.22;
-        let scale_x = closed_scale_x + (open_scale_x - closed_scale_x) * open;
-        let open_scale_y = 1.15 - form * 0.12;
-        let scale_y = 0.16 + (open_scale_y - 0.16) * open;
-        let downward = open * height * 0.06;
+        let scale_x = 1.0 + form * 0.08 - open * 0.04;
         let mut result = alloc_with_capacity(vertices.len());
         for v in vertices {
-            let target = [center_x + (v[0] - center_x) * scale_x, pivot_y + (v[1] - pivot_y) * scale_y + downward];
-            result.push([target[0] - v[0], target[1] - v[1]]);
+            let below = smoothstep(lip_line, lip_line + height * 0.2, v[1]);
+            let dx = (v[0] - center_x) * (scale_x - 1.0);
+            let dy = open * height * 0.55 * below;
+            result.push([dx, dy]);
         }
         result
     };
-    let mut keys = alloc_with_capacity(5);
+    let mut keys = alloc_with_capacity(4);
     keys.push(offsets(0.0, -1.0));
     keys.push(offsets(0.0, 1.0));
     keys.push(offsets(1.0, -1.0));
     keys.push(offsets(1.0, 1.0));
-    keys.push(offsets(0.5, 0.0));
     keys
+}
+
+/// `LayerFactory.mouthCavityKeyforms`: four keys in the same order.
+pub fn mouth_cavity_keyforms(vertices: &[[f32; 2]]) -> Vec<Vec<[f32; 2]>> {
+    let (min_x, max_x) = min_max_axis(vertices, 0);
+    let (min_y, _) = min_max_axis(vertices, 1);
+    let center_x = (min_x + max_x) * 0.5;
+    let offsets = |open: f32, form: f32| -> Vec<[f32; 2]> {
+        let scale_x = 1.0 + form * 0.15;
+        let mut result = alloc_with_capacity(vertices.len());
+        for v in vertices {
+            let x = center_x + (v[0] - center_x) * scale_x;
+            let y = min_y + (v[1] - min_y) * open;
+            result.push([x - v[0], y - v[1]]);
+        }
+        result
+    };
+    let mut keys = alloc_with_capacity(4);
+    keys.push(offsets(0.0, -1.0));
+    keys.push(offsets(0.0, 1.0));
+    keys.push(offsets(1.0, -1.0));
+    keys.push(offsets(1.0, 1.0));
+    keys
+}
+
+/// `LayerFactory.mouthCavityRect`: `CGFloat(Float)` conversion of the two
+/// mouth constants is kept in the arithmetic.
+pub fn mouth_cavity_rect(mouth: &Rect) -> Rect {
+    let lip_line = 0.5f32 as f64;
+    let depth = 0.55f32 as f64;
+    Rect {
+        x: mouth.mid_x() - mouth.width() * 0.32,
+        y: mouth.min_y() + mouth.height() * lip_line,
+        w: mouth.width() * 0.64,
+        h: dmax(2.0, mouth.height() * depth),
+    }
 }
 
 /// The per-vertex depths `makeDepthRig` samples; `cap` None = uncapped.

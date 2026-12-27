@@ -28,8 +28,6 @@ private func parityMask() -> FloatPlane {
     return mask
 }
 
-private let mouthGap: Comment = "Rust castor-rig still emits the old five-pose mouth instead of the drawn-mouth keyforms"
-
 @Test func rustAndSwiftPlanningMatches() {
     for (width, height) in [(300, 420), (211, 157)] {
         let mask = parityMask()
@@ -46,18 +44,18 @@ private let mouthGap: Comment = "Rust castor-rig still emits the old five-pose m
 }
 
 @Test func rustAndSwiftMouthKeyformsMatch() {
-    // Phase 0 parity: castor-rig still emits the older five-pose mouth mesh;
-    // base 14d2755 keeps the drawn mouth at rest and added a separate
-    // mouth-cavity layer (phase 3 catches up).
-    withKnownIssue(mouthGap) {
-        for (width, height) in [(300, 420), (211, 157)] {
-            let mask = parityMask()
-            for layout in layouts(width: width, height: height) {
-                let a = PartPlanner.plan(layout: layout, subjectMask: mask, imageWidth: width, imageHeight: height, backend: .swift)
-                let mesh = DeformableMesh.grid(rect: a.mouthRect, columns: 4, rows: 4)
-                #expect(LayerFactory.mouthWarpKeyforms(mesh: mesh, backend: .swift)
-                        == LayerFactory.mouthWarpKeyforms(mesh: mesh, backend: .rust))
-            }
+    for (width, height) in [(300, 420), (211, 157)] {
+        let mask = parityMask()
+        for layout in layouts(width: width, height: height) {
+            let a = PartPlanner.plan(layout: layout, subjectMask: mask, imageWidth: width, imageHeight: height, backend: .swift)
+            let mesh = DeformableMesh.grid(rect: a.mouthRect, columns: 4, rows: 4)
+            #expect(LayerFactory.mouthWarpKeyforms(mesh: mesh, backend: .swift)
+                    == LayerFactory.mouthWarpKeyforms(mesh: mesh, backend: .rust))
+            #expect(LayerFactory.mouthCavityRect(for: a, backend: .swift)
+                    == LayerFactory.mouthCavityRect(for: a, backend: .rust))
+            let cavity = DeformableMesh.grid(rect: LayerFactory.mouthCavityRect(for: a), columns: 4, rows: 4)
+            #expect(LayerFactory.mouthCavityKeyforms(mesh: cavity, backend: .swift)
+                    == LayerFactory.mouthCavityKeyforms(mesh: cavity, backend: .rust))
         }
     }
 }
