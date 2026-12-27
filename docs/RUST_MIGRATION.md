@@ -61,7 +61,7 @@ OS 固有の薄いアダプタを残して、段階的に Rust へ移す。11/11
 | C の窓口 | `CastorCoreRS/castor-ffi` だけが静的ライブラリ（`castor_core`）。全部の C 関数をここに置き、アプリに Rust の標準ライブラリが1つだけ入るようにする |
 | C の取り決め（ヘッダー） | `CastorCoreRS/include/*.h`（`castor_core.h` がまとめ）。`scripts/build-castor-core-rs.py` が `Arils/Sources/CCastorCore/` へ写す |
 | SwiftPM の C ターゲット | `Arils` パッケージの `CCastorCore`。`CASTOR_RUST_CORE=1` のとき（または静的ライブラリが置いてあり `CASTOR_RUST_CORE` 未設定のとき）存在し、`CASTOR_RUST_CORE=0` で外せる。`CastorDesktop` は Arils の product として使う。Xcode（Mac アプリ）は変数を設定しないので、置いてある静的ライブラリをリンクする |
-| 切り替え | `ArilsCore` の `CoreBackend`（`.automatic` / `.swift` / `.rust`）と `CoreModule`。`.automatic` は `CoreModule.rustByDefault` に入っているモジュールだけ Rust（フェーズ1終了時点は `gif`・`spring`・`sway`・`deformation`・`raster`・`motion`）。`.swift` は常に Swift、`.rust` は常に Rust。Debug と `-DCASTOR_RUST_COMPARE` の Release だけ `CASTOR_RUST_MODULES` で既定を置き換えられる（空文字なら全部オフ）。通常の Release とアプリは環境を読まない |
+| 切り替え | `ArilsCore` の `CoreBackend`（`.automatic` / `.swift` / `.rust`）と `CoreModule`。`.automatic` は `CoreModule.rustByDefault` に入っているモジュールだけ Rust（フェーズ1終了時点は `gif`・`spring`・`sway`・`deformation`・`raster`・`motion`。B で足した `surfaceGrip`・`surfacePatch`・`surfaceMotion` は既定オフ）。`.swift` は常に Swift、`.rust` は常に Rust。Debug と `-DCASTOR_RUST_COMPARE` の Release だけ `CASTOR_RUST_MODULES` で既定を置き換えられる（空文字なら全部オフ）。通常の Release とアプリは環境を読まない |
 | Swift の包み | 今の Swift ファイルの中。Rust がエラーを返したら Swift 版へ切り替えて続け、状態を持つもの（モーション、描画）は切り替えをログに残す |
 | Rust 単体のテスト | 各 crate の `tests` と `castor-ffi` の `#[cfg(test)]`。Swift 版で作った正解データ（golden）と比べる |
 | 同じ出力のテスト | 各 Swift テストターゲットの中。`#if CASTOR_RUST_CORE` のときだけ動く。不一致は `withKnownIssue` で理由を付けて残す |
@@ -292,6 +292,9 @@ Mac アプリの大きさとビルド時間（Release、arm64、同じソース�
 | `deformation` | 一致 | `ArilsRigTests/RustDeformationParityTests`（clothPinch 含む） | 比較テスト + 6モード | 79出力一致 | GIF・つまむ・なでる・モーション 79出力一致 | `1,035 / 0` |
 | `raster` | 一致 | `PetRuntimeTests/RustRasterParityTests`, `RustRasterCoverageTests` | 比較テスト + 6モード | 79出力一致 | GIF・つまむ・なでる・モーション 79出力一致 | `1,216 / 0` |
 | `motion` | 一致 | `ArilsMotionTests/RustMotionParityTests`（TugLayer 含む） | 比較テスト + 6モード | 79出力一致 | GIF・つまむ・なでる・モーション 79出力一致 | `751,817 / 0` |
+| `surfaceGrip` | 一致（B・既定オフ） | `ArilsRigTests/RustSurfaceParityTests` | 全 response・BlinkFade 201点・NaN | 79出力一致 | つまむ・なでるを含む79出力一致 | `2 / 0` |
+| `surfacePatch` | 一致（B・既定オフ） | `ArilsRigTests/RustSurfaceParityTests` | PartParallax 風リグ・deform/unproject | 79出力一致（実画像の activity は init 検証） | つまむ・なでるを含む79出力一致 | `76 / 0` |
+| `surfaceMotion` | 一致（B・既定オフ） | `ArilsRigTests/RustSurfaceParityTests` | pull/release/stop・odd timing | 79出力一致 | つまむ・なでるを含む79出力一致 | `1,238 / 0` |
 | `lipSyncAnalyzer` | 範囲不足 | `ArilsMotionTests/RustLipSyncParityTests` | 未確認 | 未確認 | 未確認 | 未確認（Accelerate と `form` 最大 0.0000028 差、既定オンは未承認） |
 | `lipSyncTimeline` | 範囲不足 | `ArilsMotionTests/RustLipSyncParityTests` | 未確認 | 未確認 | 未確認 | 同上 |
 | `subjectMask` | 範囲不足 | `ArilsRigTests/RustSubjectMaskParityTests` | 未確認 | 未確認 | 未確認 | 未確認（フェーズ3） |
@@ -344,6 +347,8 @@ motion の3テスト・7件は解消した。`lipSyncAnalyzer` / `lipSyncTimelin
 | `00040/gif` | 3452.3 | 1516.5 | 0.44 | 80,128 | 77,920 | 0.97 |
 
 中央値の比は時間 `=1/=0` 0.973（最大 1.01、最小 0.18）、RSS 1.003（最大 1.09、最小 0.95）。
+この交互計測は A の6モジュールをオンにした `d13e24e` 時点の値。その後の Release sincos・raster エラー分岐の修正と
+B（既定オフ）は、既定の計算経路の量を変えない。
 計測前後の uptime は `11:39 up 6 days, 14:16, load averages: 4.82 6.32 5.61` →
 `11:41 up 6 days, 14:18, load averages: 3.28 5.26 5.29` で、同時刻に他の Python プロセスが CPU を使っていた。
 交互に順番を変えて測っている。Rust のモーション評価はこのハーネスで約5倍速く、GIF は約2.3〜2.8倍速い。
@@ -371,15 +376,16 @@ GIF writer をクラスで包んだフェーズ0の修正はそのまま。
 
 | 対象 | `=0`（Swift だけ） | `=1`（Rust をリンク、既定の6モジュールを有効） |
 |---|---|---|
-| Arils（`swift test --package-path Arils`） | 352 passed | 381 passed（20 known issues） |
+| Arils（`swift test --package-path Arils`） | 352 passed | 399 passed（20 known issues） |
 | CastorCore（`swift test --package-path CastorCore`） | 168 passed | 168 passed |
 | CastorDesktop（`swift test --package-path CastorDesktop`） | 111 passed | 119 passed |
 | Mac アプリ（`xcodebuild test ... -only-testing:CastorTests`） | — | 45 passed（Rust 入り Debug） |
-| Rust（`cargo test` in `CastorCoreRS`） | — | 38 passed（ffi 12、raster 7、motion 7、player 6、gif 3、rig 3） |
+| Rust（`cargo test` in `CastorCoreRS`） | — | 51 passed（ffi 14、raster 7、motion 7、player 17、gif 3、rig 3） |
 | Python（`scripts/tests/test_*.py` 4本） | 76 run / 71 passed / 5 skipped | 同左（core 20、distribution 40 中5 skipped、bridge 6、windows neural 10） |
 
 Rust 入り Release の Mac アプリは `xcodebuild ... -configuration Release ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build` が成功し、
-`Castor.app/Contents/MacOS/Castor` は 19,324,024 bytes、`nm -gU` で `_castor_*` が74個（フェーズ0は 19,231,432 bytes・70個）。
+`Castor.app/Contents/MacOS/Castor` は 19,496,024 bytes、`nm -gU` で `_castor_*` が88個（フェーズ0は 19,231,432 bytes・70個、
+B の14関数を足す前は 19,324,024 bytes・74個）。
 静的ライブラリの ABI は 2（`CASTOR_CORE_ABI_VERSION` / `castor_core_abi_version()`）で、Swift のテストが一致を確認する。
 
 ### B の前に直した2つ（2026-12-27 追記）
@@ -399,6 +405,34 @@ Rust 入り Release の Mac アプリは `xcodebuild ... -configuration Release 
 3. 修正後の再確認: `rust-module-compare.py` の79出力は6モジュールとも `same`・`fallback=0`、51出力は
    `14d2755`/`=0`/`=1` と SHA-256 が一致、`=0` の Arils 352・CastorDesktop 111・CastorCore 168、
    `=1` の Arils 381（20 known issues）・CastorDesktop 119・CastorCore 168 が成功した。
+
+### フェーズ1 B（2026-12-27）: つかむ操作の計算
+
+- `CoreModule` に `surfaceGrip`・`surfacePatch`・`surfaceMotion` を追加した。既定はすべてオフで、`rustByDefault` は承認済み6モジュールのまま。
+  静的検査の `CoreModule` 一覧は29モジュールに更新した。
+- `castor-player` に `BlinkFade`（単独の C 関数にはせず SurfaceGrip 内で使用）、`SurfaceGrip.hit` と中の判定すべて、
+  `SurfacePatch`（init の anchor 検証・deform・unproject、内部の motion/height/shade）、
+  `SurfaceInteraction`・`SurfacePose.applyPosture`、`ClothGrip.grab` を移植した。`CSUR` version 1 のリグを C ABI で渡し、
+  透明度と `covers` は Swift の `@convention(c)` 関数ポインタとコンテキストで呼ぶ。パッチの可変長メッシュは Rust 所有の
+  バッファで返し、専用の free 関数で解放する。C の窓口は `castor_surface.h` に14関数（ABI は 2 のまま）。
+- Swift の `SurfaceGrip.hit`・`SurfacePatch.init`・`SurfaceInteraction.init`・`ClothGrip.grab` に
+  `backend: CoreBackend = .automatic` を追加し、`.rust` のときだけ Rust を通す（既定の `.automatic` ではオフなので従来どおり Swift）。
+  FFI エラー（panic を含む）は既存の Swift 実装へ切り替えて `RustCoreActivity.recordFallback` を記録し、
+  `usesRust` と Debug の失敗注入フックで検証できるようにした。`SurfaceInteraction` の `pow(x, 2)` は
+  Debug Swift の `powf` と Release Swift の `x*x` を `castor_core_set_swift_debug_math` で切り替える。
+  外部 crate は増やしていない。
+- テスト: `RustSurfaceParityTests` 13件（全 response の押す→引く→放す→止まる、PartParallax 風リグ、SurfacePatch の
+  deform/unproject と境界、BlinkFade の201点グリッドと NaN、ClothGrip、odd timing/値）と `RustSurfaceFallbackTests` 5件（Debug）。
+  Rust 単体テストは BlinkFade の同じグリッド・NaN、surface のヒット/パッチ/モーション/ClothGrip、FFI の poison/free/検証。
+  Debug の Arils フィルタは47 passed（20 known issues）、Release のフィルタは40 passed（20 known issues）、
+  CastorDesktop のフィルタも成功した。
+- `rust-module-compare.py --modules surfaceGrip,surfacePatch,surfaceMotion` は各モジュール単独で79出力すべて `same`、
+  `fallback=0`。動作記録は `surfaceGrip` 2、`surfacePatch` 76、`surfaceMotion` 1,238。
+  A の6モジュールと合わせた9モジュールを一括で比べても、9モジュールとも `same`・`fallback=0` だった。
+- 注意: 実画像79出力では、`00040 --at 512,760` の押下点が Swift と同じ `.support` 判定でパッチを作らないため、
+  `surfacePatch` の76回は `SurfacePatch.init` の anchor 検証で、`deform`/`unproject` は実画像では走っていない。
+  `deform`/`unproject` の一致は合成リグと PartParallax 風リグのテストで確認した。既定オフのため、通常の Release と
+  51出力の基準データは B の前後で変わらない。
 
 ### 3章の「見本に入れるもの」でまだ通していないもの
 
@@ -467,6 +501,8 @@ Mac の数字は M5、Release ビルド。Windows は CI のみで、実機で�
 
 - フェーズ1で比較に通った `gif`・`spring`・`sway`・`deformation`・`raster`・`motion` を `rustByDefault` に入れた。
   残りをフェーズ3でオンにしてよいか（比較テストが通ったものから進める）。
+- B で移した `surfaceGrip`・`surfacePatch`・`surfaceMotion` は比較に通ったが既定オフのまま。いつ既定にするか
+  （実画像で `deform` まで通す追加の比較をするかも含めて）。
 - フェーズ2で保存形式の書き込みを Rust にする前に、`plist` の Float を4バイトで書く方法と、古い版のファイルでの確認範囲。
 - 外部 crate を使ってよい範囲（すでに許可した6つ以外。画像の読み込み、通信、GPU など）。
 - Swift 版をいつ消すか（フェーズ6。それまでは直すときに2か所直す手間がある）。
