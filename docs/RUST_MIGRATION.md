@@ -4,7 +4,7 @@ Castor の共通部分・計算部分・パイプライン・保存形式を、�
 OS 固有の薄いアダプタを残して、段階的に Rust へ移す。11/11 の「最初から Tauri に移る」計画
 （`Castor-3D-lab/runs/seethrough/RUST_PLAN.md`）は使わない。
 
-この文書は計画と、フェーズ2までの実測結果。「未計測」「見込み」と書いたものは実測ではない。
+この文書は計画と、フェーズ3までの実測結果。「未計測」「見込み」と書いたものは実測ではない。
 
 ## 1. 方針
 
@@ -61,7 +61,7 @@ OS 固有の薄いアダプタを残して、段階的に Rust へ移す。11/11
 | C の窓口 | `CastorCoreRS/castor-ffi` だけが静的ライブラリ（`castor_core`）。全部の C 関数をここに置き、アプリに Rust の標準ライブラリが1つだけ入るようにする |
 | C の取り決め（ヘッダー） | `CastorCoreRS/include/*.h`（`castor_core.h` がまとめ）。`scripts/build-castor-core-rs.py` が `Arils/Sources/CCastorCore/` へ写す |
 | SwiftPM の C ターゲット | `Arils` パッケージの `CCastorCore`。`CASTOR_RUST_CORE=1` のとき（または静的ライブラリが置いてあり `CASTOR_RUST_CORE` 未設定のとき）存在し、`CASTOR_RUST_CORE=0` で外せる。`CastorDesktop` は Arils の product として使う。Xcode（Mac アプリ）は変数を設定しないので、置いてある静的ライブラリをリンクする |
-| 切り替え | `ArilsCore` の `CoreBackend`（`.automatic` / `.swift` / `.rust`）と `CoreModule`。`.automatic` は `CoreModule.rustByDefault` に入っているモジュールだけ Rust（フェーズ2終了時点は `gif`・`spring`・`sway`・`deformation`・`raster`・`motion`・`surfaceGrip`・`surfacePatch`・`surfaceMotion`・`archiveRead`・`savedPetRead`。`rustByDefault` が無いモジュールは残る）。`.swift` は常に Swift、`.rust` は常に Rust。Debug と `-DCASTOR_RUST_COMPARE` の Release だけ `CASTOR_RUST_MODULES` で既定を置き換えられる（空文字なら全部オフ）。通常の Release とアプリは環境を読まない |
+| 切り替え | `ArilsCore` の `CoreBackend`（`.automatic` / `.swift` / `.rust`）と `CoreModule`。`.automatic` は `CoreModule.rustByDefault` に入っているモジュールだけ Rust（フェーズ3終了時点で `lipSyncAnalyzer`・`lipSyncTimeline` を除く32モジュール）。`.swift` は常に Swift、`.rust` は常に Rust。Debug と `-DCASTOR_RUST_COMPARE` の Release だけ `CASTOR_RUST_MODULES` で既定を置き換えられる（空文字なら全部オフ）。通常の Release とアプリは環境を読まない |
 | Swift の包み | 今の Swift ファイルの中。Rust がエラーを返したら Swift 版へ切り替えて続け、状態を持つもの（モーション、描画）は切り替えをログに残す |
 | Rust 単体のテスト | 各 crate の `tests` と `castor-ffi` の `#[cfg(test)]`。Swift 版で作った正解データ（golden）と比べる |
 | 同じ出力のテスト | 各 Swift テストターゲットの中。`#if CASTOR_RUST_CORE` のときだけ動く。不一致は `withKnownIssue` で理由を付けて残す |
@@ -299,24 +299,27 @@ Mac アプリの大きさとビルド時間（Release、arm64、同じソース�
 | `savedPetRead` | 一致 | `PetRuntimeTests/RustSavedPetReadTests`, `Castor/RustSavedPetReadTests` | 2 JSON + 43 odd + 変異 | 専用テスト（79/51はJSON経路なし） | 専用テスト（JSON 読込） | 読込テストで 1 / 0 |
 | `lipSyncAnalyzer` | 範囲不足 | `ArilsMotionTests/RustLipSyncParityTests` | 未確認 | 未確認 | 未確認 | 未確認（Accelerate と `form` 最大 0.0000028 差、既定オンは未承認） |
 | `lipSyncTimeline` | 範囲不足 | `ArilsMotionTests/RustLipSyncParityTests` | 未確認 | 未確認 | 未確認 | 同上 |
-| `subjectMask` | 範囲不足 | `ArilsRigTests/RustSubjectMaskParityTests` | 未確認 | 未確認 | 未確認 | 未確認（フェーズ3） |
-| `maskRefinement` | 範囲不足 | `ArilsRigTests/RustMaskRefinementParityTests` | 未確認 | 未確認 | 未確認 | 未確認（フェーズ3） |
-| `maskFusion` | 範囲不足 | `ArilsRigTests/RustMaskFusionParityTests` | 未確認 | 未確認 | 未確認 | 未確認（フェーズ3） |
-| `subjectCandidates` | 範囲不足 | `ArilsRigTests/RustMaskFusionParityTests` | 未確認 | 未確認 | 未確認 | 未確認（フェーズ3） |
-| `downscale` | 範囲不足 | `ArilsRigTests/RustFaceReviewParityTests` | 未確認 | 未確認 | 未確認 | 未確認（フェーズ3） |
-| `holeFiller` | 範囲不足 | `ArilsRigTests/RustHoleFillerParityTests` | 未確認 | 未確認 | 未確認 | 未確認（フェーズ3。下の注意） |
-| `layers` | 不一致 | `ArilsRigTests/RustLayerExtractionParityTests`（known issue 6） | 未確認 | 未確認 | 未確認 | 10枚中10枚で作成失敗（大きさ0の口の中の絵）。フェーズ3準備で失敗時は抽出全体を Swift でやり直すように修正 |
-| `mouthKeyforms` | 不一致 | `ArilsRigTests/RustPlanBindingParityTests.rustAndSwiftMouthKeyformsMatch`（known issue 6） | 未確認 | 未確認 | 未確認 | Rust は古い5ポーズの口。基準側は描かれた口を保つ形＋口内レイヤー |
-| `partPlan` | 不一致 | `ArilsRigTests/RustPlanBindingParityTests.rustAndSwiftPlanningMatches`（known issue 6） | 未確認 | 未確認 | 未確認 | 頭頂への延長・口ボックスの縮小・hidden eye の引き継ぎが Rust に無い |
-| `silhouetteDepth` | 範囲不足 | `ArilsRigTests/RustDepthParityTests` | 未確認 | 未確認 | 未確認 | 未確認（フェーズ3） |
-| `ribbonDepth` | 範囲不足 | `ArilsRigTests/RustDepthParityTests` | 未確認 | 未確認 | 未確認 | 未確認（フェーズ3） |
-| `bindingDepth` | 範囲不足 | `ArilsRigTests/RustPlanBindingParityTests.rustAndSwiftDepthRigBindingsMatch` | 未確認 | 未確認 | 未確認 | 未確認（フェーズ3） |
-| `integrity` | 範囲不足 | `ArilsRigTests/RustIntegrityParityTests` | 未確認 | 未確認 | 未確認 | 未確認（フェーズ3） |
-| `poseSweep` | 範囲不足 | `ArilsRigTests/RustIntegrityParityTests` | 未確認 | 未確認 | 未確認 | 未確認（フェーズ3） |
-| `faceEstimate` | 範囲不足 | `ArilsRigTests/RustFaceEstimatorParityTests` | 未確認 | 未確認 | 未確認 | 未確認（フェーズ3） |
-| `landmarkLayout` | 不一致 | `ArilsRigTests/RustFaceReviewParityTests.rustAndSwiftLandmarkLayoutsMatch`（known issue 2） | 未確認 | 未確認 | 未確認 | 基準側の hidden eye 判定と隠れた目の点の除外が Rust に無い |
-| `faceReview` | 範囲不足 | `ArilsRigTests/RustFaceReviewParityTests` | 未確認 | 未確認 | 未確認 | 未確認（フェーズ3） |
-| `pairColor` | 範囲不足 | `ArilsRigTests/RustFaceReviewParityTests` | 未確認 | 未確認 | 未確認 | 未確認（フェーズ3） |
+| `subjectMask` | 一致 | `ArilsRigTests/RustSubjectMaskParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
+| `maskRefinement` | 一致 | `ArilsRigTests/RustMaskRefinementParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
+| `maskFusion` | 一致 | `ArilsRigTests/RustMaskFusionParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
+| `subjectCandidates` | 一致 | `ArilsRigTests/RustMaskFusionParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
+| `downscale` | 一致 | `ArilsRigTests/RustFaceReviewParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
+| `holeFiller` | 一致 | `ArilsRigTests/RustHoleFillerParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
+| `layers` | 一致 | `ArilsRigTests/RustLayerExtractionParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
+| `mouthKeyforms` | 一致 | `ArilsRigTests/RustPlanBindingParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
+| `partPlan` | 一致 | `ArilsRigTests/RustPlanBindingParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
+| `silhouetteDepth` | 一致 | `ArilsRigTests/RustDepthParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
+| `ribbonDepth` | 一致 | `ArilsRigTests/RustDepthParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
+| `bindingDepth` | 一致 | `ArilsRigTests/RustPlanBindingParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
+| `integrity` | 一致 | `ArilsRigTests/RustIntegrityParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
+| `poseSweep` | 一致 | `ArilsRigTests/RustIntegrityParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
+| `faceEstimate` | 一致 | `ArilsRigTests/RustFaceEstimatorParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
+| `landmarkLayout` | 一致 | `ArilsRigTests/RustFaceReviewParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
+| `faceReview` | 一致 | `ArilsRigTests/RustFaceReviewParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
+| `pairColor` | 一致 | `ArilsRigTests/RustFaceReviewParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
+| `matteCleanup` | 一致 | `RustPhase3CParityTests` / `RigPortableFallbackTests` | RigCompare 10k | 10枚/89出力一致 | 背景付き・rig_real 42一致 | fallback 0 |
+| `mascotFace` | 一致 | `RustPhase3CParityTests` | RigCompare 10k | 合成20回 | rig_real 42一致 | fallback 0 |
+| `followingHair` | 一致 | `RustPhase3CParityTests` | RigCompare 10k | 保存再読込テスト | 合成・再読込一致 | fallback 0 |
 
 残っている `withKnownIssue` は20件（`layers` 6、`mouthKeyforms` 6、`partPlan` 6、`landmarkLayout` 2）。
 motion の3テスト・7件は解消した。`lipSyncAnalyzer` / `lipSyncTimeline` は Mac の Accelerate 版との差が残るため既定オンにしていない。
@@ -546,6 +549,81 @@ Release 構成の Mac テストは既存設定で `-enable-testing` が無く `@
 - `format-rust` の試作をそのまま製品にせず、`castor-format` で上限・エラー種別・未使用オブジェクト検査・安全な確保を追加した。A の結果ブロブは `CFMT` version 1、B は `CFPJ` version 1、ABI は 2 のまま。A の外部比較では NaN 正規化ハッシュを併設した（生ビット差は NaN のみ）。
 - 依存確認のため、サブ作業で `rustup` が `1.100.1-aarch64-apple-darwin` を1回自動インストールした（`RUSTUP_TOOLCHAIN` を付け忘れた `cargo tree`）。crate のダウンロードはなく、以後はすべて `RUSTUP_TOOLCHAIN=stable`・`--offline` で実行した。指示違反として報告する。
 - B のテスト用に `CASTOR_SAVED_PET_MUTATION_ITERATIONS` / `CASTOR_SAVED_PET_MUTATION_SEED` を追加した（通常は未設定で2,000・固定種）。
+
+## フェーズ3（2026-12-28）の結果
+
+### 準備
+
+- 失敗の記録: `ArilsRigPortable` の全 Rust 呼び出しで、失敗時に `recordFallback` を1回、成功時に `recordRust` を1回記録するようにした（`RustRigSupport` の Debug 専用スレッドローカル失敗フックで全17モジュールを検証）。
+- 失敗時の復旧: `HoleFiller.fillHole` は `.rust` 失敗時に元の絵を変えず Swift でやり直す。`LayerFactory.extract` は層が1つでも取り出せなければ全体を Swift でやり直す（大きさ0の層を返さない）。テスト追加。
+- castor-rig の上限: 画像・マスク・深度は1辺 65,535・合計 `2^28` 画素（raster と同じ）、部品 65,536、頂点・点 1,048,576、index・要素 4,194,304、厚み行 65,535、fill_hole 作業格子 65,535。`plane()` は長さを受け取り、写しも含め `try_reserve`、位置計算は checked。上限超過は `CASTOR_INVALID_ARGUMENT`、割り当て失敗は `CASTOR_INTERNAL_ERROR` で出力を変えない。doc の上限表にも追記。
+- 比較の道具: `RigCompare` を Rust リンク時だけの開発用実行ファイルとして追加（依存 `PetRuntime`・`ArilsPortable`、配布物除外を静的検査）。`rust-module-compare.py` は `CoreModule` からモジュール名を読み、背景付き10枚（flat backdrop）を追加、両側 `subjectNotFound` を同じと数える（89出力）。
+- 準備前の79出力・51出力（`14d2755` と一致）と準備後の89出力・51出力を確認済み。
+
+### A: 一致していた13部品
+
+`downscale` → `subjectMask` → `maskRefinement` → `maskFusion` → `subjectCandidates` → `faceEstimate` → `faceReview` → `holeFiller` → `silhouetteDepth` → `ribbonDepth` → `bindingDepth` → `pairColor` → `integrity` を1部品1コミット（13コミット）で既定オンにした。
+RigCompare 500シード（10 cutouts）で対象行はすべて `different=0 / not-Rust=0`（split irises 34、hidden eyes 161）。各段階の通常 Release `pet-rig` の `.arils` は10枚すべて `14d2755` と SHA-256 一致。
+`maskRefinement` と `silhouetteDepth` は10枚の経路では0回のため RigCompare とパリティテストで判定した。
+
+### B: 古い4部品を `14d2755` へ
+
+- `landmarkLayout`: 隠れた目の閾値・信頼度からの除外・空 landmarks・hidden フラグを移植。
+- `partPlan`: 頭頂の延長（中央6割・25列・最大0.3倍、collar は延長前）、口の縮小（頭の0.25/0.7倍、中心固定・延長後の頭基準）、hidden 引き継ぎ。
+- `mouthKeyforms`: 4形状（開き0/1 × 形−1/1）に変更し、`mouthCavityKeyforms` / `mouthCavityRect` を追加（`backend:` 追加、旧 `castor_rig_mouth_warp_offsets` 廃止）。
+- `layers`: body の頭の後ろ補修（`subjectBlur` と `clearBacking(headMoves:true, side:nil)`）、mouth の黒い穴描画を削除、新 `mouthCavity`、hidden eye は同じ大きさの空画像、`PupilSplit.split`（8点曲線、全 visible 成功時のみ、overlay 差し替え）、11層・`out_present`・`pupil_travel` を追加。`CastorLayerPlan` に hidden フラグ等を足し ABI を更新。
+- `withKnownIssue` 20件をすべて外し、普通のテストにした。RigCompare 10,000シード（2分割並列）で B 行は全行 `different=0 / not-Rust=0`（split irises 251/256、hidden eyes 1,424/1,447）。10 cutouts `.arils` 10/10 一致、89出力 same、51出力一致。`rig_real` 42/42 PASS・fallback0。Rust に5つの小さなバグを入れた一時複製は5/5検出。
+
+### C: 新規4部品
+
+`matteCleanup`（`MatteCleanup.apply` と `RigLayerBuilder.sourceBakingCleanedMask`）、`mascotFace`（`MascotFaceEstimator.layout`）、`followingHair`（検出・切り取り・修復・キーフォーム）、`poseSweep`（`PoseSweepValidator.validate` 全体を Rust 化し1回だけ記録）を追加し、順に既定オンにした（ABI 6→10）。
+- RigCompare 10,000シード（2分割並列）: 全行 `different=0 / not-Rust=0`（split irises 249/282、hidden eyes 1,424/1,447、following hair side layers 20,000）。C 行の `mascotFace`・`matteCleanup.apply/build`・`followingHair` は各10,000、`poseSweep` 980。
+- ツール自己検査: Rust に5つの小さなバグを入れると `matteCleanup.build` 200/200、`mascotFace` 174/200、`followingHair` 200/200・200/200、`poseSweep` 9/9 で検出。
+- 10 cutouts `.arils` 10/10 一致、Quality 4組 4/4 一致、89出力 same（fallback0）、51出力 51/51 一致。
+- `rig_real`（A+B+C 全32モジュール、32 cutouts + 10 flat = 42入力）最終4行:
+  `Rust calls: downscale=84 faceEstimate=84 faceReview=186 landmarkLayout=80 layers=42 mascotFace=84 maskFusion=10 matteCleanup=20 mouthKeyforms=126 partPlan=42 poseSweep=42`
+  `moving irises: 14  hidden eyes: 2`
+  `model answers: 134  model inputs changed by Rust: 0`
+  `PASS: 42 of 42 same, fallback=0`
+
+### サイズ上限（フェーズ3で追加）
+
+| 対象 | 上限 |
+|---|---:|
+| 画像・マスク・深度（castor-rig） | 1辺 65,535、合計 `2^28` 画素（raster と同じ） |
+| 部品 / 頂点・点 / index・要素 | 65,536 / 1,048,576 / 4,194,304 |
+| 厚み行 / fill_hole 格子 | 65,535 / 65,535 |
+| rig blob / poseSweep 点 / UV | 256 MiB / 65,536 / 1,048,576 |
+| 新しい C 窓口の入力写し | すべて `try_reserve`、上限超過は INVALID_ARGUMENT、割り当て失敗は INTERNAL_ERROR |
+
+### テスト件数（フェーズ3終了時）
+
+| 対象 | `=0` | `=1` |
+|---|---:|---:|
+| Arils | 352 passed | **425 passed（known issues 0）** |
+| CastorCore | 168 passed | 168 passed |
+| CastorDesktop | 111 passed | 144 passed |
+| Mac アプリ `CastorTests` | — | 53 passed |
+| Rust `cargo test --offline --workspace` | — | **105 passed**（ffi 26、format 37、gif 3、motion 7、player 17、raster 7、rig 8） |
+| Python 4本 | 82 run / 77 passed / 5 skipped（core 26） | 同左 |
+
+Arils/CastorDesktop の Release 構成でも成功（Debug 専用 fallback テストを除く Arils 405、Desktop 140）。Xcode Release arm64 ビルド成功、strip 後に個人パスなし・`_castor_*` 105個。
+
+### 速さとメモリ（Release、nice、5回交互、負荷平均 10.33→10.50）
+
+| 画像 | `14d2755` 最速 | 今回最速 | 比 | ピーク RSS（最小） |
+|---|---:|---:|---:|---:|
+| 1024×1024 | 253.7 ms | 187.3 ms | 0.74× | 117,616 → 138,336 kB |
+| 4096×4096 | 2,094.4 ms | 1,666.2 ms | 0.80× | 1,565,600 → 1,596,448 kB（+2.0%） |
+
+出力 `.arils` は各サイズで基準と同一 SHA-256。4096 のピークメモリ +2.0% は +5% 以内。1024 の RSS 増は既存 A/B の Rust バッファ由来（C 追加分は増加なし）。zero-use（実画像の経路で0回）: `maskRefinement`、`silhouetteDepth`、`ribbonDepth`、`bindingDepth`、`pairColor`、`followingHair` は専用テスト・RigCompare で検証。
+
+### 確認していないこと・注意
+
+- Windows 実機・Windows CI、Mac 画面での目視、Intel Mac、本人の実設定/保存データは未確認（push なし）。
+- Xcode の素の Release バイナリはリンカーが静的アーカイブ member の絶対パスを含むため、配布時と同じ strip 後に個人パスなしを確認した。
+- `lipSyncAnalyzer` / `lipSyncTimeline` は Accelerate との差 0.0000028 のため既定オフのまま（フェーズ3の対象外）。
+- `docs/RUST_MIGRATION.md` の旧フェーズ3注意（layers の失敗、`layers_get` の空層、HoleFiller 無言リターン）は本フェーズで解消済み。
 
 ## 11/29 の計測結果とわかったこと
 
