@@ -491,4 +491,18 @@ private func mutatedArchive(_ base: Data, _ rng: inout MutationLCG) -> Data {
     #expect(RustArchiveReader.decode(blob: badIndex, input: data, accepting: .any) == nil)
 }
 
+@Test func rustArchiveReadPreservesLeadingBOMInStrings() throws {
+    // A string beginning with U+FEFF must keep that character after the Rust
+    // blob round trip, exactly as Swift's PropertyListDecoder does.
+    var archive = try AvatarArchive(data: try archiveReadFixtureData("small-std.arils"), backend: .swift)
+    let originalID = archive.rig.parts[0].id
+    let bomID = "\u{FEFF}" + originalID
+    archive.rig.parts[0].id = bomID
+    let data = try archive.data()
+    let swift = try AvatarArchive(data: data, backend: .swift)
+    let rust = try AvatarArchive(data: data, backend: .rust)
+    #expect(swift.rig.parts[0].id == bomID)
+    #expect(rust.rig.parts[0].id == bomID)
+    #expect(archiveReadCanonicalDump(.standard(swift)) == archiveReadCanonicalDump(.standard(rust)))
+}
 #endif

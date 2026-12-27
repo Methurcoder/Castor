@@ -525,7 +525,7 @@ private struct BlobReader {
         guard let length = u32().map({ Int($0) }), length <= remaining else { return nil }
         let slice = bytes[offset..<(offset + length)]
         offset += length
-        return String(bytes: slice, encoding: .utf8)
+        return String(decoding: slice, as: UTF8.self)
     }
 
     mutating func count(minElementBytes: Int) -> Int? {

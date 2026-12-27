@@ -348,7 +348,7 @@ private struct SavedPetBlobReader {
         }
         let slice = bytes[offset..<(offset + length)]
         offset += length
-        return String(bytes: slice, encoding: .utf8)
+        return String(decoding: slice, as: UTF8.self)
     }
 
     mutating func data() -> Data? {

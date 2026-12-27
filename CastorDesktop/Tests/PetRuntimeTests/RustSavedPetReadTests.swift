@@ -837,4 +837,17 @@ enum RustSavedPetReadPetSourceCases {
     #endif
 }
 
+@Test func rustSavedPetReadPreservesLeadingBOMInStrings() throws {
+    let raw = try savedPetFixture("small-mac.json")
+    var object = try #require(JSONSerialization.jsonObject(with: raw) as? [String: Any])
+    var document = try #require(object["document"] as? [String: Any])
+    let bomName = "\u{FEFF}絵"
+    document["imageName"] = bomName
+    object["document"] = document
+    let data = try JSONSerialization.data(withJSONObject: object)
+    let swift = try #require(swiftStrictSavedPet(data))
+    let rust = try #require(rustStrictSavedPet(data))
+    #expect(swift.document?.imageName == bomName)
+    #expect(rust.document?.imageName == bomName)
+}
 #endif
