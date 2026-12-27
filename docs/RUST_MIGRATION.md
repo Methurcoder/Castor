@@ -136,39 +136,46 @@ OS 固有の薄いアダプタを残して、段階的に Rust へ移す。11/11
 - 基準データの計測で、Swift フォールバックの GIF writer が `enum` の中に入ったことでフレームごとに `Data` のコピー（COW）が起き、
   00040 の GIF でメモリが約30MB増えていたのを見つけた。writer をクラスで包んで元の in-place 追記に戻した（一致テストは通ったままなので、比較テストだけでは見えなかった）。
 
-### モジュールの一致表（`CASTOR_RUST_CORE=1`、比較テストは明示的に `.swift` と `.rust` を指定）
+### モジュールの一致表（フェーズ0の表をフェーズ1の指示書の4条件で見直した）
+
+「一致」と書いてよいのは、次の4つを**全部**満たしたときだけ。1つでも欠けたら「範囲不足」と書く。
+
+1. 比較テストの見本に、指示書3章の「見本に入れるもの」（目・頭の向き・つかむ・部品の種類・描き方・おかしな入力・時間）が全部入っている
+2. 実際の絵10枚で、その部品だけを Rust にした出力が、全部オフと同じ
+3. 動く場面（GIF・つまむ・なでる）でも同じ
+4. **Rust が本当に動いた記録がある**（黙って Swift に戻っていない）
 
 | モジュール | 状態 | 比較テスト | 内容 |
 |---|---|---|---|
-| `spring` | 一致 | `ArilsCoreTests/RustSpringParityTests` | ビット一致 |
-| `sway` | 一致 | `ArilsMotionTests/RustSwayParityTests` | ビット一致（tilt と重力は Swift 側で drive に載せて Rust の積分へ渡す） |
-| `motion` | 不一致・範囲不足 | `ArilsMotionTests/RustMotionParityTests`（3件、known issue 7） | Rust は 70e21fa のまま: `TugLayer`、`BlinkFade`、新しい揺れの重力、層の順序が無い。比較入力にも `tug` が無い |
-| `lipSyncAnalyzer` | 一致 | `ArilsMotionTests/RustLipSyncParityTests` | ビット一致（非有限値は先に 0 にしてから渡す） |
-| `lipSyncTimeline` | 一致 | `ArilsMotionTests/RustLipSyncParityTests` | 一致 |
-| `deformation` | 一致（範囲不足） | `ArilsRigTests/RustDeformationParityTests` | 既存の全 op でビット一致。基準側で増えた `clothPinch` は Rust に無く、そのリグは Swift へフォールバックする（比較外） |
-| `raster` | 一致 | `PetRuntimeTests/RustRasterParityTests` | 平ら・深度ありの両方で BGRA バイト一致 |
-| `gif` | 一致 | `PetRuntimeTests/GIFClipTests` | GIF バイト一致 |
-| `subjectMask` | 一致 | `ArilsRigTests/RustSubjectMaskParityTests` | バイト・ビット一致 |
-| `maskRefinement` | 一致 | `ArilsRigTests/RustMaskRefinementParityTests` | ビット一致 |
-| `maskFusion` | 一致 | `ArilsRigTests/RustMaskFusionParityTests` | ビット一致 |
-| `subjectCandidates` | 一致 | `ArilsRigTests/RustMaskFusionParityTests` | 一致 |
-| `downscale` | 一致 | `ArilsRigTests/RustFaceReviewParityTests` | バイト一致 |
-| `holeFiller` | 一致 | `ArilsRigTests/RustHoleFillerParityTests` | バイト一致（5ケース） |
-| `layers` | 不一致（基準側に増えた機能） | `ArilsRigTests/RustLayerExtractionParityTests`（known issue 6） | 本体の backing が `SideHairRegion.subjectBlur` に変わったこと、`mouthCavity` と瞳孔分割が Rust に無い。occlusion repair mask は一致 |
-| `mouthKeyforms` | 不一致（基準側に増えた機能） | `ArilsRigTests/RustPlanBindingParityTests.rustAndSwiftMouthKeyformsMatch`（known issue 6） | Rust は古い5ポーズの口。基準側は描かれた口を静止時に保つ形＋口内レイヤー |
-| `partPlan` | 不一致（基準側に増えた機能） | `ArilsRigTests/RustPlanBindingParityTests.rustAndSwiftPlanningMatches`（known issue 6） | 基準側で増えた頭頂への切り出し延長、口ボックスの縮小、hidden eye の引き継ぎが Rust に無い |
-| `silhouetteDepth` | 一致 | `ArilsRigTests/RustDepthParityTests` | ビット一致 |
-| `ribbonDepth` | 一致 | `ArilsRigTests/RustDepthParityTests` | ビット一致（診断値も一致） |
-| `bindingDepth` | 一致 | `ArilsRigTests/RustPlanBindingParityTests.rustAndSwiftDepthRigBindingsMatch` | 一致 |
-| `integrity` | 一致（範囲不足） | `ArilsRigTests/RustIntegrityParityTests` | 通常の有限頂点で一致。基準側で増えた非有限頂点の防御は比較テストの外（Rust がエラーを返したら Swift へフォールバック） |
-| `poseSweep` | 一致 | `ArilsRigTests/RustIntegrityParityTests` | `.automatic` は変形と整合性、それぞれのモジュール設定に従う。結果一致 |
-| `faceEstimate` | 一致 | `ArilsRigTests/RustFaceEstimatorParityTests` | 一致（軸別スケールを Swift 側で修正済み） |
-| `landmarkLayout` | 不一致（基準側に増えた機能） | `ArilsRigTests/RustFaceReviewParityTests.rustAndSwiftLandmarkLayoutsMatch`（known issue 2） | 基準側の hidden eye 判定（`hiddenEyeScore` / `visibleEyeScore`）と、隠れた目の点を confidence から除く処理が Rust に無い |
-| `faceReview` | 一致 | `ArilsRigTests/RustFaceReviewParityTests` | 一致 |
-| `pairColor` | 一致 | `ArilsRigTests/RustFaceReviewParityTests` | ビット一致 |
+| `spring` | 範囲不足 | `ArilsCoreTests/RustSpringParityTests` | ビット一致の比較テストはあるが、10枚・動く場面・動作記録はフェーズ1で確認する |
+| `sway` | 範囲不足 | `ArilsMotionTests/RustSwayParityTests` | ビット一致の比較テストはある（tilt と重力は Swift 側で drive に載せる）。10枚・動く場面・動作記録はフェーズ1で確認する |
+| `motion` | 不一致 | `ArilsMotionTests/RustMotionParityTests`（3件、known issue 7） | Rust は 70e21fa のまま: `TugLayer`、`BlinkFade`、新しい揺れの重力、層の順序が無い。比較入力にも `tug` が無い |
+| `lipSyncAnalyzer` | 範囲不足 | `ArilsMotionTests/RustLipSyncParityTests` | 一致しているのは Windows 用の portable 計算とだけ。Mac が今使う Accelerate の計算とは `form` が最大 0.0000028 違う。既定オンは未承認 |
+| `lipSyncTimeline` | 範囲不足 | `ArilsMotionTests/RustLipSyncParityTests` | 同上（Accelerate の計算とは最大 0.0000028 違う）。既定オンは未承認 |
+| `deformation` | 不一致（範囲不足） | `ArilsRigTests/RustDeformationParityTests` | 既存の op の比較テストはビット一致だが、`clothPinch` を持つリグでは Swift に戻る。10枚・動く場面・動作記録も未確認 |
+| `raster` | 不一致 | `PetRuntimeTests/RustRasterParityTests` | オンにすると3つ変わる: ①閉じかけた目が薄くならない（10枚中10枚で違う）②つかむ操作が反応しない ③つまんだ絵の細かい網と陰影が出ない。Mac アプリでは使わない（Windows の `CastorPet` と開発用ツールだけ） |
+| `gif` | 範囲不足 | `PetRuntimeTests/GIFClipTests` | GIF バイト一致の比較テストはあるが、10枚・動く場面・動作記録はフェーズ1で確認する。Mac アプリでは使わない（Mac の GIF は ImageIO。使うのは Windows の `CastorPet` と開発用ツールだけ） |
+| `subjectMask` | 範囲不足 | `ArilsRigTests/RustSubjectMaskParityTests` | 比較テストは一致。4条件（10枚・動く場面・動作記録）は未確認（フェーズ3） |
+| `maskRefinement` | 範囲不足 | `ArilsRigTests/RustMaskRefinementParityTests` | 同上（フェーズ3） |
+| `maskFusion` | 範囲不足 | `ArilsRigTests/RustMaskFusionParityTests` | 同上（フェーズ3） |
+| `subjectCandidates` | 範囲不足 | `ArilsRigTests/RustMaskFusionParityTests` | 同上（フェーズ3） |
+| `downscale` | 範囲不足 | `ArilsRigTests/RustFaceReviewParityTests` | 同上（フェーズ3） |
+| `holeFiller` | 範囲不足 | `ArilsRigTests/RustHoleFillerParityTests` | 比較テストは一致（5ケース）。4条件は未確認（フェーズ3） |
+| `layers` | 不一致 | `ArilsRigTests/RustLayerExtractionParityTests`（known issue 6） | オンにすると10枚中10枚でキャラクターの作成が失敗する（大きさ0の口の中の絵を作るため）。`castor_rig_layers_get` が失敗しても Swift に戻らず空の層になる。`mouthCavity` と瞳孔分割も Rust に無い |
+| `mouthKeyforms` | 不一致 | `ArilsRigTests/RustPlanBindingParityTests.rustAndSwiftMouthKeyformsMatch`（known issue 6） | Rust は古い5ポーズの口。基準側は描かれた口を静止時に保つ形＋口内レイヤー |
+| `partPlan` | 不一致 | `ArilsRigTests/RustPlanBindingParityTests.rustAndSwiftPlanningMatches`（known issue 6） | 基準側で増えた頭頂への切り出し延長、口ボックスの縮小、hidden eye の引き継ぎが Rust に無い |
+| `silhouetteDepth` | 範囲不足 | `ArilsRigTests/RustDepthParityTests` | 比較テストは一致。4条件は未確認（フェーズ3） |
+| `ribbonDepth` | 範囲不足 | `ArilsRigTests/RustDepthParityTests` | 比較テストは一致（診断値も）。4条件は未確認（フェーズ3） |
+| `bindingDepth` | 範囲不足 | `ArilsRigTests/RustPlanBindingParityTests.rustAndSwiftDepthRigBindingsMatch` | 比較テストは一致。4条件は未確認（フェーズ3） |
+| `integrity` | 範囲不足 | `ArilsRigTests/RustIntegrityParityTests` | 通常の有限頂点の比較テストは一致。非有限頂点の防御は比較テストの外。4条件は未確認（フェーズ3） |
+| `poseSweep` | 範囲不足 | `ArilsRigTests/RustIntegrityParityTests` | 比較テストは一致。4条件は未確認（フェーズ3） |
+| `faceEstimate` | 範囲不足 | `ArilsRigTests/RustFaceEstimatorParityTests` | 比較テストは一致（軸別スケールを Swift 側で修正済み）。4条件は未確認（フェーズ3） |
+| `landmarkLayout` | 不一致 | `ArilsRigTests/RustFaceReviewParityTests.rustAndSwiftLandmarkLayoutsMatch`（known issue 2） | 基準側の hidden eye 判定（`hiddenEyeScore` / `visibleEyeScore`）と、隠れた目の点を confidence から除く処理が Rust に無い |
+| `faceReview` | 範囲不足 | `ArilsRigTests/RustFaceReviewParityTests` | 比較テストは一致。4条件は未確認（フェーズ3） |
+| `pairColor` | 範囲不足 | `ArilsRigTests/RustFaceReviewParityTests` | 比較テストは一致。4条件は未確認（フェーズ3） |
 
-`withKnownIssue` は 7 テスト・27 件（motion 3件で7、layers 1件で6、mouthKeyforms 1件で6、partPlan 1件で6、landmarkLayout 1件で2）。
-どれもフェーズ0では直していない。
+フェーズ0で残した `withKnownIssue` は 7 テスト・27 件（motion 3件で7、layers 1件で6、mouthKeyforms 1件で6、partPlan 1件で6、landmarkLayout 1件で2）。
+この時点ではどれも直していない。フェーズ1の終了時の表は、この文書のフェーズ1の節に更新する。
 
 ### 合格条件の結果
 
