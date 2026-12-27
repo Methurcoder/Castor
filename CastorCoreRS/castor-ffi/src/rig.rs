@@ -1279,7 +1279,8 @@ crate::castor_ffi! {
 
 crate::castor_ffi! {
     /// AnimeLandmarkLayout.layout for the chosen detection: `bbox` 4 doubles,
-    /// `points` 28 (x, y, score) triples. Writes 16 rect doubles and confidence.
+    /// `points` 28 (x, y, score) triples. Writes 16 rect doubles, confidence,
+    /// `out_found` and `out_hidden` (bit 0 left eye, bit 1 right eye).
     fn castor_rig_landmark_layout(
         width: f64,
         height: f64,
@@ -1288,8 +1289,11 @@ crate::castor_ffi! {
         out_rects: *mut f64,
         out_confidence: *mut f32,
         out_found: *mut u8,
+        out_hidden: *mut u8,
     ) -> i32 {
-        if bbox.is_null() || points.is_null() || out_rects.is_null() || out_confidence.is_null() || out_found.is_null() {
+        if bbox.is_null() || points.is_null() || out_rects.is_null() || out_confidence.is_null()
+            || out_found.is_null() || out_hidden.is_null()
+        {
             return CASTOR_INVALID_ARGUMENT;
         }
         let b = slice::from_raw_parts(bbox, 4);
@@ -1299,6 +1303,11 @@ crate::castor_ffi! {
             return CASTOR_INTERNAL_ERROR;
         }
         for c in slice::from_raw_parts(points, point_count).chunks(3) {
+            // Non-finite scores are rejected so the Swift wrapper falls back to
+            // the reference implementation instead of guessing its NaN order.
+            if !c[2].is_finite() {
+                return CASTOR_INVALID_ARGUMENT;
+            }
             p.push([c[0], c[1], c[2]]);
         }
         match review::landmark_layout(width, height, [b[0], b[1], b[2], b[3]], &p) {
@@ -1309,6 +1318,7 @@ crate::castor_ffi! {
                 }
                 *out_confidence = l.confidence;
                 *out_found = 1;
+                *out_hidden = (l.eye_left_hidden as u8) | ((l.eye_right_hidden as u8) << 1);
             }
             None => *out_found = 0,
         }

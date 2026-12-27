@@ -158,8 +158,8 @@ fn minimal_rig_blob() -> Vec<u8> {
 // --------------------------------------------------------------- tests ---
 
 #[test]
-fn abi_version_is_two() {
-    assert_eq!(unsafe { castor_core_abi_version() }, 2);
+fn abi_version_is_three() {
+    assert_eq!(unsafe { castor_core_abi_version() }, 3);
 }
 
 #[test]

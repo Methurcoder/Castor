@@ -69,41 +69,36 @@ private func noiseBitmap(width: Int, height: Int, seed: UInt64) -> Bitmap {
 }
 
 @Test func rustAndSwiftLandmarkLayoutsMatch() {
-    // Phase 0 parity: base 14d2755 added hidden-eye handling and excludes
-    // hidden-eye landmarks from confidence; castor-rig still averages all
-    // 28 landmarks and returns every landmark pair (phase 3 catches up).
-    withKnownIssue("Rust landmark layout is the 70e21fa version: no hidden-eye handling or confidence exclusion") {
-        var random = ReviewRandom(state: 29)
-        var found = 0
-        for trial in 0..<800 {
-            let x1 = random.range(-80, 400), y1 = random.range(-80, 400)
-            let size = random.range(trial % 13 == 0 ? 0 : 2, 260)
-            var keypoints: [[CGFloat]] = []
-            for index in 0..<AnimeLandmarkLayout.Landmarks.count {
-                let x = x1 + random.range(-0.1, 1.1) * size, y = y1 + random.range(-0.1, 1.1) * size
-                switch (trial % 17, index) {
-                case (3, 5): keypoints.append([.nan, y])
-                case (5, _): keypoints.append([x, y])
-                case (7, 13): keypoints.append([x, y, 0.4, 9])
-                case (9, 20): keypoints.append([x, y, 1, 1, 1])
-                default: keypoints.append([x, y, random.range(-0.2, 1.1)])
-                }
+    var random = ReviewRandom(state: 29)
+    var found = 0
+    for trial in 0..<800 {
+        let x1 = random.range(-80, 400), y1 = random.range(-80, 400)
+        let size = random.range(trial % 13 == 0 ? 0 : 2, 260)
+        var keypoints: [[CGFloat]] = []
+        for index in 0..<AnimeLandmarkLayout.Landmarks.count {
+            let x = x1 + random.range(-0.1, 1.1) * size, y = y1 + random.range(-0.1, 1.1) * size
+            switch (trial % 17, index) {
+            case (3, 5): keypoints.append([.nan, y])
+            case (5, _): keypoints.append([x, y])
+            case (7, 13): keypoints.append([x, y, 0.4, 9])
+            case (9, 20): keypoints.append([x, y, 1, 1, 1])
+            default: keypoints.append([x, y, random.range(-0.2, 1.1)])
             }
-            if trial % 19 == 0 { keypoints[24] = [keypoints[24][0], keypoints[25][1], 0.9] }
-            let detections = [
-                AnimeLandmarkLayout.Detection(bbox: [x1, y1, x1 + size, y1 + size * random.range(0.6, 1.3)],
-                                              score: Float(random.range(0, 1)), keypoints: keypoints),
-                AnimeLandmarkLayout.Detection(bbox: [0, 0, 10], score: 0.2, keypoints: keypoints),
-            ]
-            let width = CGFloat(random.range(trial % 23 == 0 ? -1 : 1, 600)), height = CGFloat(random.range(1, 600))
-            let minimum = Float(random.range(0, 0.6))
-            let a = AnimeLandmarkLayout.layout(width: width, height: height, faces: detections, minimumDetectionScore: minimum, backend: .swift)
-            let b = AnimeLandmarkLayout.layout(width: width, height: height, faces: detections, minimumDetectionScore: minimum, backend: .rust)
-            #expect(a == b)
-            if let a, let b { #expect(a.confidence.bitPattern == b.confidence.bitPattern); found += 1 }
         }
-        #expect(found > 100)
+        if trial % 19 == 0 { keypoints[24] = [keypoints[24][0], keypoints[25][1], 0.9] }
+        let detections = [
+            AnimeLandmarkLayout.Detection(bbox: [x1, y1, x1 + size, y1 + size * random.range(0.6, 1.3)],
+                                          score: Float(random.range(0, 1)), keypoints: keypoints),
+            AnimeLandmarkLayout.Detection(bbox: [0, 0, 10], score: 0.2, keypoints: keypoints),
+        ]
+        let width = CGFloat(random.range(trial % 23 == 0 ? -1 : 1, 600)), height = CGFloat(random.range(1, 600))
+        let minimum = Float(random.range(0, 0.6))
+        let a = AnimeLandmarkLayout.layout(width: width, height: height, faces: detections, minimumDetectionScore: minimum, backend: .swift)
+        let b = AnimeLandmarkLayout.layout(width: width, height: height, faces: detections, minimumDetectionScore: minimum, backend: .rust)
+        #expect(a == b)
+        if let a, let b { #expect(a.confidence.bitPattern == b.confidence.bitPattern); found += 1 }
     }
+    #expect(found > 100)
 }
 
 @Test func rustAndSwiftAreaDownscalesMatch() {

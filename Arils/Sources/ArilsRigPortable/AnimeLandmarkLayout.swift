@@ -126,12 +126,13 @@ public enum AnimeLandmarkLayout {
             var rects = [Double](repeating: 0, count: 16)
             var confidence: Float = 0
             var found: UInt8 = 0
+            var hidden: UInt8 = 0
             let status = rustRigStatus(.landmarkLayout) {
                 bbox.withUnsafeBufferPointer { b in
                     flat.withUnsafeBufferPointer { p in
                         rects.withUnsafeMutableBufferPointer { r in
                             castor_rig_landmark_layout(Double(width), Double(height), b.baseAddress, p.baseAddress,
-                                                       r.baseAddress, &confidence, &found)
+                                                       r.baseAddress, &confidence, &found, &hidden)
                         }
                     }
                 }
@@ -145,11 +146,15 @@ public enum AnimeLandmarkLayout {
                 func point(_ index: Int) -> CGPoint {
                     CGPoint(x: face.keypoints[index][0], y: face.keypoints[index][1])
                 }
+                let leftHidden = hidden & 1 != 0
+                let rightHidden = hidden & 2 != 0
                 return FaceLayout(
                     headRect: rect(0), eyeLeftRect: rect(1), eyeRightRect: rect(2), mouthRect: rect(3),
                     confidence: confidence,
-                    eyeLeftLandmarks: Landmarks.eyeLeft.map(point),
-                    eyeRightLandmarks: Landmarks.eyeRight.map(point)
+                    eyeLeftLandmarks: leftHidden ? [] : Landmarks.eyeLeft.map(point),
+                    eyeRightLandmarks: rightHidden ? [] : Landmarks.eyeRight.map(point),
+                    eyeLeftHidden: leftHidden,
+                    eyeRightHidden: rightHidden
                 )
             }
             RustCoreActivity.recordFallback(.landmarkLayout)

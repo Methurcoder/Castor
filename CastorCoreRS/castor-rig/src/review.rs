@@ -2,7 +2,7 @@
 //! `FaceLayoutReviewer.review` and `AnimeLandmarkLayout.layout`
 //! (ArilsRigPortable). Every comparison keeps Swift's `min`/`max` order.
 
-use crate::image::{dmax, smax, smin, Bitmap, FloatPlane, Rect};
+use crate::image::{alloc_with_capacity, dmax, smax, smin, Bitmap, FloatPlane, Rect};
 
 pub const HISTOGRAM_BINS: usize = 64;
 
@@ -163,6 +163,22 @@ pub const LANDMARK_COUNT: usize = 28;
 pub struct LandmarkLayout {
     pub rects: [Rect; 4],
     pub confidence: f32,
+    pub eye_left_hidden: bool,
+    pub eye_right_hidden: bool,
+}
+
+pub const HIDDEN_EYE_SCORE: f32 = 0.72;
+pub const VISIBLE_EYE_SCORE: f32 = 0.85;
+
+/// `AnimeLandmarkLayout.hiddenEye(leftEyeScore:rightEyeScore:)`.
+pub fn hidden_eye(left: f32, right: f32) -> (bool, bool) {
+    if left < HIDDEN_EYE_SCORE && right >= VISIBLE_EYE_SCORE {
+        return (true, false);
+    }
+    if right < HIDDEN_EYE_SCORE && left >= VISIBLE_EYE_SCORE {
+        return (false, true);
+    }
+    (false, false)
 }
 
 /// `points` are 28 `(x, y, score)` triples of the chosen detection, the score
@@ -190,18 +206,43 @@ pub fn landmark_layout(width: f64, height: f64, bbox: [f64; 4], points: &[[f64; 
     if !(head.width() > 1.0 && head.height() > 1.0) {
         return None;
     }
-    let scores: Vec<f32> = points.iter().map(|p| p[2] as f32).collect();
-    let mut sum = 0f32;
-    for s in &scores {
-        sum += *s;
+    let mut scores: Vec<f32> = alloc_with_capacity(LANDMARK_COUNT);
+    for p in points {
+        scores.push(p[2] as f32);
     }
-    let landmark_score = sum / LANDMARK_COUNT as f32;
-    let mut weakest = scores[0];
-    for s in &scores[1..] {
-        if *s < weakest {
-            weakest = *s;
+    let mut left_sum = 0f32;
+    for s in &scores[11..=16] {
+        left_sum += *s;
+    }
+    let mut right_sum = 0f32;
+    for s in &scores[17..=22] {
+        right_sum += *s;
+    }
+    let (hidden_left, hidden_right) = hidden_eye(left_sum / 6.0, right_sum / 6.0);
+    let hidden_range = if hidden_left {
+        Some(11..=16)
+    } else if hidden_right {
+        Some(17..=22)
+    } else {
+        None
+    };
+    let mut landmark_sum = 0f32;
+    let mut read_count = 0f32;
+    let mut weakest = f32::INFINITY;
+    for (index, score) in scores.iter().enumerate() {
+        if hidden_range.as_ref().is_some_and(|range| range.contains(&index)) {
+            continue;
+        }
+        landmark_sum += *score;
+        read_count += 1.0;
+        if *score < weakest {
+            weakest = *score;
         }
     }
+    if read_count == 0.0 {
+        weakest = 0.0;
+    }
+    let landmark_score = landmark_sum / read_count;
     let quality = 0.45 + 0.35 * smin(smax((landmark_score - 0.5) / 0.5, 0.0), 1.0)
         + 0.10 * smin(smax((weakest - 0.3) / 0.7, 0.0), 1.0);
     Some(LandmarkLayout {
@@ -212,6 +253,8 @@ pub fn landmark_layout(width: f64, height: f64, bbox: [f64; 4], points: &[[f64; 
             MOUTH.apply(&hull(24, 27)).intersection(&bounds),
         ],
         confidence: smin(smax(quality, 0.0), 1.0),
+        eye_left_hidden: hidden_left,
+        eye_right_hidden: hidden_right,
     })
 }
 

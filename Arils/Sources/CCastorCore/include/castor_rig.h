@@ -196,9 +196,12 @@ int32_t castor_rig_review_face_layout(const double *rects, float confidence,
                                       uint32_t *out_issues, float *out_confidence);
 
 /// AnimeLandmarkLayout.layout for the chosen detection: `bbox` x1,y1,x2,y2 and
-/// 28 (x, y, score) `points`. Writes 16 rect doubles; `out_found` 0 = nil.
+/// 28 (x, y, score) `points`. Writes 16 rect doubles, confidence, `out_found`
+/// (0 = nil) and `out_hidden` (bit 0 left eye hidden, bit 1 right eye hidden).
+/// Non-finite scores are rejected with an invalid-argument status.
 int32_t castor_rig_landmark_layout(double width, double height, const double *bbox, const double *points,
-                                   double *out_rects, float *out_confidence, uint8_t *out_found);
+                                   double *out_rects, float *out_confidence, uint8_t *out_found,
+                                   uint8_t *out_hidden);
 
 /// Bitmap.downscaled's area average: `out_pixels` holds new_width*new_height*4.
 int32_t castor_rig_area_downscale(const uint8_t *pixels, size_t pixel_length, uint32_t width, uint32_t height,
