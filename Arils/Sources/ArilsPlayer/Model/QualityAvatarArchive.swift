@@ -185,7 +185,22 @@ public struct QualityAvatarArchive: Codable, Sendable {
         return try encoder.encode(self)
     }
 
-    public init(data: Data) throws {
+    /// Decodes a Quality archive from its binary property list form. When
+    /// `archiveRead` is selected for `backend`, the Rust reader runs first; on
+    /// any Rust, FFI or decode failure the file is decoded by Swift instead
+    /// (and that Swift result or error is authoritative).
+    public init(data: Data, backend: CoreBackend = .automatic) throws {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.archiveRead) {
+            if let contents = RustArchiveReader.read(data: data, accepting: .quality),
+               case let .quality(quality) = contents {
+                RustCoreActivity.recordRust(.archiveRead)
+                self = quality
+                return
+            }
+            RustCoreActivity.recordFallback(.archiveRead)
+        }
+        #endif
         self = try PropertyListDecoder().decode(QualityAvatarArchive.self, from: data)
     }
 }

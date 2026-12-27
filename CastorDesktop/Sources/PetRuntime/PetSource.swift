@@ -1,3 +1,4 @@
+import ArilsCore
 import ArilsPlayer
 import Foundation
 import CastorCore
@@ -61,22 +62,40 @@ public enum PetSource {
         return try loadAsset(data: data)
     }
 
-    public static func loadAsset(data: Data) throws -> PetAsset {
-        if let quality = try? QualityAvatarArchive(data: data) {
+    /// True for the binary property list header (`bplist00`). XML property
+    /// lists, JSON and other files never enter the Rust archive reader.
+    private static let binaryPlistMagic = Data("bplist00".utf8)
+
+    public static func loadAsset(data: Data, backend: CoreBackend = .automatic) throws -> PetAsset {
+        if data.starts(with: binaryPlistMagic) {
+            // One Rust call decides single vs Quality; nil means Rust was not
+            // selected or failed (and already recorded a fallback).
+            if let contents = AvatarArchive.readContents(data: data, backend: backend) {
+                switch contents {
+                case let .standard(archive):
+                    return .standard(archive)
+                case let .quality(quality):
+                    return try validated(quality)
+                }
+            }
+        }
+        // Swift fallback (also the only path for non-bplist data): explicit
+        // .swift decoding so a failed Rust attempt is never retried.
+        if let quality = try? QualityAvatarArchive(data: data, backend: .swift) {
             return try validated(quality)
         }
-        if let archive = try? AvatarArchive(data: data) { return .standard(archive) }
+        if let archive = try? AvatarArchive(data: data, backend: .swift) { return .standard(archive) }
         guard let saved = try? JSONDecoder().decode(SavedPet.self, from: data) else {
             throw LoadError.unreadable("Castor JSON / Arils archiveの形式ではありません。")
         }
         // Mac prefers Quality. A broken profile must be reported, never hidden
         // by falling back to an unrelated/older single-view archive.
         if let qualityData = saved.qualityArchiveData {
-            do { return try validated(QualityAvatarArchive(data: qualityData)) }
+            do { return try validated(QualityAvatarArchive(data: qualityData, backend: .swift)) }
             catch { throw LoadError.unreadable("Quality保存データが不完全または破損しています。") }
         }
         if let archiveData = saved.arilsArchiveData {
-            guard let archive = try? AvatarArchive(data: archiveData) else {
+            guard let archive = try? AvatarArchive(data: archiveData, backend: .swift) else {
                 throw LoadError.unreadable("Arils保存データが破損しています。")
             }
             return .standard(archive)

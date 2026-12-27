@@ -4,7 +4,7 @@
 //! are part of the release static library.
 
 use super::*;
-use crate::{gif, motion, player, raster, surface};
+use crate::{format, gif, motion, player, raster, surface};
 
 // --------------------------------------------------- test-only probes ---
 
@@ -940,5 +940,90 @@ fn surface_ffi_validates_inputs_and_keeps_outputs_untouched() {
         surface::castor_surface_patch_mesh_free(&mut mesh);
         surface::castor_surface_patch_mesh_free(&mut mesh);
         assert_eq!(mesh.present, 0);
+    }
+}
+
+
+#[test]
+fn format_read_validates_arguments_and_writes_outputs_only_on_success() {
+    const STD: &[u8] = include_bytes!("../../castor-format/tests/fixtures/small-std.arils");
+    const QUALITY: &[u8] = include_bytes!("../../castor-format/tests/fixtures/small-quality.arils");
+    unsafe {
+        let mut out: *mut u8 = 0x10 as *mut u8;
+        let mut length = 0x55usize;
+
+        // Null arguments leave the outputs untouched.
+        assert_eq!(
+            format::castor_format_read_archive(std::ptr::null(), STD.len(), &mut out, &mut length),
+            format::CASTOR_FORMAT_INVALID_ARGUMENT
+        );
+        assert_eq!(out as usize, 0x10);
+        assert_eq!(length, 0x55);
+        assert_eq!(
+            format::castor_format_read_archive(STD.as_ptr(), STD.len(), std::ptr::null_mut(), &mut length),
+            format::CASTOR_FORMAT_INVALID_ARGUMENT
+        );
+        assert_eq!(length, 0x55);
+        assert_eq!(
+            format::castor_format_read_archive(STD.as_ptr(), STD.len(), &mut out, std::ptr::null_mut()),
+            format::CASTOR_FORMAT_INVALID_ARGUMENT
+        );
+        assert_eq!(out as usize, 0x10);
+
+        // Empty and garbage inputs are malformed; outputs are untouched.
+        let empty: [u8; 0] = [];
+        assert_eq!(
+            format::castor_format_read_archive(empty.as_ptr(), 0, &mut out, &mut length),
+            format::CASTOR_FORMAT_MALFORMED
+        );
+        assert_eq!((out as usize, length), (0x10, 0x55));
+        let garbage = b"not a binary plist at all";
+        assert_eq!(
+            format::castor_format_read_archive(garbage.as_ptr(), garbage.len(), &mut out, &mut length),
+            format::CASTOR_FORMAT_MALFORMED
+        );
+        assert_eq!((out as usize, length), (0x10, 0x55));
+        let truncated = &STD[..STD.len() / 2];
+        assert_eq!(
+            format::castor_format_read_archive(truncated.as_ptr(), truncated.len(), &mut out, &mut length),
+            format::CASTOR_FORMAT_MALFORMED
+        );
+        assert_eq!((out as usize, length), (0x10, 0x55));
+
+        // The input cap is checked before forming the slice: a bogus huge
+        // length over a tiny buffer is rejected without reading past it.
+        assert_eq!(
+            format::castor_format_read_archive(STD.as_ptr(), castor_format::MAX_INPUT_BYTES + 1, &mut out, &mut length),
+            format::CASTOR_FORMAT_MALFORMED
+        );
+        assert_eq!((out as usize, length), (0x10, 0x55));
+
+        // Valid standard archive.
+        let status = format::castor_format_read_archive(STD.as_ptr(), STD.len(), &mut out, &mut length);
+        assert_eq!(status, format::CASTOR_FORMAT_OK);
+        assert!(!out.is_null());
+        assert!(length > 20);
+        let blob = std::slice::from_raw_parts(out, length);
+        assert_eq!(&blob[..4], b"CFMT");
+        assert_eq!(u32::from_le_bytes(blob[4..8].try_into().unwrap()), 1);
+        assert_eq!(u32::from_le_bytes(blob[8..12].try_into().unwrap()), 0);
+        assert_eq!(u64::from_le_bytes(blob[12..20].try_into().unwrap()), STD.len() as u64);
+        format::castor_format_result_free(out, length);
+
+        // Valid Quality archive.
+        let mut out: *mut u8 = std::ptr::null_mut();
+        let mut length = 0usize;
+        let status = format::castor_format_read_archive(QUALITY.as_ptr(), QUALITY.len(), &mut out, &mut length);
+        assert_eq!(status, format::CASTOR_FORMAT_OK);
+        assert!(!out.is_null());
+        let blob = std::slice::from_raw_parts(out, length);
+        assert_eq!(&blob[..4], b"CFMT");
+        assert_eq!(u32::from_le_bytes(blob[8..12].try_into().unwrap()), 1);
+        assert_eq!(u64::from_le_bytes(blob[12..20].try_into().unwrap()), QUALITY.len() as u64);
+        format::castor_format_result_free(out, length);
+
+        // Releasing null or empty buffers is a no-op.
+        format::castor_format_result_free(std::ptr::null_mut(), 0);
+        format::castor_format_result_free(std::ptr::null_mut(), 12);
     }
 }

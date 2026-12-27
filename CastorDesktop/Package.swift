@@ -109,7 +109,7 @@ let package = Package(
         .executableTarget(name: "RandomCompare", dependencies: ["PetRuntime"]),
     ] : []) + [
         .testTarget(name: "PetRuntimeTests", dependencies: ["PetRuntime", .product(name: "ArilsPortable", package: "Arils")],
-                    swiftSettings: rustSwiftSettings),
+                    exclude: ["Fixtures"], swiftSettings: rustSwiftSettings),
     ],
     swiftLanguageModes: [.v5]
 )

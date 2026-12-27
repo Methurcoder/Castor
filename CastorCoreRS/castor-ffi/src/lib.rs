@@ -50,6 +50,7 @@ pub mod motion;
 pub mod player;
 pub mod rig;
 pub mod surface;
+pub mod format;
 
 pub const CASTOR_OK: i32 = 0;
 pub const CASTOR_INVALID_ARGUMENT: i32 = 1;

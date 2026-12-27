@@ -39,7 +39,7 @@ public enum CoreBackend: Sendable, Equatable {
 /// stays on Swift until a module is verified and added to `rustByDefault`.
 public enum CoreModule: String, CaseIterable, Sendable {
     case spring, sway, motion, lipSyncAnalyzer, lipSyncTimeline
-    case deformation, raster, gif
+    case deformation, raster, gif, archiveRead
     case surfaceGrip, surfacePatch, surfaceMotion
     case subjectMask, maskRefinement, maskFusion, subjectCandidates, downscale
     case holeFiller, layers, mouthKeyforms, partPlan

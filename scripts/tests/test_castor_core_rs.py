@@ -23,6 +23,7 @@ BUILD_SCRIPT = ROOT / "scripts" / "build-castor-core-rs.py"
 ALLOWED_PACKAGES = {
     "castor-ffi",
     "castor-gif",
+    "castor-format",
     "castor-raster",
     "castor-rig",
     "castor-motion",
@@ -210,7 +211,7 @@ class RustCoreContractTests(unittest.TestCase):
         self.assertIn("#if DEBUG || CASTOR_RUST_COMPARE", core)
         expected = {
             "spring", "sway", "motion", "lipSyncAnalyzer", "lipSyncTimeline",
-            "deformation", "raster", "gif",
+            "deformation", "raster", "gif", "archiveRead",
             "surfaceGrip", "surfacePatch", "surfaceMotion",
             "subjectMask", "maskRefinement", "maskFusion", "subjectCandidates", "downscale",
             "holeFiller", "layers", "mouthKeyforms", "partPlan",

@@ -8,6 +8,7 @@
 #include "castor_motion.h"
 #include "castor_player.h"
 #include "castor_surface.h"
+#include "castor_format.h"
 
 #define CASTOR_CORE_ABI_VERSION 2
 

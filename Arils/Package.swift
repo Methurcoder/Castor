@@ -153,7 +153,7 @@ let package = Package(
 
         .testTarget(name: "ArilsCoreTests", dependencies: ["ArilsCore"], swiftSettings: rustSwiftSettings),
         .testTarget(name: "ArilsRigTests", dependencies: ["ArilsRig", "ArilsPlayer", "ArilsRigPortable"],
-                    swiftSettings: rustSwiftSettings),
+                    exclude: ["Fixtures"], swiftSettings: rustSwiftSettings),
         .testTarget(name: "ArilsFaceInferenceTests", dependencies: ["ArilsFaceInference", "ArilsInference"]),
         .testTarget(name: "ArilsSubjectInferenceTests", dependencies: ["ArilsSubjectInference"]),
         .testTarget(name: "ArilsPartInferenceTests", dependencies: ["ArilsPartInference", "ArilsInference", "ArilsRigPortable"]),

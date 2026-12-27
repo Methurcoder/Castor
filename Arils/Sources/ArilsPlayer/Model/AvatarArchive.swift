@@ -1,4 +1,5 @@
 import Foundation
+import ArilsCore
 
 /// Persistent form of a `RiggedAvatar`: rig JSON-compatible document plus
 /// PNG-encoded textures, packed into one binary property list.
@@ -29,7 +30,22 @@ public struct AvatarArchive: Codable, Sendable {
         return try encoder.encode(self)
     }
 
-    public init(data: Data) throws {
+    /// Decodes an archive from its binary property list form. When
+    /// `archiveRead` is selected for `backend`, the Rust reader runs first; on
+    /// any Rust, FFI or decode failure the file is decoded by Swift instead
+    /// (and that Swift result or error is authoritative).
+    public init(data: Data, backend: CoreBackend = .automatic) throws {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.archiveRead) {
+            if let contents = RustArchiveReader.read(data: data, accepting: .standard),
+               case let .standard(archive) = contents {
+                RustCoreActivity.recordRust(.archiveRead)
+                self = archive
+                return
+            }
+            RustCoreActivity.recordFallback(.archiveRead)
+        }
+        #endif
         self = try PropertyListDecoder().decode(AvatarArchive.self, from: data)
     }
 

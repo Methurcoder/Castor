@@ -6,12 +6,17 @@ version = 4
 name = "castor-ffi"
 version = "0.2.0"
 dependencies = [
+ "castor-format",
  "castor-gif",
  "castor-motion",
  "castor-player",
  "castor-raster",
  "castor-rig",
 ]
+
+[[package]]
+name = "castor-format"
+version = "0.1.0"
 
 [[package]]
 name = "castor-gif"
