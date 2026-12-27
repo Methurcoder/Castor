@@ -15,6 +15,7 @@ pub enum GifError {
     InvalidFrameLength,
     InvalidPreviewLength,
     Finished,
+    OutOfMemory,
 }
 
 pub struct GifWriter {
@@ -30,6 +31,7 @@ impl GifWriter {
             return Err(GifError::InvalidDimensions);
         }
         let mut data = Vec::new();
+        data.try_reserve(32).map_err(|_| GifError::OutOfMemory)?;
         data.extend_from_slice(b"GIF89a");
         push_word(&mut data, width as u16);
         push_word(&mut data, height as u16);
@@ -73,7 +75,10 @@ impl GifWriter {
         if self.finished {
             return Err(GifError::Finished);
         }
-        let expected = self.width as usize * self.height as usize * 4;
+        let pixels = (self.width as usize)
+            .checked_mul(self.height as usize)
+            .ok_or(GifError::InvalidDimensions)?;
+        let expected = pixels.checked_mul(4).ok_or(GifError::InvalidDimensions)?;
         if bgra.len() != expected {
             return Err(GifError::InvalidFrameLength);
         }
@@ -81,7 +86,26 @@ impl GifWriter {
             return Err(GifError::InvalidPreviewLength);
         }
 
-        let (palette, indices) = quantize(bgra);
+        let (palette, indices) = quantize(bgra)?;
+        let compressed = lzw(&indices)?;
+
+        // Reserve the whole frame before mutating the writer or the preview:
+        // an allocation failure leaves both untouched and the handle usable.
+        let blocks = compressed.len() / 255 + 1;
+        let extra = 4usize
+            .saturating_add(2)
+            .saturating_add(4)
+            .saturating_add(2)
+            .saturating_add(2)
+            .saturating_add(2)
+            .saturating_add(2)
+            .saturating_add(1)
+            .saturating_add(palette.len())
+            .saturating_add(1)
+            .saturating_add(compressed.len())
+            .saturating_add(blocks)
+            .saturating_add(1);
+        self.data.try_reserve(extra).map_err(|_| GifError::OutOfMemory)?;
 
         self.data.extend_from_slice(&[0x21, 0xF9, 4, 4]); // disposal=keep; opaque
         push_word(&mut self.data, delay_centiseconds);
@@ -94,7 +118,6 @@ impl GifWriter {
         self.data.extend_from_slice(&palette);
         self.data.push(8); // LZW minimum code size
 
-        let compressed = lzw(&indices);
         for chunk in compressed.chunks(255) {
             self.data.push(chunk.len() as u8);
             self.data.extend_from_slice(chunk);
@@ -116,6 +139,7 @@ impl GifWriter {
         if self.finished {
             return Err(GifError::Finished);
         }
+        self.data.try_reserve(1).map_err(|_| GifError::OutOfMemory)?;
         self.data.push(0x3B);
         self.finished = true;
         Ok(std::mem::take(&mut self.data))
@@ -137,15 +161,24 @@ fn component(rgb: u32, axis: usize) -> i64 {
 
 /// Weighted median cut of the actual RGB colours. No coarse histogram is used,
 /// so an image with <=256 colours is preserved exactly.
-fn quantize(bgra: &[u8]) -> ([u8; 768], Vec<u8>) {
+fn quantize(bgra: &[u8]) -> Result<([u8; 768], Vec<u8>), GifError> {
+    let pixel_count = bgra.len() / 4;
     let mut count: HashMap<u32, u32> = HashMap::new();
     for i in (0..bgra.len()).step_by(4) {
-        *count.entry(color(bgra, i)).or_insert(0) += 1;
+        let key = color(bgra, i);
+        if !count.contains_key(&key) {
+            count.try_reserve(1).map_err(|_| GifError::OutOfMemory)?;
+        }
+        *count.entry(key).or_insert(0) += 1;
     }
 
-    let mut keys: Vec<u32> = count.keys().copied().collect();
+    let mut keys: Vec<u32> = Vec::new();
+    keys.try_reserve_exact(count.len()).map_err(|_| GifError::OutOfMemory)?;
+    keys.extend(count.keys().copied());
     keys.sort_unstable();
-    let mut boxes: Vec<Vec<u32>> = vec![keys];
+    let mut boxes: Vec<Vec<u32>> = Vec::new();
+    boxes.try_reserve_exact(256).map_err(|_| GifError::OutOfMemory)?;
+    boxes.push(keys);
 
     while boxes.len() < 256 {
         let mut selected: Option<usize> = None;
@@ -162,7 +195,9 @@ fn quantize(bgra: &[u8]) -> ([u8; 768], Vec<u8>) {
         }
         let Some(selected) = selected else { break };
         let (axis, _, population) = dimensions(&boxes[selected], &count);
-        let mut ordered = boxes[selected].clone();
+        let mut ordered: Vec<u32> = Vec::new();
+        ordered.try_reserve_exact(boxes[selected].len()).map_err(|_| GifError::OutOfMemory)?;
+        ordered.extend_from_slice(&boxes[selected]);
         ordered.sort_unstable_by(|a, b| {
             component(*a, axis)
                 .cmp(&component(*b, axis))
@@ -185,6 +220,7 @@ fn quantize(bgra: &[u8]) -> ([u8; 768], Vec<u8>) {
 
     let mut palette = [0u8; 768];
     let mut lookup: HashMap<u32, u8> = HashMap::new();
+    lookup.try_reserve(count.len()).map_err(|_| GifError::OutOfMemory)?;
     for (index, colors) in boxes.iter().enumerate() {
         let mut sum = [0i64; 3];
         let mut population = 0i64;
@@ -203,11 +239,12 @@ fn quantize(bgra: &[u8]) -> ([u8; 768], Vec<u8>) {
         }
     }
 
-    let indices: Vec<u8> = (0..bgra.len())
-        .step_by(4)
-        .map(|i| lookup.get(&color(bgra, i)).copied().unwrap_or(0))
-        .collect();
-    (palette, indices)
+    let mut indices: Vec<u8> = Vec::new();
+    indices.try_reserve_exact(pixel_count).map_err(|_| GifError::OutOfMemory)?;
+    for i in (0..bgra.len()).step_by(4) {
+        indices.push(lookup.get(&color(bgra, i)).copied().unwrap_or(0));
+    }
+    Ok((palette, indices))
 }
 
 fn dimensions(colors: &[u32], count: &HashMap<u32, u32>) -> (usize, i64, i64) {
@@ -289,10 +326,17 @@ impl BitWriter {
     }
 }
 
-fn lzw(indices: &[u8]) -> Vec<u8> {
+fn lzw(indices: &[u8]) -> Result<Vec<u8>, GifError> {
     let mut dictionary: HashMap<u32, u16> = HashMap::new();
+    dictionary.try_reserve(4096).map_err(|_| GifError::OutOfMemory)?;
     let mut next = 258u16;
     let mut writer = BitWriter::new();
+    // Each input symbol emits at most one code (<= 12 bits) plus occasional
+    // clear codes, so two bytes per symbol plus a small margin is an upper bound.
+    writer
+        .bytes
+        .try_reserve(indices.len().saturating_mul(2).saturating_add(16))
+        .map_err(|_| GifError::OutOfMemory)?;
 
     writer.emit(256);
     if let Some(&first) = indices.first() {
@@ -317,7 +361,7 @@ fn lzw(indices: &[u8]) -> Vec<u8> {
         writer.emit(prefix);
     }
     writer.emit(257);
-    writer.finish()
+    Ok(writer.finish())
 }
 
 #[cfg(test)]

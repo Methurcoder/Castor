@@ -42,12 +42,16 @@ crate::castor_ffi! {
         if out_writer.is_null() {
             return CASTOR_GIF_INVALID_ARGUMENT;
         }
+        if width == 0 || height == 0 || width > u16::MAX as u32 || height > u16::MAX as u32 {
+            return CASTOR_GIF_INVALID_ARGUMENT;
+        }
         match GifWriter::new(width, height) {
             Ok(writer) => {
                 let boxed = Box::new(CastorGifWriter { writer, poisoned: AtomicBool::new(false) });
                 *out_writer = Box::into_raw(boxed);
                 CASTOR_GIF_OK
             }
+            Err(GifError::OutOfMemory) => CASTOR_GIF_INTERNAL_ERROR,
             Err(_) => CASTOR_GIF_INVALID_ARGUMENT,
         }
     }
@@ -66,15 +70,21 @@ crate::castor_ffi! {
             return CASTOR_GIF_INVALID_ARGUMENT;
         }
         let handle = &mut *handle;
-        let frame = slice::from_raw_parts(bgra, length);
-        let expected = handle.writer.width() as usize * handle.writer.height() as usize * 4;
-        if preview_length < expected {
+        let Some(expected) = (handle.writer.width() as usize)
+            .checked_mul(handle.writer.height() as usize)
+            .and_then(|n| n.checked_mul(4))
+        else {
+            return CASTOR_GIF_INVALID_ARGUMENT;
+        };
+        if length != expected || preview_length < expected {
             return CASTOR_GIF_INVALID_ARGUMENT;
         }
+        let frame = slice::from_raw_parts(bgra, length);
         let preview = slice::from_raw_parts_mut(preview_out, expected);
         match handle.writer.append(frame, delay_centiseconds, preview) {
             Ok(()) => CASTOR_GIF_OK,
             Err(GifError::Finished) => CASTOR_GIF_INVALID_STATE,
+            Err(GifError::OutOfMemory) => CASTOR_GIF_INTERNAL_ERROR,
             Err(_) => CASTOR_GIF_INVALID_ARGUMENT,
         }
     }
