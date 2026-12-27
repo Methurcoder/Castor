@@ -24,6 +24,10 @@ typedef struct CastorRasterPart {
     size_t uv_count;
     const uint32_t *indices;   /* triangle list */
     size_t index_count;
+    const float *light;        /* per-vertex brightness, or NULL; when
+                                  non-NULL, light_count must equal vertex_count
+                                  or the call returns CASTOR_INVALID_ARGUMENT */
+    size_t light_count;
 } CastorRasterPart;
 
 /// Copies `width*height*4` premultiplied floats. Status codes are the
@@ -36,6 +40,11 @@ int32_t castor_raster_texture_reduced(const CastorRasterTexture *texture, uint32
                                       CastorRasterTexture **out_texture);
 int32_t castor_raster_texture_size(const CastorRasterTexture *texture,
                                    uint32_t *out_width, uint32_t *out_height);
+/// Alpha (4th component, 0...1) at normalized texture coordinates `u`, `v`
+/// (0...1): `sample(u*width - 0.5, v*height - 0.5)`. On error the output is
+/// not written.
+int32_t castor_raster_texture_alpha(const CastorRasterTexture *texture,
+                                    float u, float v, float *out_alpha);
 void castor_raster_texture_destroy(CastorRasterTexture *texture);
 
 int32_t castor_rasterizer_create(CastorRasterizer **out_rasterizer);

@@ -15,6 +15,15 @@ final class RustRaster {
     private let indices: [UInt32]
     private let spans: [String: (uvOffset: Int, uvCount: Int, indexOffset: Int, indexCount: Int)]
     private var screen: [Float] = []
+    /// Per-frame scratch for refined pinch meshes; only those parts use it.
+    private var refinedUvs: [Float] = []
+    private var refinedIndices: [UInt32] = []
+    private var refinedLight: [Float] = []
+    #if DEBUG
+    /// Test hook (Debug builds only): fail the next render once, as a caught
+    /// panic on the Rust handle would, so PetPlayer's Swift fallback runs.
+    var debugFailNextRender = false
+    #endif
 
     init?(parts: [AvatarPart]) {
         var created: OpaquePointer?
@@ -45,6 +54,17 @@ final class RustRaster {
     func hasTexture(_ id: String) -> Bool { textures[id] != nil }
     var hasAnyTexture: Bool { !textures.isEmpty }
 
+    /// Alpha at normalized texture coordinates `u`, `v` (0...1), sampled the
+    /// same way as `PetPlayer.contact` (and the rasterizer). nil when the part
+    /// has no texture or the core reports an error; the caller treats both as 0.
+    func alpha(at id: String, u: Float, v: Float) -> Float? {
+        guard let texture = textures[id] else { return nil }
+        var value: Float = 0
+        guard castor_raster_texture_alpha(texture, u, v, &value) == Int32(CASTOR_GIF_OK) else { return nil }
+        RustCoreActivity.recordRust(.raster)
+        return value
+    }
+
     /// Decodes each PNG (Swift, stb_image) and reduces it in Rust. Returns
     /// false when the core reports an error (including a caught panic); the
     /// caller then switches the player to the Swift rasterizer.
@@ -69,47 +89,86 @@ final class RustRaster {
             }
             textures[id] = reduced
         }
+        RustCoreActivity.recordRust(.raster)
         return true
     }
 
     /// Returns false when the core reports an error (including a caught panic).
-    func render(parts: [AvatarPart], projected: [String: [SIMD3<Float>]], usesDepth: Bool,
-                viewOpacity: Float, into canvas: inout PetCanvas) -> Bool {
+    func render(parts: [AvatarPart], projected: [String: [SIMD3<Float>]],
+                refined: [String: SurfacePatch.Mesh], parameters: [ParameterID: Float],
+                usesDepth: Bool, viewOpacity: Float, into canvas: inout PetCanvas) -> Bool {
+        #if DEBUG
+        if debugFailNextRender {
+            debugFailNextRender = false
+            return false
+        }
+        #endif
         screen.removeAll(keepingCapacity: true)
+        refinedUvs.removeAll(keepingCapacity: true)
+        refinedIndices.removeAll(keepingCapacity: true)
+        refinedLight.removeAll(keepingCapacity: true)
         var layout: [(texture: OpaquePointer, opacity: Float, screenOffset: Int, vertexCount: Int,
-                      uvOffset: Int, uvCount: Int, indexOffset: Int, indexCount: Int)] = []
+                      refined: Bool, uvOffset: Int, uvCount: Int, indexOffset: Int, indexCount: Int,
+                      lightOffset: Int, lightCount: Int)] = []
         for part in parts {
-            guard let texture = textures[part.id], let points = projected[part.id], let span = spans[part.id] else { continue }
-            layout.append((texture, part.opacity, screen.count / 3, points.count,
-                           span.uvOffset, span.uvCount, span.indexOffset, span.indexCount))
+            guard let texture = textures[part.id], let points = projected[part.id] else { continue }
+            let opacity = BlinkFade.opacity(base: part.opacity, parameter: BlinkFade.parameter(for: part),
+                                            parameters: parameters)
+            if let mesh = refined[part.id] {
+                layout.append((texture, opacity, screen.count / 3, points.count, true,
+                               refinedUvs.count / 2, mesh.uvs.count,
+                               refinedIndices.count, mesh.indices.count,
+                               refinedLight.count, mesh.light.count))
+                for uv in mesh.uvs { refinedUvs.append(uv.x); refinedUvs.append(uv.y) }
+                refinedIndices.append(contentsOf: mesh.indices)
+                refinedLight.append(contentsOf: mesh.light)
+            } else {
+                guard let span = spans[part.id] else { continue }
+                layout.append((texture, opacity, screen.count / 3, points.count, false,
+                               span.uvOffset, span.uvCount, span.indexOffset, span.indexCount, 0, 0))
+            }
             for p in points { screen.append(p.x); screen.append(p.y); screen.append(p.z) }
         }
         let width = canvas.width, height = canvas.height
         let status: Int32 = screen.withUnsafeBufferPointer { screenBuffer in
             uvs.withUnsafeBufferPointer { uvBuffer in
                 indices.withUnsafeBufferPointer { indexBuffer in
-                    let rasterParts = layout.map { item in
-                        CastorRasterPart(
-                            texture: item.texture,
-                            opacity: item.opacity,
-                            screen_xyz: screenBuffer.baseAddress.map { $0 + item.screenOffset * 3 },
-                            vertex_count: item.vertexCount,
-                            uvs: uvBuffer.baseAddress.map { $0 + item.uvOffset * 2 },
-                            uv_count: item.uvCount,
-                            indices: indexBuffer.baseAddress.map { $0 + item.indexOffset },
-                            index_count: item.indexCount
-                        )
-                    }
-                    return rasterParts.withUnsafeBufferPointer { partBuffer in
-                        canvas.bgra.withUnsafeMutableBufferPointer { out in
-                            castor_rasterizer_render(
-                                rasterizer, UInt32(width), UInt32(height),
-                                partBuffer.baseAddress, partBuffer.count,
-                                usesDepth ? 1 : 0, viewOpacity,
-                                RenderProjectionContract.opaqueAlphaThreshold,
-                                RenderProjectionContract.minimumVisibleAlpha,
-                                out.baseAddress, out.count
-                            )
+                    refinedUvs.withUnsafeBufferPointer { refinedUvBuffer in
+                        refinedIndices.withUnsafeBufferPointer { refinedIndexBuffer in
+                            refinedLight.withUnsafeBufferPointer { refinedLightBuffer in
+                                let screenBase = screenBuffer.baseAddress
+                                let uvBase = uvBuffer.baseAddress
+                                let indexBase = indexBuffer.baseAddress
+                                let refinedUvBase = refinedUvBuffer.baseAddress
+                                let refinedIndexBase = refinedIndexBuffer.baseAddress
+                                let refinedLightBase = refinedLightBuffer.baseAddress
+                                let rasterParts = layout.map { item in
+                                    CastorRasterPart(
+                                        texture: item.texture,
+                                        opacity: item.opacity,
+                                        screen_xyz: screenBase.map { $0 + item.screenOffset * 3 },
+                                        vertex_count: item.vertexCount,
+                                        uvs: (item.refined ? refinedUvBase : uvBase).map { $0 + item.uvOffset * 2 },
+                                        uv_count: item.uvCount,
+                                        indices: (item.refined ? refinedIndexBase : indexBase).map { $0 + item.indexOffset },
+                                        index_count: item.indexCount,
+                                        light: item.refined ? refinedLightBase.map { $0 + item.lightOffset } : nil,
+                                        light_count: item.refined ? item.lightCount : 0
+                                    )
+                                }
+                                return rasterParts.withUnsafeBufferPointer { partBuffer in
+                                    canvas.bgra.withUnsafeMutableBufferPointer { out in
+                                        castor_rasterizer_render(
+                                            rasterizer, UInt32(width), UInt32(height),
+                                            partBuffer.baseAddress, partBuffer.count,
+                                            usesDepth ? 1 : 0, viewOpacity,
+                                            RenderProjectionContract.opaqueAlphaThreshold,
+                                            RenderProjectionContract.minimumVisibleAlpha,
+                                            out.baseAddress, out.count
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -119,6 +178,7 @@ final class RustRaster {
             for i in canvas.bgra.indices { canvas.bgra[i] = 0 }
             return false
         }
+        RustCoreActivity.recordRust(.raster)
         return true
     }
 }

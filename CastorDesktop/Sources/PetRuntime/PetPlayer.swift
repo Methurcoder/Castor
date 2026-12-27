@@ -120,7 +120,10 @@ public final class PetPlayer {
             ?? CGRect(x: 0, y: 0, width: rig.imageWidth, height: rig.imageHeight / 3)
         self.rasterBackend = rasterBackend
         #if CASTOR_RUST_CORE
-        if rasterBackend.runsRust(.raster) { rust = RustRaster(parts: drawOrder) }
+        if rasterBackend.runsRust(.raster) {
+            rust = RustRaster(parts: drawOrder)
+            if rust == nil { RustCoreActivity.recordFallback(.raster) }
+        }
         #endif
     }
 
@@ -177,6 +180,14 @@ public final class PetPlayer {
     private func contact(at point: SIMD2<Float>, width: Int, height: Int) -> SurfaceGrip? {
         let image = imagePoint(point, canvasWidth: width, canvasHeight: height)
         prepareTextures(scale: placement(canvasWidth: width, canvasHeight: height).scale)
+        #if CASTOR_RUST_CORE
+        if let rust {
+            return SurfaceGrip.hit(rig: rig, vertices: evaluator.evaluate(parameters: lastParameters),
+                                   parameters: lastParameters, pose: surface.pose, at: image) { id, uv in
+                rust.alpha(at: id, u: uv.x, v: uv.y) ?? 0
+            }
+        }
+        #endif
         return SurfaceGrip.hit(rig: rig, vertices: evaluator.evaluate(parameters: lastParameters),
                                parameters: lastParameters, pose: surface.pose, at: image) { id, uv in
             guard let texture = textures[id] else { return 0 }
@@ -272,7 +283,8 @@ public final class PetPlayer {
         let viewOpacity = opacity.isFinite ? min(max(opacity, 0), 1) : 1
         #if CASTOR_RUST_CORE
         if let rust {
-            if rust.render(parts: drawableParts, projected: projected, usesDepth: usesDepth,
+            if rust.render(parts: drawableParts, projected: projected, refined: refined,
+                           parameters: parameters, usesDepth: usesDepth,
                            viewOpacity: viewOpacity, into: &canvas) {
                 return
             }
@@ -281,6 +293,7 @@ public final class PetPlayer {
             // textures were reduced inside the Rust rasterizer, so rebuild the
             // Swift copies at the current scale first.
             self.rust = nil
+            RustCoreActivity.recordFallback(.raster)
             loadSwiftTextures(factor: textureScaleBucket)
             #if canImport(OSLog)
             petRasterLogger.notice("Rust rasterizer failed; switching this player to the Swift implementation")
@@ -315,6 +328,16 @@ public final class PetPlayer {
         }
     }
 
+    #if DEBUG
+    /// Test hook (Debug builds only): make this player's next Rust render fail
+    /// once, so the Swift continuation can be tested without shared state.
+    func debugFailNextRustRender() {
+        #if CASTOR_RUST_CORE
+        rust?.debugFailNextRender = true
+        #endif
+    }
+    #endif
+
     /// Decodes the PNGs once per display scale, reduced so a texel is about
     /// half a screen pixel (sharp, without shimmer).
     private func prepareTextures(scale: Float) {
@@ -330,6 +353,7 @@ public final class PetPlayer {
             // Rust failed (panic reported as an error): switch this player to
             // Swift for the rest of its lifetime.
             self.rust = nil
+            RustCoreActivity.recordFallback(.raster)
             #if canImport(OSLog)
             petRasterLogger.notice("Rust rasterizer failed while preparing textures; switching this player to the Swift implementation")
             #endif
@@ -345,13 +369,6 @@ public final class PetPlayer {
         for (id, png) in pngs {
             textures[id] = PetTexture(png: png)?.reduced(by: factor)
         }
-    }
-
-    private var hasPreparedTextures: Bool {
-        #if CASTOR_RUST_CORE
-        if let rust { return rust.hasAnyTexture }
-        #endif
-        return !textures.isEmpty
     }
 
     private func hasTexture(_ id: String) -> Bool {

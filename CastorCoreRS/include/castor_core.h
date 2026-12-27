@@ -8,7 +8,7 @@
 #include "castor_motion.h"
 #include "castor_player.h"
 
-#define CASTOR_CORE_ABI_VERSION 1
+#define CASTOR_CORE_ABI_VERSION 2
 
 #ifdef __cplusplus
 extern "C" {

@@ -96,13 +96,17 @@ impl Texture {
     }
 
     /// Box-filtered reduction by an integer factor (no mipmaps on the CPU path).
-    pub fn reduced(&self, factor: usize) -> Texture {
+    /// Returns None when the output allocation fails.
+    pub fn try_reduced(&self, factor: usize) -> Option<Texture> {
         if factor <= 1 || self.width < factor || self.height < factor {
-            return self.clone();
+            return Some(self.clone());
         }
         let w = self.width / factor;
         let h = self.height / factor;
-        let mut out = vec![0f32; w * h * 4];
+        let total = w.checked_mul(h)?.checked_mul(4)?;
+        let mut out: Vec<f32> = Vec::new();
+        out.try_reserve_exact(total).ok()?;
+        out.resize(total, 0.0);
         let norm = 1.0 / (factor * factor) as f32;
         for y in 0..h {
             for x in 0..w {
@@ -121,7 +125,12 @@ impl Texture {
                 out[o + 3] = sum[3] * norm;
             }
         }
-        Texture { width: w, height: h, pixels: out }
+        Some(Texture { width: w, height: h, pixels: out })
+    }
+
+    /// Infallible convenience wrapper used by tests and small callers.
+    pub fn reduced(&self, factor: usize) -> Texture {
+        self.try_reduced(factor).expect("texture reduction allocation failed")
     }
 
     #[inline(always)]
@@ -150,6 +159,14 @@ impl Texture {
         let bottom = add4(mul4(self.at(x0, y1), 1.0 - tx), mul4(self.at(x1, y1), tx));
         add4(mul4(top, 1.0 - ty), mul4(bottom, ty))
     }
+
+    /// Alpha at normalized texture coordinates `u`, `v` (0...1), sampled the
+    /// way `PetPlayer.contact` samples a Swift `PetTexture`:
+    /// `sample(u * width - 0.5, v * height - 0.5).w`.
+    #[inline(always)]
+    pub fn sample_alpha(&self, u: f32, v: f32) -> f32 {
+        self.sample(u * (self.width as f32) - 0.5, v * (self.height as f32) - 0.5)[3]
+    }
 }
 
 /// One textured mesh, already projected to canvas pixels.
@@ -161,6 +178,10 @@ pub struct PartDraw<'a> {
     /// Texture coordinates in 0...1 for each vertex.
     pub uvs: &'a [[f32; 2]],
     pub indices: &'a [u32],
+    /// Per-vertex brightness from a refined pinch mesh (one per vertex); when
+    /// present, the RGB channels are multiplied by the interpolated gain after
+    /// opacity and clamped to the alpha channel.
+    pub light: Option<&'a [f32]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -187,6 +208,7 @@ pub struct Rasterizer {
 #[derive(Debug, PartialEq, Eq)]
 pub enum RenderError {
     InvalidCanvas,
+    OutOfMemory,
 }
 
 #[inline(always)]
@@ -219,12 +241,17 @@ impl Rasterizer {
         bgra: &mut [u8],
     ) -> Result<(), RenderError> {
         let pixels = width.checked_mul(height).ok_or(RenderError::InvalidCanvas)?;
-        if width == 0 || height == 0 || bgra.len() < pixels * 4 {
+        let floats = pixels.checked_mul(4).ok_or(RenderError::InvalidCanvas)?;
+        if width == 0 || height == 0 || bgra.len() < floats {
             return Err(RenderError::InvalidCanvas);
         }
+        // Reserve fallibly before touching the reusable buffers: an allocation
+        // failure leaves the rasterizer usable for the next frame.
         self.accumulation.clear();
-        self.accumulation.resize(pixels * 4, 0.0);
         self.depth.clear();
+        self.accumulation.try_reserve_exact(floats).map_err(|_| RenderError::OutOfMemory)?;
+        self.depth.try_reserve_exact(pixels).map_err(|_| RenderError::OutOfMemory)?;
+        self.accumulation.resize(floats, 0.0);
         self.depth.resize(pixels, 1.0);
 
         let passes: &[Pass] = if use_depth { &[Pass::Opaque, Pass::Feather] } else { &[Pass::Flat] };
@@ -252,13 +279,16 @@ impl Rasterizer {
         let screen = part.screen;
         let uvs = part.uvs;
         let indices = part.indices;
+        let light = part.light;
         let mut t = 0usize;
         while t + 2 < indices.len() {
             let i0 = indices[t] as usize;
             let mut i1 = indices[t + 1] as usize;
             let mut i2 = indices[t + 2] as usize;
             t += 3;
-            if ![i0, i1, i2].iter().all(|&i| i < screen.len() && i < uvs.len()) {
+            if ![i0, i1, i2].iter().all(|&i| {
+                i < screen.len() && i < uvs.len() && light.map_or(true, |l| i < l.len())
+            }) {
                 continue;
             }
             let p0 = screen[i0];
@@ -298,7 +328,13 @@ impl Rasterizer {
                     let w2 = e2 / area;
                     let u = uv0[0] * w0 + uv1[0] * w1 + uv2[0] * w2;
                     let v = uv0[1] * w0 + uv1[1] * w1 + uv2[1] * w2;
-                    let color = mul4(texture.sample(u - 0.5, v - 0.5), part.opacity);
+                    let mut color = mul4(texture.sample(u - 0.5, v - 0.5), part.opacity);
+                    if let Some(light) = light {
+                        let gain = light[i0] * w0 + light[i1] * w1 + light[i2] * w2;
+                        color[0] = smin(color[3], color[0] * gain);
+                        color[1] = smin(color[3], color[1] * gain);
+                        color[2] = smin(color[3], color[2] * gain);
+                    }
                     match pass {
                         Pass::Flat => {
                             if !(color[3] > 0.0) {
@@ -365,7 +401,7 @@ mod tests {
         let screen = [[2.0, 2.0, 0.0], [10.0, 2.0, 0.0], [10.0, 10.0, 0.0], [2.0, 10.0, 0.0]];
         let uvs = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
         let indices = [0u32, 1, 2, 0, 2, 3];
-        let part = PartDraw { texture: &texture, opacity: 1.0, screen: &screen, uvs: &uvs, indices: &indices };
+        let part = PartDraw { texture: &texture, opacity: 1.0, screen: &screen, uvs: &uvs, indices: &indices, light: None };
         let mut out = vec![0u8; 12 * 12 * 4];
         Rasterizer::new().render(12, 12, &[part], false, 1.0, T, &mut out).unwrap();
         let alphas: Vec<u8> = (0..144).map(|i| out[i * 4 + 3]).filter(|&a| a > 0).collect();
@@ -398,9 +434,108 @@ mod tests {
         let screen = [[0.0, 0.0, 0.0], [f32::INFINITY, 0.0, 0.0], [4.0, 4.0, 0.0]];
         let uvs = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]];
         let indices = [0u32, 1, 2, 0, 2, 9];
-        let part = PartDraw { texture: &texture, opacity: 1.0, screen: &screen, uvs: &uvs, indices: &indices };
+        let part = PartDraw { texture: &texture, opacity: 1.0, screen: &screen, uvs: &uvs, indices: &indices, light: None };
         let mut out = vec![7u8; 8 * 8 * 4];
         Rasterizer::new().render(8, 8, &[part], true, 1.0, T, &mut out).unwrap();
         assert!(out.iter().all(|&b| b == 0));
+    }
+
+    fn uniform_texture() -> Texture {
+        Texture::new(4, 4, [0.5f32, 0.25, 0.125, 0.5].repeat(16)).unwrap()
+    }
+
+    // One canvas pixel inside a triangle whose barycentric weights at (0.5, 0.5)
+    // are (0.5, 0.25, 0.25). All UVs point at the centre of a uniform texel.
+    fn single_pixel_part<'a>(
+        texture: &'a Texture,
+        screen: &'a [[f32; 3]],
+        uvs: &'a [[f32; 2]],
+        indices: &'a [u32],
+        opacity: f32,
+        light: Option<&'a [f32]>,
+    ) -> PartDraw<'a> {
+        PartDraw { texture, opacity, screen, uvs, indices, light }
+    }
+
+    fn render_single_pixel(part: PartDraw) -> [u8; 4] {
+        let mut out = [0u8; 4];
+        Rasterizer::new().render(1, 1, &[part], false, 1.0, T, &mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn light_interpolates_per_vertex_after_opacity() {
+        let texture = uniform_texture();
+        let screen = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0]];
+        let uvs = [[0.375, 0.375], [0.375, 0.375], [0.375, 0.375]];
+        let indices = [0u32, 1, 2];
+        // Base texel * opacity 0.5 = (0.25, 0.125, 0.0625, 0.25).
+        // gain = 0.5 * 0.5 + 1.0 * 0.25 + 0.25 * 0.25 = 0.5625.
+        // RGB = base RGB * gain = (0.140625, 0.0703125, 0.03515625).
+        let light = [0.5f32, 1.0, 0.25];
+        let part = single_pixel_part(&texture, &screen, &uvs, &indices, 0.5, Some(&light));
+        // Premultiplied BGRA; alpha is unchanged by light.
+        assert_eq!(render_single_pixel(part), [9, 18, 36, 64]);
+
+        // Light multiplies RGB and clamps to the opacity-scaled alpha, not to
+        // the texture's original alpha.
+        let opaque_texture = Texture::new(4, 4, [0.5f32, 0.5, 0.5, 0.5].repeat(16)).unwrap();
+        let light = [1.5f32, 1.5, 1.5];
+        let part = single_pixel_part(&opaque_texture, &screen, &uvs, &indices, 0.25, Some(&light));
+        assert_eq!(render_single_pixel(part), [32, 32, 32, 32]);
+
+        // NaN gain clamps to alpha, matching Swift's `min(color.w, rgb * gain)`.
+        let light = [f32::NAN, 1.0, 1.0];
+        let part = single_pixel_part(&texture, &screen, &uvs, &indices, 0.5, Some(&light));
+        assert_eq!(render_single_pixel(part), [64, 64, 64, 64]);
+    }
+
+    #[test]
+    fn unity_light_matches_no_light() {
+        let texture = uniform_texture();
+        let screen = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0]];
+        let uvs = [[0.375, 0.375], [0.375, 0.375], [0.375, 0.375]];
+        let indices = [0u32, 1, 2];
+        let light = [1.0f32, 1.0, 1.0];
+        let without = render_single_pixel(single_pixel_part(&texture, &screen, &uvs, &indices, 0.75, None));
+        let with = render_single_pixel(single_pixel_part(&texture, &screen, &uvs, &indices, 0.75, Some(&light)));
+        assert_eq!(without, with);
+    }
+
+    #[test]
+    fn sample_alpha_matches_contact_sampling() {
+        let texture = Texture::new(
+            2,
+            2,
+            vec![
+                0.125, 0.0, 0.0, 0.125, 0.25, 0.0, 0.0, 0.25,
+                0.375, 0.0, 0.0, 0.375, 0.5, 0.0, 0.0, 0.5,
+            ],
+        )
+        .unwrap();
+        // Normalized UVs scale to texel coordinates with the same -0.5 offset
+        // `PetPlayer.contact` uses for Swift PetTexture sampling.
+        assert_eq!(texture.sample_alpha(0.25, 0.25), 0.125);
+        assert_eq!(texture.sample_alpha(0.75, 0.25), 0.25);
+        assert_eq!(texture.sample_alpha(0.25, 0.75), 0.375);
+        assert_eq!(texture.sample_alpha(0.75, 0.75), 0.5);
+        for (u, v) in [
+            (0.5, 0.5),
+            (0.0, 0.0),
+            (1.0, 1.0),
+            (-0.25, 0.5),
+            (0.5, 2.0),
+            (f32::NAN, 0.5),
+            (0.5, f32::INFINITY),
+        ] {
+            assert_eq!(
+                texture.sample_alpha(u, v),
+                texture.sample(u * 2.0 - 0.5, v * 2.0 - 0.5)[3],
+                "u={u} v={v}"
+            );
+        }
+        assert_eq!(texture.sample_alpha(0.5, 0.5), 0.3125);
+        assert_eq!(texture.sample_alpha(0.5, f32::NAN), 0.0);
+        assert_eq!(texture.sample_alpha(0.5, 2.0), 0.0);
     }
 }
