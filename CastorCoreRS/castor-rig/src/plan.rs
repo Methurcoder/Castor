@@ -10,10 +10,22 @@ pub struct Layout {
     pub eye_left: Rect,
     pub eye_right: Rect,
     pub mouth: Rect,
+    /// Bit 0 left eye hidden, bit 1 right eye hidden.
+    pub hidden: u8,
 }
 
-/// (subject, head, left eye, right eye, mouth, collar height)
-pub fn part_plan(layout: &Layout, mask: &FloatPlane, image_width: i64, image_height: i64) -> (Rect, Rect, Rect, Rect, Rect, f64) {
+#[derive(Clone, Copy, Debug)]
+pub struct PartPlan {
+    pub subject: Rect,
+    pub head: Rect,
+    pub eye_left: Rect,
+    pub eye_right: Rect,
+    pub mouth: Rect,
+    pub collar_height: f64,
+    pub hidden: u8,
+}
+
+pub fn part_plan(layout: &Layout, mask: &FloatPlane, image_width: i64, image_height: i64) -> PartPlan {
     let image = Rect { x: 0.0, y: 0.0, w: image_width as f64, h: image_height as f64 };
     let (mut min_u, mut min_v, mut max_u, mut max_v) = (1f32, 1f32, 0f32, 0f32);
     let mut found = false;
@@ -60,6 +72,28 @@ pub fn part_plan(layout: &Layout, mask: &FloatPlane, image_width: i64, image_hei
     let expanded_max_x = dmax(head.max_x(), dmin(head.max_x() + max_x_extension, eye_axis_x + desired_half_width));
     let expanded_max_y = dmax(head.max_y(), dmin(head.max_y() + max_y_extension, desired_bottom));
     head = Rect { x: expanded_x, y: expanded_y, w: expanded_max_x - expanded_x, h: expanded_max_y - expanded_y }.intersection(&image);
+    // Collar height is decided before the crown extension below.
+    let collar_height = head.height() * 0.14;
+    let crown_search = dmin(head.min_y(), head.height() * 0.3);
+    if crown_search >= 1.0 && mask.width > 1 && mask.height > 1 {
+        let base = head;
+        let row_has_subject = |y: f64| -> bool {
+            let v = y as f32 / std::cmp::max(1, image_height - 1) as f32;
+            for i in 0..=24 {
+                let x = base.min_x() + base.width() * (0.2 + (0.6 * i as f64) / 24.0);
+                let u = x as f32 / std::cmp::max(1, image_width - 1) as f32;
+                if mask.sample(u, v) > 0.5 {
+                    return true;
+                }
+            }
+            false
+        };
+        let mut top = base.min_y();
+        while top - 1.0 >= base.min_y() - crown_search && row_has_subject(top - 1.0) {
+            top -= 1.0;
+        }
+        head = Rect { x: base.min_x(), y: top, w: base.width(), h: base.max_y() - top };
+    }
     let feature_bounds = head.inset(head.width() * 0.02, head.height() * 0.02);
     let padded = |rect: &Rect, x: f64, y: f64, fallback: Rect| {
         let clamped = rect.inset(-rect.width() * x, -rect.height() * y).intersection(&feature_bounds);
@@ -77,8 +111,18 @@ pub fn part_plan(layout: &Layout, mask: &FloatPlane, image_width: i64, image_hei
     let template_mouth = Rect { x: head.mid_x() - head.width() * 0.10, y: head.min_y() + head.height() * 0.80, w: head.width() * 0.20, h: head.height() * 0.09 };
     let eye_left = padded(&layout.eye_left, 0.18, 0.22, template_eye(-0.19));
     let eye_right = padded(&layout.eye_right, 0.18, 0.22, template_eye(0.19));
-    let mouth = padded(&layout.mouth, 0.3, 0.35, template_mouth);
-    (subject, head, eye_left, eye_right, mouth, head.height() * 0.14)
+    let mut mouth = padded(&layout.mouth, 0.3, 0.35, template_mouth);
+    let mouth_limit = head.width() * 0.25;
+    if mouth.width() > mouth_limit || mouth.height() > mouth_limit * 0.7 {
+        let width = dmin(mouth.width(), mouth_limit);
+        let height = dmin(mouth.height(), mouth_limit * 0.7);
+        let shrunk = Rect { x: mouth.mid_x() - width / 2.0, y: mouth.mid_y() - height / 2.0, w: width, h: height }
+            .intersection(&feature_bounds);
+        if !shrunk.is_null() && shrunk.width() >= 2.0 && shrunk.height() >= 2.0 {
+            mouth = shrunk;
+        }
+    }
+    PartPlan { subject, head, eye_left, eye_right, mouth, collar_height, hidden: layout.hidden & 3 }
 }
 
 /// `LayerFactory.mouthWarpKeyforms`: offsets for the keys

@@ -70,12 +70,17 @@ public enum PartPlanner {
             }
             var out = [Double](repeating: 0, count: 21)
             let values = subjectMask.values
+            var layoutHidden: UInt8 = 0
+            if layout.eyeLeftHidden { layoutHidden |= 1 }
+            if layout.eyeRightHidden { layoutHidden |= 2 }
+            var hidden: UInt8 = 0
             let status = rustRigStatus(.partPlan) {
                 rects.withUnsafeBufferPointer { r in
                     values.withUnsafeBufferPointer { m in
                         out.withUnsafeMutableBufferPointer { o in
-                            castor_rig_part_plan(r.baseAddress, m.baseAddress, m.count, UInt32(subjectMask.width), UInt32(subjectMask.height),
-                                                 Int64(imageWidth), Int64(imageHeight), o.baseAddress)
+                            castor_rig_part_plan(r.baseAddress, layoutHidden, m.baseAddress, m.count,
+                                                 UInt32(subjectMask.width), UInt32(subjectMask.height),
+                                                 Int64(imageWidth), Int64(imageHeight), o.baseAddress, o.count, &hidden)
                         }
                     }
                 }
@@ -88,7 +93,8 @@ public enum PartPlanner {
                 return PartPlan(imageWidth: imageWidth, imageHeight: imageHeight, subjectRect: rect(0), headRect: rect(1),
                                 eyeLeftRect: rect(2), eyeRightRect: rect(3), mouthRect: rect(4),
                                 collarHeight: CGFloat(out[20]),
-                                eyeLeftLandmarks: layout.eyeLeftLandmarks, eyeRightLandmarks: layout.eyeRightLandmarks)
+                                eyeLeftLandmarks: layout.eyeLeftLandmarks, eyeRightLandmarks: layout.eyeRightLandmarks,
+                                eyeLeftHidden: hidden & 1 != 0, eyeRightHidden: hidden & 2 != 0)
             }
             RustCoreActivity.recordFallback(.partPlan)
         }

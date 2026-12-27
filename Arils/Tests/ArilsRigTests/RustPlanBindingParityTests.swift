@@ -28,26 +28,19 @@ private func parityMask() -> FloatPlane {
     return mask
 }
 
-private let planGap: Comment = "Rust PartPlanner.plan is still the 70e21fa version: missing crown climb, mouth shrink and hidden-eye fields"
 private let mouthGap: Comment = "Rust castor-rig still emits the old five-pose mouth instead of the drawn-mouth keyforms"
 
 @Test func rustAndSwiftPlanningMatches() {
-    // Phase 0 parity: base 14d2755 added the hair-crown climb, the mouth-box
-    // shrink and hidden-eye fields to PartPlanner.plan; castor-rig still has
-    // the 70e21fa planner (phase 3 catches up). The whole loop is one known
-    // issue so a complete fix makes this test fail and points here.
-    withKnownIssue(planGap) {
-        for (width, height) in [(300, 420), (211, 157)] {
-            let mask = parityMask()
-            for layout in layouts(width: width, height: height) {
-                let a = PartPlanner.plan(layout: layout, subjectMask: mask, imageWidth: width, imageHeight: height, backend: .swift)
-                let b = PartPlanner.plan(layout: layout, subjectMask: mask, imageWidth: width, imageHeight: height, backend: .rust)
-                #expect(a == b)
-                let empty = PartPlanner.plan(layout: layout, subjectMask: FloatPlane(width: 4, height: 4), imageWidth: width,
-                                             imageHeight: height, backend: .rust)
-                #expect(empty == PartPlanner.plan(layout: layout, subjectMask: FloatPlane(width: 4, height: 4), imageWidth: width,
-                                                  imageHeight: height, backend: .swift))
-            }
+    for (width, height) in [(300, 420), (211, 157)] {
+        let mask = parityMask()
+        for layout in layouts(width: width, height: height) {
+            let a = PartPlanner.plan(layout: layout, subjectMask: mask, imageWidth: width, imageHeight: height, backend: .swift)
+            let b = PartPlanner.plan(layout: layout, subjectMask: mask, imageWidth: width, imageHeight: height, backend: .rust)
+            #expect(a == b)
+            let empty = PartPlanner.plan(layout: layout, subjectMask: FloatPlane(width: 4, height: 4), imageWidth: width,
+                                         imageHeight: height, backend: .rust)
+            #expect(empty == PartPlanner.plan(layout: layout, subjectMask: FloatPlane(width: 4, height: 4), imageWidth: width,
+                                              imageHeight: height, backend: .swift))
         }
     }
 }

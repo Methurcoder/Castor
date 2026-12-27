@@ -158,8 +158,8 @@ fn minimal_rig_blob() -> Vec<u8> {
 // --------------------------------------------------------------- tests ---
 
 #[test]
-fn abi_version_is_three() {
-    assert_eq!(unsafe { castor_core_abi_version() }, 3);
+fn abi_version_is_four() {
+    assert_eq!(unsafe { castor_core_abi_version() }, 4);
 }
 
 #[test]
@@ -1484,19 +1484,38 @@ fn rig_ffi_limits_reject_malformed_and_oversized_inputs() {
 
         let layout = [0f64; 16];
         let mut plan_values = [7f64; 21];
+        let mut hidden_out = 9u8;
         assert_eq!(
             crate::rig::castor_rig_part_plan(
-                layout.as_ptr(), mask.as_ptr(), 3, 2, 2, 2, 2, plan_values.as_mut_ptr(),
+                layout.as_ptr(), 0, mask.as_ptr(), 3, 2, 2, 2, 2,
+                plan_values.as_mut_ptr(), plan_values.len(), &mut hidden_out,
             ),
             CASTOR_INVALID_ARGUMENT
         );
         assert_eq!(
             crate::rig::castor_rig_part_plan(
-                std::ptr::null(), mask.as_ptr(), 4, 2, 2, 2, 2, plan_values.as_mut_ptr(),
+                std::ptr::null(), 0, mask.as_ptr(), 4, 2, 2, 2, 2,
+                plan_values.as_mut_ptr(), plan_values.len(), &mut hidden_out,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            crate::rig::castor_rig_part_plan(
+                layout.as_ptr(), 3, mask.as_ptr(), 4, 2, 2, 2, 2,
+                plan_values.as_mut_ptr(), 20, &mut hidden_out,
             ),
             CASTOR_INVALID_ARGUMENT
         );
         assert!(plan_values.iter().all(|&v| v == 7.0));
+        assert_eq!(hidden_out, 9);
+        assert_eq!(
+            crate::rig::castor_rig_part_plan(
+                layout.as_ptr(), 3, mask.as_ptr(), 4, 2, 2, 2, 2,
+                plan_values.as_mut_ptr(), plan_values.len(), &mut hidden_out,
+            ),
+            CASTOR_OK
+        );
+        assert_eq!(hidden_out, 3);
 
         let vertices = [0f32; 2];
         let mut offsets = [7f32; 10];

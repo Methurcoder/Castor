@@ -1059,10 +1059,12 @@ use castor_rig::plan as part_plan;
 
 crate::castor_ffi! {
     /// PartPlanner.plan. `layout_rects`: head, left eye, right eye, mouth (16
-    /// doubles). Writes subject, head, left eye, right eye, mouth rects and the
-    /// collar height (21 doubles).
+    /// doubles); `layout_hidden` bit 0 left eye, bit 1 right eye. Writes
+    /// subject, head, left eye, right eye, mouth rects and collar height
+    /// (21 doubles) plus `out_hidden` (same bit layout).
     fn castor_rig_part_plan(
         layout_rects: *const f64,
+        layout_hidden: u8,
         mask: *const f32,
         mask_length: usize,
         mask_width: u32,
@@ -1070,22 +1072,41 @@ crate::castor_ffi! {
         image_width: i64,
         image_height: i64,
         out_values: *mut f64,
+        out_length: usize,
+        out_hidden: *mut u8,
     ) -> i32 {
-        if out_values.is_null() {
+        if out_values.is_null() || out_hidden.is_null() || out_length < 21 {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        if image_width <= 0 || image_height <= 0
+            || image_width > MAX_RIG_DIMENSION as i64 || image_height > MAX_RIG_DIMENSION as i64
+        {
             return CASTOR_INVALID_ARGUMENT;
         }
         let Some(p) = read_plan(layout_rects) else { return CASTOR_INVALID_ARGUMENT };
+        for rect in [p.head, p.eye_left, p.eye_right, p.mouth] {
+            if !rect.x.is_finite() || !rect.y.is_finite() || !rect.w.is_finite() || !rect.h.is_finite() {
+                return CASTOR_INVALID_ARGUMENT;
+            }
+        }
         let m = match plane(mask, mask_length, mask_width, mask_height) {
             Ok(v) => v,
             Err(status) => return status,
         };
-        let layout = part_plan::Layout { head: p.head, eye_left: p.eye_left, eye_right: p.eye_right, mouth: p.mouth };
-        let (s, h, l, r, mo, collar) = part_plan::part_plan(&layout, &m, image_width, image_height);
+        let layout = part_plan::Layout {
+            head: p.head,
+            eye_left: p.eye_left,
+            eye_right: p.eye_right,
+            mouth: p.mouth,
+            hidden: layout_hidden & 3,
+        };
+        let result = part_plan::part_plan(&layout, &m, image_width, image_height);
         let out = slice::from_raw_parts_mut(out_values, 21);
-        for (k, rect) in [s, h, l, r, mo].iter().enumerate() {
+        for (k, rect) in [result.subject, result.head, result.eye_left, result.eye_right, result.mouth].iter().enumerate() {
             out[k * 4..k * 4 + 4].copy_from_slice(&[rect.x, rect.y, rect.w, rect.h]);
         }
-        out[20] = collar;
+        out[20] = result.collar_height;
+        *out_hidden = result.hidden;
         CASTOR_OK
     }
 }

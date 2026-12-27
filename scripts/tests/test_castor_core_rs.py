@@ -146,7 +146,7 @@ class RustCoreContractTests(unittest.TestCase):
 
     def test_core_header_declares_abi_version(self):
         header = (RUST_HEADERS / "castor_core.h").read_text()
-        self.assertIn("#define CASTOR_CORE_ABI_VERSION 3", header)
+        self.assertIn("#define CASTOR_CORE_ABI_VERSION 4", header)
         self.assertRegex(
             strip_rust_comments(header),
             r"\buint32_t\s+castor_core_abi_version\s*\(\s*void\s*\)\s*;",
@@ -251,7 +251,7 @@ class RustCoreContractTests(unittest.TestCase):
         self.assertNotRegex(core, r"\bvar runsRust\b")
         match = re.search(r"public static let rustByDefault: Set<CoreModule> = \[(.*?)\]", core, re.S)
         self.assertIsNotNone(match)
-        self.assertEqual(re.findall(r"\.([A-Za-z0-9_]+)", match.group(1)), ['gif', 'spring', 'sway', 'deformation', 'raster', 'motion', 'surfaceGrip', 'surfacePatch', 'surfaceMotion', 'archiveRead', 'savedPetRead', 'downscale', 'subjectMask', 'maskRefinement', 'maskFusion', 'subjectCandidates', 'faceEstimate', 'faceReview', 'holeFiller', 'silhouetteDepth', 'ribbonDepth', 'bindingDepth', 'pairColor', 'integrity', 'landmarkLayout'])
+        self.assertEqual(re.findall(r"\.([A-Za-z0-9_]+)", match.group(1)), ['gif', 'spring', 'sway', 'deformation', 'raster', 'motion', 'surfaceGrip', 'surfacePatch', 'surfaceMotion', 'archiveRead', 'savedPetRead', 'downscale', 'subjectMask', 'maskRefinement', 'maskFusion', 'subjectCandidates', 'faceEstimate', 'faceReview', 'holeFiller', 'silhouetteDepth', 'ribbonDepth', 'bindingDepth', 'pairColor', 'integrity', 'landmarkLayout', 'partPlan'])
         self.assertIn('CASTOR_RUST_MODULES', core)
         self.assertIn("#if DEBUG || CASTOR_RUST_COMPARE", core)
         expected = {

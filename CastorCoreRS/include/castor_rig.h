@@ -163,10 +163,13 @@ int32_t castor_rig_integrity(const CastorIntegrityPart *parts, size_t part_count
                              float *out_areas);
 
 /// PartPlanner.plan: layout rects (head, left eye, right eye, mouth; 16
-/// doubles) in; subject, head, left eye, right eye, mouth rects and the collar
-/// height out (21 doubles).
-int32_t castor_rig_part_plan(const double *layout_rects, const float *mask, size_t mask_length, uint32_t mask_width,
-                             uint32_t mask_height, int64_t image_width, int64_t image_height, double *out_values);
+/// doubles) and hidden-eye flags (bit 0 left, bit 1 right) in; subject, head,
+/// left eye, right eye, mouth rects and collar height out (21 doubles), plus
+/// the hidden-eye flags through `out_hidden`.
+int32_t castor_rig_part_plan(const double *layout_rects, uint8_t layout_hidden,
+                             const float *mask, size_t mask_length, uint32_t mask_width,
+                             uint32_t mask_height, int64_t image_width, int64_t image_height,
+                             double *out_values, size_t out_length, uint8_t *out_hidden);
 /// LayerFactory.mouthWarpKeyforms offsets: 5 keys x vertex_count x (x, y).
 int32_t castor_rig_mouth_warp_offsets(const float *vertices, size_t vertex_count, float *out_offsets,
                                       size_t out_length);

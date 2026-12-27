@@ -216,7 +216,7 @@ crate::castor_ffi! {
 crate::castor_ffi! {
     /// ABI revision implemented by this static library.
     fn castor_core_abi_version() -> u32 {
-        3
+        4
     }
 }
 
