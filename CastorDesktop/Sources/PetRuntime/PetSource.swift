@@ -104,11 +104,11 @@ public enum PetSource {
         // Mac prefers Quality. A broken profile must be reported, never hidden
         // by falling back to an unrelated/older single-view archive.
         if let qualityData = saved.qualityArchiveData {
-            do { return try validated(QualityAvatarArchive(data: qualityData, backend: .swift)) }
+            do { return try validated(QualityAvatarArchive(data: qualityData, backend: backend)) }
             catch { throw LoadError.unreadable("Quality保存データが不完全または破損しています。") }
         }
         if let archiveData = saved.arilsArchiveData {
-            guard let archive = try? AvatarArchive(data: archiveData, backend: .swift) else {
+            guard let archive = try? AvatarArchive(data: archiveData, backend: backend) else {
                 throw LoadError.unreadable("Arils保存データが破損しています。")
             }
             return .standard(archive)

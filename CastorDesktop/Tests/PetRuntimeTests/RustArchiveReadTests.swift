@@ -70,7 +70,7 @@ struct RustArchiveReadPetSourceTests {
             #expect(encoded == (try swiftAsset.data()), "\(name)")
             #if DEBUG || CASTOR_RUST_COMPARE
             let counts = petSourceArchiveReadActivity()
-            #expect(counts.rust == 0 && counts.fallback == 0, "\(name): \(counts)")
+            #expect(counts.rust == 1 && counts.fallback == 0, "\(name): \(counts)")
             #endif
         }
 
