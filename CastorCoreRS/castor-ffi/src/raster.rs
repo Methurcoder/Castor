@@ -114,6 +114,36 @@ crate::castor_ffi! {
 }
 
 crate::castor_ffi! {
+    /// Builds a premultiplied texture from straight-alpha RGBA8 bytes, 4 per
+    /// pixel (the form decoded PNGs arrive in), without a Swift-side float copy.
+    fn castor_raster_texture_create_rgba8(
+        width: u32,
+        height: u32,
+        rgba8: *const u8,
+        byte_count: usize,
+        out_texture: *mut *mut CastorRasterTexture,
+    ) -> i32 {
+        if rgba8.is_null() || out_texture.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let Some(pixels_count) = raster_canvas_size(width, height) else {
+            return CASTOR_INVALID_ARGUMENT;
+        };
+        let Some(needed) = pixels_count.checked_mul(4) else {
+            return CASTOR_INVALID_ARGUMENT;
+        };
+        if byte_count < needed {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let rgba = slice::from_raw_parts(rgba8, needed);
+        let Some(texture) = Texture::try_from_rgba8(width as usize, height as usize, rgba) else {
+            return CASTOR_INTERNAL_ERROR;
+        };
+        make_texture(texture, out_texture)
+    }
+}
+
+crate::castor_ffi! {
     /// Box-filtered reduction; a factor of 0 or 1 copies the texture.
     fn castor_raster_texture_reduced(
         texture: *const CastorRasterTexture,

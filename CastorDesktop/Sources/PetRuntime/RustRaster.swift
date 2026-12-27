@@ -2,6 +2,7 @@
 import ArilsCore
 import ArilsPlayer
 import CCastorCore
+import CStbImage
 import Foundation
 
 /// Owner of the Rust rasterizer and the part textures it draws
@@ -65,23 +66,41 @@ final class RustRaster {
         return value
     }
 
+    /// Decodes one PNG to straight RGBA8 with stb_image and builds its
+    /// premultiplied float texture in Rust, the same peak shape as the Swift
+    /// path (raw RGBA8 plus one float buffer, no Swift float array).
+    private static func makeTexture(png: Data) -> OpaquePointer? {
+        var width: Int32 = 0
+        var height: Int32 = 0
+        var channels: Int32 = 0
+        let decoded: UnsafeMutablePointer<UInt8>? = png.withUnsafeBytes { raw in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return nil }
+            return stbi_load_from_memory(base, Int32(raw.count), &width, &height, &channels, 4)
+        }
+        guard let decoded, width > 0, height > 0 else { return nil }
+        defer { stbi_image_free(decoded) }
+        var texture: OpaquePointer?
+        let status = castor_raster_texture_create_rgba8(
+            UInt32(width), UInt32(height), decoded, Int(width) * Int(height) * 4, &texture)
+        guard status == Int32(CASTOR_GIF_OK), let texture else { return nil }
+        return texture
+    }
+
     /// Decodes each PNG (Swift, stb_image) and reduces it in Rust. Returns
     /// false when the core reports an error (including a caught panic); the
     /// caller then switches the player to the Swift rasterizer.
     func prepareTextures(pngs: [String: Data], factor: Int) -> Bool {
         releaseTextures()
         for (id, png) in pngs {
-            guard let decoded = PetTexture(png: png) else { continue }
-            var full: OpaquePointer?
-            let status = decoded.pixels.withUnsafeBufferPointer {
-                castor_raster_texture_create(UInt32(decoded.width), UInt32(decoded.height), $0.baseAddress, $0.count, &full)
-            }
-            guard status == Int32(CASTOR_GIF_OK), let full else {
-                releaseTextures()
-                return false
+            guard let full = Self.makeTexture(png: png) else { continue }
+            if factor <= 1 {
+                // `PetTexture.reduced(by: 1)` returns the same texture; keep the
+                // full one instead of allocating a second copy in Rust.
+                textures[id] = full
+                continue
             }
             var reduced: OpaquePointer?
-            let reducedStatus = castor_raster_texture_reduced(full, UInt32(max(1, factor)), &reduced)
+            let reducedStatus = castor_raster_texture_reduced(full, UInt32(factor), &reduced)
             castor_raster_texture_destroy(full)
             guard reducedStatus == Int32(CASTOR_GIF_OK), let reduced else {
                 releaseTextures()

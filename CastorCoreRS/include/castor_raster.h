@@ -35,6 +35,10 @@ typedef struct CastorRasterPart {
 int32_t castor_raster_texture_create(uint32_t width, uint32_t height,
                                      const float *premultiplied_rgba, size_t float_count,
                                      CastorRasterTexture **out_texture);
+/// Builds a texture from straight-alpha RGBA8 bytes (4 per pixel).
+int32_t castor_raster_texture_create_rgba8(uint32_t width, uint32_t height,
+                                           const uint8_t *rgba8, size_t byte_count,
+                                           CastorRasterTexture **out_texture);
 /// Box-filtered reduction by an integer factor; 0 or 1 copies.
 int32_t castor_raster_texture_reduced(const CastorRasterTexture *texture, uint32_t factor,
                                       CastorRasterTexture **out_texture);

@@ -66,21 +66,29 @@ impl Texture {
     }
 
     /// Straight-alpha RGBA bytes (as decoded from a PNG), premultiplied the
-    /// way `PetTexture(png:)` does.
-    pub fn from_rgba8(width: usize, height: usize, rgba: &[u8]) -> Option<Self> {
+    /// way `PetTexture(png:)` does. Returns None for invalid sizes or allocation
+    /// failure.
+    pub fn try_from_rgba8(width: usize, height: usize, rgba: &[u8]) -> Option<Self> {
         let count = width.checked_mul(height)?;
-        if rgba.len() < count.checked_mul(4)? {
+        let needed = count.checked_mul(4)?;
+        if width == 0 || height == 0 || rgba.len() < needed {
             return None;
         }
-        let mut pixels = vec![0f32; count * 4];
+        let mut pixels: Vec<f32> = Vec::new();
+        pixels.try_reserve_exact(needed).ok()?;
         for i in 0..count {
             let a = rgba[i * 4 + 3] as f32 / 255.0;
-            pixels[i * 4] = rgba[i * 4] as f32 / 255.0 * a;
-            pixels[i * 4 + 1] = rgba[i * 4 + 1] as f32 / 255.0 * a;
-            pixels[i * 4 + 2] = rgba[i * 4 + 2] as f32 / 255.0 * a;
-            pixels[i * 4 + 3] = a;
+            pixels.push(rgba[i * 4] as f32 / 255.0 * a);
+            pixels.push(rgba[i * 4 + 1] as f32 / 255.0 * a);
+            pixels.push(rgba[i * 4 + 2] as f32 / 255.0 * a);
+            pixels.push(a);
         }
         Self::new(width, height, pixels)
+    }
+
+    /// Straight-alpha RGBA bytes, premultiplied the way `PetTexture(png:)` does.
+    pub fn from_rgba8(width: usize, height: usize, rgba: &[u8]) -> Option<Self> {
+        Self::try_from_rgba8(width, height, rgba)
     }
 
     pub fn width(&self) -> usize {

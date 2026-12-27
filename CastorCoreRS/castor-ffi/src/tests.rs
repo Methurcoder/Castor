@@ -699,3 +699,41 @@ fn motion_and_lipsync_size_limits() {
         );
     }
 }
+
+#[test]
+fn raster_rgba8_texture_flattens_like_float_texture() {
+    unsafe {
+        // 2x1: premultiply and validate limits/arguments without writing on error.
+        let rgba = [255u8, 128, 64, 128, 10, 20, 30, 0];
+        let mut texture: *mut raster::CastorRasterTexture = std::ptr::null_mut();
+        assert_eq!(
+            raster::castor_raster_texture_create_rgba8(2, 1, rgba.as_ptr(), rgba.len(), &mut texture),
+            CASTOR_OK
+        );
+        assert!(!texture.is_null());
+        let mut alpha = 0f32;
+        assert_eq!(raster::castor_raster_texture_alpha(texture, 0.125, 0.5, &mut alpha), CASTOR_OK);
+        assert_eq!(alpha, 128.0 / 255.0);
+        let mut width = 0u32;
+        let mut height = 0u32;
+        assert_eq!(raster::castor_raster_texture_size(texture, &mut width, &mut height), CASTOR_OK);
+        assert_eq!((width, height), (2, 1));
+
+        let mut untouched = 7usize as *mut raster::CastorRasterTexture;
+        assert_eq!(
+            raster::castor_raster_texture_create_rgba8(2, 1, rgba.as_ptr(), 7, &mut untouched),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(untouched as usize, 7);
+        assert_eq!(
+            raster::castor_raster_texture_create_rgba8(0, 1, rgba.as_ptr(), rgba.len(), &mut untouched),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            raster::castor_raster_texture_create_rgba8(65536, 1, rgba.as_ptr(), rgba.len(), &mut untouched),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(untouched as usize, 7);
+        raster::castor_raster_texture_destroy(texture);
+    }
+}
