@@ -211,6 +211,7 @@ class RustCoreContractTests(unittest.TestCase):
         expected = {
             "spring", "sway", "motion", "lipSyncAnalyzer", "lipSyncTimeline",
             "deformation", "raster", "gif",
+            "surfaceGrip", "surfacePatch", "surfaceMotion",
             "subjectMask", "maskRefinement", "maskFusion", "subjectCandidates", "downscale",
             "holeFiller", "layers", "mouthKeyforms", "partPlan",
             "silhouetteDepth", "ribbonDepth", "bindingDepth",

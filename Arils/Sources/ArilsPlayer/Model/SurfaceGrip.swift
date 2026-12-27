@@ -29,6 +29,8 @@ public struct SurfaceGrip: Sendable {
     }
     let triangle: SIMD3<Int32>
     let weights: SIMD3<Float>
+    /// True when this grip was produced by the Rust core (`surfaceGrip`).
+    public let usesRust: Bool
 
     func anchor(in vertices: [String: [SIMD3<Float>]], projection: RenderProjectionContract) -> SIMD2<Float>? {
         guard let points = vertices[partID] else { return nil }
@@ -298,7 +300,38 @@ public struct SurfaceGrip: Sendable {
     /// Alpha is sampled in texture UVs, without applying blink or layer opacity.
     public static func hit(rig: AvatarRig, vertices: [String: [SIMD3<Float>]],
                            parameters: [ParameterID: Float], pose: SurfacePose?,
-                           at point: SIMD2<Float>, alpha: (String, SIMD2<Float>) -> Float) -> SurfaceGrip? {
+                           at point: SIMD2<Float>, backend: CoreBackend = .automatic,
+                           alpha: (String, SIMD2<Float>) -> Float) -> SurfaceGrip? {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.surfaceGrip) {
+            #if DEBUG
+            let forcedFailure = RustSurfaceTestHooks.consumeGripHit()
+            #else
+            let forcedFailure = false
+            #endif
+            if !forcedFailure {
+                let outcome = withoutActuallyEscaping(alpha) { escapingAlpha in
+                    RustSurfaceGripBridge.hit(rig: rig, vertices: vertices, parameters: parameters,
+                                              pose: pose, point: point, alpha: escapingAlpha)
+                }
+                switch outcome {
+                case let .success(grip):
+                    RustCoreActivity.recordRust(.surfaceGrip)
+                    return grip
+                case .failed:
+                    break
+                }
+            }
+            RustCoreActivity.recordFallback(.surfaceGrip)
+        }
+        #endif
+        return hitSwift(rig: rig, vertices: vertices, parameters: parameters, pose: pose, at: point, alpha: alpha)
+    }
+
+    private static func hitSwift(rig: AvatarRig, vertices: [String: [SIMD3<Float>]],
+                                 parameters: [ParameterID: Float], pose: SurfacePose?,
+                                 at point: SIMD2<Float>,
+                                 alpha: (String, SIMD2<Float>) -> Float) -> SurfaceGrip? {
         guard point.x.isFinite, point.y.isFinite else { return nil }
         let projection = RenderProjectionContract(imageWidth: rig.imageWidth, imageHeight: rig.imageHeight)
         let patch = pose.flatMap { SurfacePatch(pose: $0, vertices: vertices, projection: projection) }
@@ -378,7 +411,7 @@ public struct SurfaceGrip: Sendable {
                                 hitAlpha: hitAlpha, radius: &reach, alpha: alpha)
         return SurfaceGrip(partID: part.id, kind: part.kind, start: point, edge: edge,
                            radius: max(1, reach), response: response, separated: separated,
-                           triangle: tri, weights: weights)
+                           triangle: tri, weights: weights, usesRust: false)
     }
 }
 
@@ -388,9 +421,44 @@ public struct SurfacePose: Sendable {
     public let translation: SIMD2<Float>
     public let depth: Float
     public let drape: SIMD2<Float>
+    let backend: CoreBackend
+
+    init(grip: SurfaceGrip, translation: SIMD2<Float>, depth: Float, drape: SIMD2<Float>,
+         backend: CoreBackend = .automatic) {
+        self.grip = grip
+        self.translation = translation
+        self.depth = depth
+        self.drape = drape
+        self.backend = backend
+    }
 
     /// Use the rig's foot, shoulder and neck pivots on both rendering paths.
     public func applyPosture(to values: inout [ParameterID: Float]) {
+        _ = applyPostureReportingRust(to: &values)
+    }
+
+    /// Returns true when the Rust `surfaceMotion` module performed the update.
+    @discardableResult
+    func applyPostureReportingRust(to values: inout [ParameterID: Float]) -> Bool {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.surfaceMotion) {
+            #if DEBUG
+            let forcedFailure = RustSurfaceTestHooks.consumePosture()
+            #else
+            let forcedFailure = false
+            #endif
+            if !forcedFailure, RustSurfacePostureBridge.apply(pose: self, values: &values) {
+                RustCoreActivity.recordRust(.surfaceMotion)
+                return true
+            }
+            RustCoreActivity.recordFallback(.surfaceMotion)
+        }
+        #endif
+        applyPostureSwift(to: &values)
+        return false
+    }
+
+    private func applyPostureSwift(to values: inout [ParameterID: Float]) {
         func add(_ id: ParameterID, _ delta: Float) {
             guard let descriptor = StandardParameters.descriptor(for: id) else { return }
             values[id] = descriptor.clamp((values[id] ?? descriptor.defaultValue) + delta)
@@ -456,10 +524,86 @@ public struct SurfaceInteraction: Sendable {
     private var lift = SpringDamper()
     private var skirt = SpringDamper2(frequency: 2.45, dampingRatio: 0.48)
     private var time: Double?
+    private let backend: CoreBackend
+    #if CASTOR_RUST_CORE
+    private var rustState: RustSurfaceInteractionState?
+    private var rustGrip: SurfaceGrip?
+    #endif
 
-    public init() {}
+    public init(backend: CoreBackend = .automatic) {
+        self.backend = backend
+        #if CASTOR_RUST_CORE
+        self.rustState = nil
+        self.rustGrip = nil
+        if backend.runsRust(.surfaceMotion) {
+            if let state = RustSurfaceInteractionState() {
+                self.rustState = state
+            } else {
+                RustCoreActivity.recordFallback(.surfaceMotion)
+            }
+        }
+        #endif
+    }
+
+    /// Whether this interaction is actually running the Rust core right now.
+    public var usesRust: Bool {
+        #if CASTOR_RUST_CORE
+        return rustState != nil
+        #else
+        return false
+        #endif
+    }
+
+    #if CASTOR_RUST_CORE
+    private mutating func adoptRustState() {
+        guard let state = rustState else { return }
+        let raw = state.raw
+        if raw.has_grip != 0, let grip = rustGrip {
+            self.grip = grip
+        } else {
+            self.grip = nil
+        }
+        held = raw.has_held != 0 ? grip : nil
+        hand = SIMD2(raw.hand_x, raw.hand_y)
+        pin = SpringDamper2(value: SIMD2(raw.pin_value_x, raw.pin_value_y),
+                            frequency: raw.pin_frequency, dampingRatio: raw.pin_damping_ratio)
+        pin.velocity = SIMD2(raw.pin_velocity_x, raw.pin_velocity_y)
+        lift = SpringDamper(value: raw.lift_value, frequency: raw.lift_frequency,
+                            dampingRatio: raw.lift_damping_ratio)
+        lift.velocity = raw.lift_velocity
+        skirt = SpringDamper2(value: SIMD2(raw.skirt_value_x, raw.skirt_value_y),
+                              frequency: raw.skirt_frequency, dampingRatio: raw.skirt_damping_ratio)
+        skirt.velocity = SIMD2(raw.skirt_velocity_x, raw.skirt_velocity_y)
+        time = raw.has_time != 0 ? raw.time : nil
+        rustState = nil
+        rustGrip = nil
+    }
+    #endif
 
     public mutating func begin(_ contact: SurfaceGrip?) {
+        #if CASTOR_RUST_CORE
+        if rustState != nil {
+            #if DEBUG
+            let forcedFailure = RustSurfaceTestHooks.consumeInteractionOperation()
+            #else
+            let forcedFailure = false
+            #endif
+            if !forcedFailure, var state = rustState, state.begin(contact) {
+                rustState = state
+                if let contact {
+                    rustGrip = contact
+                    held = contact
+                    pose = nil
+                } else {
+                    held = nil
+                }
+                RustCoreActivity.recordRust(.surfaceMotion)
+                return
+            }
+            RustCoreActivity.recordFallback(.surfaceMotion)
+            adoptRustState()
+        }
+        #endif
         guard let contact else { end(); return }
         // A new press cannot inherit another limb's velocity.
         pin.snap(to: .zero)
@@ -472,6 +616,22 @@ public struct SurfaceInteraction: Sendable {
     }
 
     public mutating func move(to point: SIMD2<Float>) {
+        #if CASTOR_RUST_CORE
+        if rustState != nil {
+            #if DEBUG
+            let forcedFailure = RustSurfaceTestHooks.consumeInteractionOperation()
+            #else
+            let forcedFailure = false
+            #endif
+            if !forcedFailure, var state = rustState, state.move(to: point) {
+                rustState = state
+                RustCoreActivity.recordRust(.surfaceMotion)
+                return
+            }
+            RustCoreActivity.recordFallback(.surfaceMotion)
+            adoptRustState()
+        }
+        #endif
         guard let held, point.x.isFinite, point.y.isFinite else { return }
         let d = (point - held.start) / held.radius
         let length = simd_length(d)
@@ -481,11 +641,59 @@ public struct SurfaceInteraction: Sendable {
     }
 
     public mutating func end() {
+        #if CASTOR_RUST_CORE
+        if rustState != nil {
+            #if DEBUG
+            let forcedFailure = RustSurfaceTestHooks.consumeInteractionOperation()
+            #else
+            let forcedFailure = false
+            #endif
+            if !forcedFailure, var state = rustState, state.end() {
+                rustState = state
+                held = nil
+                RustCoreActivity.recordRust(.surfaceMotion)
+                return
+            }
+            RustCoreActivity.recordFallback(.surfaceMotion)
+            adoptRustState()
+        }
+        #endif
         held = nil
         hand = .zero
     }
 
     public mutating func update(at now: Double) {
+        #if CASTOR_RUST_CORE
+        if rustState != nil {
+            #if DEBUG
+            let forcedFailure = RustSurfaceTestHooks.consumeInteractionOperation()
+            #else
+            let forcedFailure = false
+            #endif
+            if !forcedFailure, var state = rustState, let result = state.update(at: now) {
+                rustState = state
+                RustCoreActivity.recordRust(.surfaceMotion)
+                switch result.action {
+                case 1:
+                    if let grip = rustGrip {
+                        pose = SurfacePose(grip: grip,
+                                           translation: SIMD2(result.translation_x, result.translation_y),
+                                           depth: result.depth,
+                                           drape: SIMD2(result.drape_x, result.drape_y),
+                                           backend: backend)
+                    }
+                case 2:
+                    pose = nil
+                default:
+                    break
+                }
+                if result.grip_cleared != 0 { rustGrip = nil }
+                return
+            }
+            RustCoreActivity.recordFallback(.surfaceMotion)
+            adoptRustState()
+        }
+        #endif
         guard now.isFinite else { return }
         let dt = Float(min(0.25, max(0, now - (time ?? now - 1/60))))
         time = now
@@ -537,7 +745,7 @@ public struct SurfaceInteraction: Sendable {
         let active = simd_length(offset) + abs(lift.value) + simd_length(drape) > 0.0006
             || simd_length(pin.velocity) + abs(lift.velocity) + simd_length(skirt.velocity) > 0.012
         pose = active ? SurfacePose(grip: grip, translation: offset, depth: max(0, min(0.4, lift.value)),
-                                    drape: drape) : nil
+                                    drape: drape, backend: backend) : nil
         if !active && !holding { self.grip = nil }
     }
 }

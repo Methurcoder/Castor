@@ -11,20 +11,65 @@ public struct SurfacePatch {
         public let uvs: [SIMD2<Float>]
         public let indices: [UInt32]
         public let light: [Float]
+        /// True when this mesh was computed by the Rust core (`surfacePatch`).
+        public let usesRust: Bool
+
+        init(positions: [SIMD3<Float>], uvs: [SIMD2<Float>], indices: [UInt32], light: [Float],
+             usesRust: Bool) {
+            self.positions = positions
+            self.uvs = uvs
+            self.indices = indices
+            self.light = light
+            self.usesRust = usesRust
+        }
     }
 
     let center: SIMD2<Float>
     let radius: Float
     let pose: SurfacePose
     let projection: RenderProjectionContract
+    /// Whether this patch was created on the Rust backend.
+    public let usesRust: Bool
+    private let backend: CoreBackend
 
-    public init?(pose: SurfacePose, vertices: [String: [SIMD3<Float>]], projection: RenderProjectionContract) {
-        guard pose.grip.usesPatch, let center = pose.grip.anchor(in: vertices, projection: projection),
-              center.x.isFinite, center.y.isFinite, projection.cameraDistance > 0 else { return nil }
+    public init?(pose: SurfacePose, vertices: [String: [SIMD3<Float>]], projection: RenderProjectionContract,
+                 backend: CoreBackend = .automatic) {
+        var centerValue: SIMD2<Float>?
+        var rustSelected = false
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.surfacePatch) {
+            #if DEBUG
+            let forcedFailure = RustSurfaceTestHooks.consumePatchOperation()
+            #else
+            let forcedFailure = false
+            #endif
+            if forcedFailure {
+                RustCoreActivity.recordFallback(.surfacePatch)
+            } else {
+                switch RustSurfacePatchBridge.center(pose: pose, vertices: vertices, projection: projection) {
+                case let .success(center):
+                    RustCoreActivity.recordRust(.surfacePatch)
+                    rustSelected = true
+                    guard let center else { return nil }
+                    centerValue = center
+                case .failed:
+                    RustCoreActivity.recordFallback(.surfacePatch)
+                }
+            }
+        }
+        #endif
+        if centerValue == nil {
+            guard pose.grip.usesPatch, let center = pose.grip.anchor(in: vertices, projection: projection),
+                  center.x.isFinite, center.y.isFinite, projection.cameraDistance > 0 else { return nil }
+            centerValue = center
+        }
+        guard let center = centerValue else { return nil }
         self.center = center
         self.projection = projection
         self.pose = pose
         radius = pose.grip.radius
+        self.backend = backend
+        self.usesRust = rustSelected
     }
 
     /// A sleeve cannot reshape the face, the other sleeve or the body underneath.
@@ -49,6 +94,22 @@ public struct SurfacePatch {
     }
 
     func unproject(_ point: SIMD2<Float>) -> SIMD2<Float> {
+        #if CASTOR_RUST_CORE
+        if usesRust {
+            #if DEBUG
+            let forcedFailure = RustSurfaceTestHooks.consumePatchOperation()
+            #else
+            let forcedFailure = false
+            #endif
+            if !forcedFailure,
+               let result = RustSurfacePatchBridge.unproject(pose: pose, center: center, radius: radius,
+                                                             projection: projection, point: point) {
+                RustCoreActivity.recordRust(.surfacePatch)
+                return result
+            }
+            RustCoreActivity.recordFallback(.surfacePatch)
+        }
+        #endif
         let q = (point - center) / radius
         var x = q
         // Invert the bounded, smooth warp on a second press during recoil.
@@ -86,6 +147,27 @@ public struct SurfacePatch {
     /// Work is bounded even for unusual, overlapping user meshes.
     public func deform(_ vertices: [SIMD3<Float>], partID: String,
                        uvs: [SIMD2<Float>], indices: [UInt32]) -> Mesh? {
+        #if CASTOR_RUST_CORE
+        if usesRust {
+            #if DEBUG
+            let forcedFailure = RustSurfaceTestHooks.consumePatchOperation()
+            #else
+            let forcedFailure = false
+            #endif
+            if !forcedFailure {
+                switch RustSurfacePatchBridge.deform(pose: pose, center: center, radius: radius,
+                                                     projection: projection, partID: partID,
+                                                     vertices: vertices, uvs: uvs, indices: indices) {
+                case let .success(mesh):
+                    RustCoreActivity.recordRust(.surfacePatch)
+                    return mesh
+                case .failed:
+                    break
+                }
+            }
+            RustCoreActivity.recordFallback(.surfacePatch)
+        }
+        #endif
         guard affects(partID) else { return nil }
         guard !vertices.isEmpty, vertices.count == uvs.count else { return nil }
         var xy = [SIMD2<Float>]()
@@ -162,6 +244,6 @@ public struct SurfacePatch {
             if i < vertices.count { positions[i] = vertex } else { positions.append(vertex) }
             if inside { light[i] = shade(p) }
         }
-        return Mesh(positions: positions, uvs: uv, indices: triangles, light: light)
+        return Mesh(positions: positions, uvs: uv, indices: triangles, light: light, usesRust: false)
     }
 }

@@ -26,6 +26,15 @@ public struct ClothGrip: Sendable, Equatable {
     public let start: SIMD2<Float>
     /// Picture pixels the held spot moves at a full lean, sideways and down.
     public let reach: SIMD2<Float>
+    /// True when this grip was produced by the Rust core (`surfaceGrip`).
+    public let usesRust: Bool
+
+    public static func == (lhs: ClothGrip, rhs: ClothGrip) -> Bool {
+        lhs.partID == rhs.partID
+            && lhs.grab == rhs.grab && lhs.grabY == rhs.grabY
+            && lhs.pull == rhs.pull && lhs.pullX == rhs.pullX && lhs.pullY == rhs.pullY
+            && lhs.grabValue == rhs.grabValue && lhs.start == rhs.start && lhs.reach == rhs.reach
+    }
 
     /// The pull for the hand at `point`: in units of `reach`, so the held spot
     /// stays under the hand (the motion system keeps it in range).
@@ -44,7 +53,30 @@ public struct ClothGrip: Sendable, Equatable {
     /// at the point (its texture's alpha at rest). Only cloth that moves can
     /// be held: not the waist, nor over the legs, nor a cuff.
     public static func grab(rig: AvatarRig, at point: SIMD2<Float>,
+                            backend: CoreBackend = .automatic,
                             covers: (AvatarPart, SIMD2<Float>) -> Bool) -> ClothGrip? {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.surfaceGrip) {
+            #if DEBUG
+            let forcedFailure = RustSurfaceTestHooks.consumeClothGrab()
+            #else
+            let forcedFailure = false
+            #endif
+            if !forcedFailure {
+                let outcome = withoutActuallyEscaping(covers) { escapingCovers in
+                    RustClothGripBridge.grab(rig: rig, point: point, covers: escapingCovers)
+                }
+                switch outcome {
+                case let .success(grip):
+                    RustCoreActivity.recordRust(.surfaceGrip)
+                    return grip
+                case .failed:
+                    break
+                }
+            }
+            RustCoreActivity.recordFallback(.surfaceGrip)
+        }
+        #endif
         guard point.x.isFinite, point.y.isFinite else { return nil }
         for part in rig.parts.sorted(by: { $0.zOrder > $1.zOrder })
         where part.rect.contains(CGPoint(x: CGFloat(point.x), y: CGFloat(point.y))) {
@@ -71,7 +103,8 @@ public struct ClothGrip: Sendable, Equatable {
             let held = SIMD2((point.x - Float(part.rect.minX)) / Float(part.rect.width),
                              (point.y - Float(part.rect.minY)) / Float(part.rect.height))
             return ClothGrip(partID: part.id, grab: pinch.heldX, grabY: pinch.heldY, pull: pinch.pull,
-                             pullX: pinch.leanX, pullY: pinch.leanY, grabValue: held, start: point, reach: reach)
+                             pullX: pinch.leanX, pullY: pinch.leanY, grabValue: held, start: point, reach: reach,
+                             usesRust: false)
         }
         return nil
     }

@@ -41,6 +41,7 @@ public enum CoreBackend: Sendable, Equatable {
 public enum CoreModule: String, CaseIterable, Sendable {
     case spring, sway, motion, lipSyncAnalyzer, lipSyncTimeline
     case deformation, raster, gif
+    case surfaceGrip, surfacePatch, surfaceMotion
     case subjectMask, maskRefinement, maskFusion, subjectCandidates, downscale
     case holeFiller, layers, mouthKeyforms, partPlan
     case silhouetteDepth, ribbonDepth, bindingDepth
