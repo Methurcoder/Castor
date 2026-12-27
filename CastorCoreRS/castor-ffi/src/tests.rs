@@ -2271,7 +2271,7 @@ fn rig_pose_sweep_validates_and_keeps_outputs_until_success() {
     let mut nonfinite = [10i64; 3];
     let mut areas = [11.0f32; 9];
     let mut dispositions = [9u8; 3];
-    let mut call = |input: &[f32], parts: &[crate::rig::CastorPoseSweepPart]| -> i32 {
+    let call = |input: &[f32], parts: &[crate::rig::CastorPoseSweepPart]| -> i32 {
         let mut inv = [9i64; 3];
         let mut nf = [10i64; 3];
         let mut ar = [11.0f32; 9];

@@ -107,7 +107,6 @@ private func phase3CPlaneEqual(_ a: FloatPlane, _ b: FloatPlane) -> Bool {
     #expect(changed > 0)
     #expect(bakedChanged > 0)
 }
-#endif
 
 private func phase3CMascotScene(trial: Int, _ random: inout Phase3CRandom) -> (Bitmap, FloatPlane, CGFloat, CGFloat?, Int, Int) {
     let width = 150 + trial * 2, height = 100 + trial
@@ -400,3 +399,4 @@ private func phase3CKeyBits(_ ops: [DeformationOp]) -> [UInt64] {
     }
     #expect(rejected + review + accepted > 0)
 }
+#endif
