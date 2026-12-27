@@ -47,6 +47,35 @@ pub fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Whether Swift is running the unoptimized (Debug) math that calls `sin` and
+/// `cos` separately. Defaults to this Rust build's configuration; the Release
+/// static library is used by Debug Swift callers after they set it through
+/// `castor_core_set_swift_debug_math(1)`.
+pub static DEBUG_MATH: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(cfg!(debug_assertions));
+
+/// Paired sine and cosine as Swift computes it in the active configuration:
+/// optimized Swift on Apple fuses a `cos(x)`/`sin(x)` pair into
+/// `__sincosf_stret`, while Debug Swift calls them separately. `(sin, cos)`.
+#[inline(always)]
+pub fn sincos(x: f32) -> (f32, f32) {
+    #[cfg(target_vendor = "apple")]
+    if !DEBUG_MATH.load(std::sync::atomic::Ordering::Relaxed) {
+        #[repr(C)]
+        struct Float2 {
+            sin: f32,
+            cos: f32,
+        }
+        extern "C" {
+            fn __sincosf_stret(x: f32) -> Float2;
+        }
+        // SAFETY: plain C call with a float argument and two-float result.
+        let r = unsafe { __sincosf_stret(x) };
+        return (r.sin, r.cos);
+    }
+    (trig::sin(x), trig::cos(x))
+}
+
 /// Separate libm calls: LLVM would otherwise merge a cos and sin of one
 /// angle into `sincos`, which differs in the last bit for some inputs.
 pub mod trig {

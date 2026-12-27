@@ -75,3 +75,8 @@ jobs:
       - name: Test Arils with the selected backend
         if: runner.os == 'macOS'
         run: swift test --package-path Arils
+      - name: Test Rust parity in Release (macOS)
+        if: runner.os == 'macOS' && matrix.mode == '1'
+        run: |
+          swift test -c release -Xswiftc -enable-testing --package-path Arils --scratch-path "$RUNNER_TEMP/ArilsRelease" --filter "rust|Rust"
+          swift test -c release -Xswiftc -enable-testing --package-path CastorDesktop --scratch-path "$RUNNER_TEMP/CastorDesktopRelease" --filter "rust|Rust"

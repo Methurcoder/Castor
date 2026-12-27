@@ -18,8 +18,9 @@ pub fn bin_power(windowed: &[f32], bin: usize) -> f32 {
     let step = -2.0 * SWIFT_PI * bin as f32 / windowed.len() as f32;
     for (n, &value) in windowed.iter().enumerate() {
         let angle = step * n as f32;
-        real += value * trig::cos(angle);
-        imaginary += value * trig::sin(angle);
+        let (sin_angle, cos_angle) = crate::core::sincos(angle);
+        real += value * cos_angle;
+        imaginary += value * sin_angle;
     }
     real * real + imaginary * imaginary
 }

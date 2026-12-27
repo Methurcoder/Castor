@@ -23,6 +23,11 @@ final class RustMotion {
     #endif
 
     init?(descriptors: [ParameterDescriptor], configuration: MotionController.Configuration) {
+        #if DEBUG
+        // The linked Rust library is a Release build; tell it this Swift
+        // binary uses Debug math (separate sin/cos calls), so motion matches.
+        castor_core_set_swift_debug_math(1)
+        #endif
         var table: [ParameterID] = []
         var index: [ParameterID: Int] = [:]
         var described: [ParameterID: ParameterDescriptor] = [:]

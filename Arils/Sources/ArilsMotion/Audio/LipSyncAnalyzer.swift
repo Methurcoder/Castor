@@ -189,6 +189,11 @@ public final class LipSyncAnalyzer: @unchecked Sendable {
         let window = window.map { $0.isFinite ? $0 : 0 }
         #if CASTOR_RUST_CORE
         if backend.runsRust(.lipSyncAnalyzer) {
+            #if DEBUG
+            // The linked Rust library is a Release build; Debug Swift uses
+            // separate sin/cos calls, so tell the core before the DFT.
+            castor_core_set_swift_debug_math(1)
+            #endif
             var open: Float = 0, form: Float = 0
             let status = window.withUnsafeBufferPointer {
                 castor_lipsync_analyze($0.baseAddress, $0.count, sampleRate, &open, &form)

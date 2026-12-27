@@ -76,6 +76,11 @@ public struct LipSyncTimeline: Sendable, Equatable {
         }
         #if CASTOR_RUST_CORE
         if backend.runsRust(.lipSyncTimeline) {
+            #if DEBUG
+            // The linked Rust library is a Release build; Debug Swift uses
+            // separate sin/cos calls, so tell the core before the DFT.
+            castor_core_set_swift_debug_math(1)
+            #endif
             let count = castor_lipsync_timeline_frame_count(samples.count, sampleRate, frameRate)
             var open = [Float](repeating: 0, count: count), form = [Float](repeating: 0, count: count)
             let status = samples.withUnsafeBufferPointer { s in

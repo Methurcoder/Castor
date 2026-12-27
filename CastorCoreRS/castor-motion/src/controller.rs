@@ -1204,7 +1204,8 @@ impl Gaze {
                 let angle = self.rng.float(0.0, 2.0 * SWIFT_PI);
                 let size = self.rng.float(0.015, 0.04);
                 let from = self.pursuit.value;
-                let next = Saccade { from, to: v2add(from, v2mul([trig::cos(angle), trig::sin(angle)], size)), start: scheduled, duration: 0.02 };
+                let (sin_angle, cos_angle) = crate::core::sincos(angle);
+                let next = Saccade { from, to: v2add(from, v2mul([cos_angle, sin_angle], size)), start: scheduled, duration: 0.02 };
                 self.saccade = Some(next);
                 return position(&next, time).unwrap_or(next.to);
             }
