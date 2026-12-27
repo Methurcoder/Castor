@@ -47,6 +47,7 @@ final class GIFStream {
                 return
             } catch {
                 if backend == .rust { throw error }
+                RustCoreActivity.recordFallback(.gif)
             }
         }
         #else
@@ -55,6 +56,12 @@ final class GIFStream {
 
         swift = SwiftWriterBox(SwiftGIFWriter(width: width, height: height))
     }
+
+    #if DEBUG && CASTOR_RUST_CORE
+    /// Test hook (Debug builds only, per stream): fail the next Rust append
+    /// once as a caught panic would, so callers exercise the Swift fallback.
+    func debugFailNextRustAppend() { rust?.debugFailNextAppend = true }
+    #endif
 
     var usesRust: Bool {
         #if CASTOR_RUST_CORE
@@ -100,6 +107,10 @@ private final class RustGIFWriter {
     private let width: Int
     private let height: Int
     private var finished = false
+    #if DEBUG
+    /// Per-writer test hook: fail the next append once.
+    var debugFailNextAppend = false
+    #endif
 
     init(width: Int, height: Int) throws {
         var created: OpaquePointer?
@@ -125,6 +136,13 @@ private final class RustGIFWriter {
         guard canvas.width == width, canvas.height == height else {
             throw GIFStream.StreamError.invalidCanvas
         }
+        #if DEBUG
+        if debugFailNextAppend {
+            debugFailNextAppend = false
+            RustCoreActivity.recordFallback(.gif)
+            throw GIFStream.StreamError.backendFailure(Int32(CASTOR_GIF_INTERNAL_ERROR))
+        }
+        #endif
         var preview = PetCanvas(width: width, height: height)
         let status = canvas.bgra.withUnsafeBytes { source in
             preview.bgra.withUnsafeMutableBytes { destination in
@@ -139,8 +157,10 @@ private final class RustGIFWriter {
             }
         }
         guard status == Int32(CASTOR_GIF_OK) else {
+            RustCoreActivity.recordFallback(.gif)
             throw GIFStream.StreamError.backendFailure(status)
         }
+        RustCoreActivity.recordRust(.gif)
         return preview
     }
 
@@ -150,8 +170,10 @@ private final class RustGIFWriter {
         var length = 0
         let status = castor_gif_writer_finish(handle, &data, &length)
         guard status == Int32(CASTOR_GIF_OK), let data else {
+            RustCoreActivity.recordFallback(.gif)
             throw GIFStream.StreamError.backendFailure(status)
         }
+        RustCoreActivity.recordRust(.gif)
         defer { castor_gif_buffer_free(data, length) }
         finished = true
         return Data(bytes: data, count: length)

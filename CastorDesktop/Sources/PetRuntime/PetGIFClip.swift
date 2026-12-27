@@ -26,17 +26,27 @@ public enum PetGIFClip {
         }
     }
     public static func make(asset: PetAsset, options: PetGIFClipOptions, maximumBytes: Int = 5_000_000) async throws -> PetGIFClipResult {
+        try await make(asset: asset, options: options, maximumBytes: maximumBytes, firstBackend: .automatic,
+                       debugFailFirstRustAppend: false)
+    }
+
+    /// `firstBackend` is `.automatic` for callers; tests pass `.rust` to check
+    /// the error-to-Swift retry even while the gif module is still off by default.
+    static func make(asset: PetAsset, options: PetGIFClipOptions, maximumBytes: Int = 5_000_000,
+                     firstBackend: CoreBackend, debugFailFirstRustAppend: Bool = false) async throws -> PetGIFClipResult {
         do {
-            return try await encode(asset: asset, options: options, maximumBytes: maximumBytes, backend: .automatic)
+            return try await encode(asset: asset, options: options, maximumBytes: maximumBytes, backend: firstBackend,
+                                    debugFailFirstRustAppend: debugFailFirstRustAppend)
         } catch GIFStream.StreamError.backendFailure {
             // A Rust error (a caught panic is reported as one) poisons that
             // writer; re-encode the clip with the Swift writer and keep going.
-            return try await encode(asset: asset, options: options, maximumBytes: maximumBytes, backend: .swift)
+            return try await encode(asset: asset, options: options, maximumBytes: maximumBytes, backend: .swift,
+                                    debugFailFirstRustAppend: false)
         }
     }
 
     private static func encode(asset: PetAsset, options: PetGIFClipOptions, maximumBytes: Int,
-                               backend: CoreBackend) async throws -> PetGIFClipResult {
+                               backend: CoreBackend, debugFailFirstRustAppend: Bool) async throws -> PetGIFClipResult {
         guard options.background.count == 3 else { throw ExportError.invalidBackground }
         let duration = min(max(options.duration, 3), 5)
         for (dimension, fps) in [(384, 20), (320, 20), (256, 10)] {
@@ -48,6 +58,11 @@ public enum PetGIFClip {
             player.front.imageFrame = QualityRegistrationLayout.aspectFitRect(imageSize: size,
                 in: CGRect(x: 0, y: 0, width: dimension, height: dimension))
             var writer = try GIFStream(width: dimension, height: dimension, backend: backend), preview: [PetCanvas] = []
+            #if DEBUG && CASTOR_RUST_CORE
+            if debugFailFirstRustAppend { writer.debugFailNextRustAppend() }
+            #else
+            _ = debugFailFirstRustAppend
+            #endif
             var canvas = PetCanvas(width: dimension, height: dimension)
             for frame in 0..<(duration * fps) {
                 try Task.checkCancellation()

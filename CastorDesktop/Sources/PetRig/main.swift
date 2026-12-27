@@ -1,7 +1,13 @@
 // Developer verification tool; end users use the native creation UI.
+import ArilsCore
 import ArilsPlayer
 import Foundation
 import PetRuntime
+
+func finish(_ code: Int32) -> Never {
+    RustCoreActivity.reportToStandardError()
+    exit(code)
+}
 
 var args = CommandLine.arguments
 // --see-through: fill the hidden areas from the optional 3D component's parts.
@@ -29,7 +35,7 @@ if args.count >= 4 && args[1] == "--tug" {
         let pieces = at == nil
             ? archive.rig.parts.filter { ["hemParts", "armLeftParts", "armRightParts"].contains($0.id) }
             : Array(archive.rig.parts.prefix(1))
-        guard !pieces.isEmpty else { print("error: no clothing layers"); exit(1) }
+        guard !pieces.isEmpty else { print("error: no clothing layers"); finish(1) }
         var frame = 0, t = 0.0
         func render() throws {
             var canvas = PetCanvas(width: width, height: height)
@@ -75,8 +81,8 @@ if args.count >= 4 && args[1] == "--tug" {
             for _ in 0..<30 { player.pointerMoved(to: start + SIMD2(pull * 0.5, pull), canvasWidth: width, canvasHeight: height, time: t); try render() }
             print("\(piece.id): pressed at \(Int(start.x)),\(Int(start.y)); frames up to \(frame - 1)")
         }
-        exit(frame > 6 ? 0 : 1)
-    } catch { print("error: \(error.localizedDescription)"); exit(1) }
+        finish(frame > 6 ? 0 : 1)
+    } catch { print("error: \(error.localizedDescription)"); finish(1) }
 }
 // --pet ARCHIVE.arils OUTDIR: the pointer rests beside the head, strokes across it, then leaves;
 // 4.5 s at 20 frames a second (0000.png …), for checking how hair and body answer a pat.
@@ -87,7 +93,7 @@ if args.count >= 4 && args[1] == "--pet" {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let player = PetPlayer(archive: archive)
         let width = archive.rig.imageWidth, height = archive.rig.imageHeight
-        guard let head = archive.rig.firstPart(ofKind: .head)?.rect else { print("error: no head"); exit(1) }
+        guard let head = archive.rig.firstPart(ofKind: .head)?.rect else { print("error: no head"); finish(1) }
         let rest = SIMD2(Float(head.maxX + head.width * 0.6), Float(head.midY))
         let fps = 20.0
         for frame in 0..<90 {
@@ -113,8 +119,8 @@ if args.count >= 4 && args[1] == "--pet" {
             try PortableRigImage(width: width, height: height, rgba: rgba).pngData()
                 .write(to: directory.appendingPathComponent(String(format: "%04d.png", frame)))
         }
-        exit(0)
-    } catch { print("error: \(error.localizedDescription)"); exit(1) }
+        finish(0)
+    } catch { print("error: \(error.localizedDescription)"); finish(1) }
 }
 // --frames ARCHIVE.arils OUTDIR [YAW]: the character turned to its yaw limits (or ±YAW degrees past them,
 // for checks), halfway, and its pitch limits (0.png … 6.png).
@@ -152,8 +158,8 @@ if args.count >= 4 && args[1] == "--frames" {
         }
         print("parts: " + archive.rig.parts.sorted { $0.zOrder < $1.zOrder }.map(\.id).joined(separator: " "))
         print("pose limits: \(limits)")
-        exit(0)
-    } catch { print("error: \(error.localizedDescription)"); exit(1) }
+        finish(0)
+    } catch { print("error: \(error.localizedDescription)"); finish(1) }
 }
 do {
     let source: PortableRigImage, asset: PetAsset, output: URL
@@ -175,7 +181,7 @@ do {
         for warning in prepared.warnings { print(warning) }
     } else {
         print("usage: pet-rig INPUT.png OUTPUT.arils|OUTPUT.json [MARKERS.json] [--see-through]\n       pet-rig --quality FRONT.png SIDE.png OUTPUT FRONT_MARKERS.json SIDE_MARKERS.json [--left]\n       pet-rig --frames ARCHIVE.arils OUTDIR [YAW]\n       pet-rig --pet ARCHIVE.arils OUTDIR\n       pet-rig --tug ARCHIVE.arils OUTDIR [--right | --at X,Y]")
-        exit(1)
+        finish(1)
     }
     let data: Data
     switch output.pathExtension.lowercased() {
@@ -185,4 +191,6 @@ do {
     }
     try data.write(to: output, options: .withoutOverwriting)
     print("Created \(source.width) × \(source.height), \(data.count) bytes. Developer output; validate markers/appearance before use.")
-} catch { print("error: \(error.localizedDescription)"); exit(1) }
+} catch { print("error: \(error.localizedDescription)"); finish(1) }
+
+finish(0)

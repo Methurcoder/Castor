@@ -2,6 +2,11 @@ import ArilsCore
 import Foundation
 import PetRuntime
 
+func finish(_ code: Int32) -> Never {
+    RustCoreActivity.reportToStandardError()
+    exit(code)
+}
+
 // pet-snapshot PET_FILE OUT_PREFIX [WIDTH HEIGHT]
 //     Writes OUT_PREFIX-<t>.ppm for a few points in time, composited over grey.
 //     Add --wide-head for the wider head movement beta.
@@ -14,7 +19,7 @@ import PetRuntime
 let arguments = CommandLine.arguments
 guard arguments.count >= 3 else {
     print("usage: pet-snapshot PET_FILE OUT_PREFIX [WIDTH HEIGHT] [--pose YAW PITCH [--eyes OPENNESS] | --turn VALUE]")
-    exit(1)
+    finish(1)
 }
 // CASTOR_RASTER_BACKEND=swift|rust picks the rasterizer (default: automatic).
 switch ProcessInfo.processInfo.environment["CASTOR_RASTER_BACKEND"] {
@@ -45,7 +50,7 @@ do {
         let result = try await PetGIFClip.make(asset: asset, options: options)
         try result.data.write(to: URL(fileURLWithPath: "\(arguments[2]).gif"), options: .withoutOverwriting)
         print("GIF: \(result.dimension)px, \(result.fps)fps, \(result.data.count) bytes")
-        exit(0)
+        finish(0)
     }
     let player = PetPlayback(asset: asset, wideHeadMovement: arguments.contains("--wide-head"))
     var canvas = PetCanvas(width: width, height: height)
@@ -57,7 +62,7 @@ do {
         player.viewPitch = 0
         player.render(into: &canvas, time: 0)
         try writePPM(canvas, to: "\(arguments[2]).ppm")
-        exit(0)
+        finish(0)
     }
     if let flag = arguments.firstIndex(of: "--pose"), arguments.count > flag + 2,
        let yaw = Float(arguments[flag + 1]), let pitch = Float(arguments[flag + 2]) {
@@ -74,7 +79,7 @@ do {
         }
         player.render(into: &canvas, time: 0)
         try writePPM(canvas, to: "\(arguments[2]).ppm")
-        exit(0)
+        finish(0)
     }
 
     if let flag = arguments.firstIndex(of: "--gaze"), arguments.count > flag + 2,
@@ -85,7 +90,7 @@ do {
         ]
         player.render(into: &canvas, time: 0)
         try writePPM(canvas, to: "\(arguments[2]).ppm")
-        exit(0)
+        finish(0)
     }
 
     let started = Date()
@@ -107,5 +112,5 @@ do {
     print(String(format: "%d frames at %dx%d in %.2fs (%.1f ms/frame)", frames, width, height, seconds, seconds / Double(frames) * 1000))
 } catch {
     print("error: \(error)")
-    exit(1)
+    finish(1)
 }

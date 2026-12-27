@@ -21,6 +21,23 @@ SPEC = importlib.util.spec_from_file_location('castor_setup_builder', ROOT/'scri
 SETUP = importlib.util.module_from_spec(SPEC); SPEC.loader.exec_module(SETUP)
 
 
+def require_rust_symbols(binary: Path, runner=subprocess.run, nm: str | None = None) -> int:
+    """Fail when the Mac app was built without the Rust core. Run before strip."""
+    nm = nm or shutil.which('nm') or '/usr/bin/nm'
+    completed = runner([nm, str(binary)], check=True, capture_output=True, text=True)
+    symbols = [line for line in completed.stdout.splitlines() if '_castor_' in line]
+    # The app also links small C shims named castor_* even without Rust; require
+    # an export that only the Rust static library defines.
+    markers = ('_castor_core_abi_version', '_castor_gif_writer_create', '_castor_motion_spring_step',
+               '_castor_rasterizer_create', '_castor_deformer_create', '_castor_rig_part_plan')
+    if not any(any(marker in line for marker in markers) for line in symbols):
+        raise ValueError(
+            f'Mac app binary has no Rust core symbols (_castor_*): {binary}. '
+            'Stage the static library with scripts/build-castor-core-rs.py and rebuild '
+            '(Xcode may reuse a cached package manifest evaluation after staging).')
+    return len(symbols)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
@@ -74,6 +91,8 @@ def main():
                 raise ValueError('Prepared Mac GUI speech helper is missing')
             shutil.copytree(helper,resources/'CastorNeuralTTS.app',symlinks=False)
             subprocess.run(['/usr/bin/codesign','--force','--deep','--sign','-',str(resources/'CastorNeuralTTS.app')],check=True)
+        linked_rust = require_rust_symbols(app/'Contents/MacOS/Castor')
+        print(f'Rust core symbols in Castor: {linked_rust}')
         subprocess.run(['/usr/bin/strip','-S','-x',str(app/'Contents/MacOS/Castor')],check=True)
         agent=app/'Contents/Library/Helpers/CastorAgentLauncher.app'
         if agent.is_dir():

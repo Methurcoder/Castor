@@ -1,35 +1,37 @@
 import Foundation
 
 /// Which implementation runs a shared kernel. `.automatic` uses the Rust core
-/// (CastorCoreRS) only for modules enabled in `CoreModule.rustByDefault`
-/// (plus Debug-only `CASTOR_RUST_MODULES`); `.swift` and `.rust` force one
-/// implementation when the shared core is linked.
+/// (CastorCoreRS) only for modules enabled in `CoreModule.rustByDefault`,
+/// unless a Debug or `CASTOR_RUST_COMPARE` build overrides the set with
+/// `CASTOR_RUST_MODULES`; `.swift` and `.rust` force one implementation when
+/// the shared core is linked.
 public enum CoreBackend: Sendable, Equatable {
     case automatic, swift, rust
 
     /// Whether this backend choice selects Rust for `module`.
     ///
     /// `.swift` is always Swift and `.rust` is always Rust. `.automatic` is
-    /// Rust only when the module is listed in `CoreModule.rustByDefault`;
-    /// Debug builds also honour the environment variable
-    /// `CASTOR_RUST_MODULES=motion,gif` for comparison, Release never reads
-    /// the environment. Calls into Rust are compiled only when the shared
-    /// core is linked (`CASTOR_RUST_CORE`), so without it `.automatic` and
-    /// the `#if CASTOR_RUST_CORE` branches leave every module on Swift.
+    /// Rust when the module is listed in `CoreModule.rustByDefault`. Debug
+    /// builds and Release builds made with `-DCASTOR_RUST_COMPARE` replace the
+    /// default set with `CASTOR_RUST_MODULES=motion,gif` (an empty value means
+    /// all off); normal Release never reads the environment. Calls into Rust
+    /// are compiled only when the shared core is linked (`CASTOR_RUST_CORE`).
     public func runsRust(_ module: CoreModule) -> Bool {
+        let selected: Bool
         switch self {
         case .swift:
-            return false
+            selected = false
         case .rust:
-            return true
+            selected = true
         case .automatic:
-            if CoreModule.rustByDefault.contains(module) { return true }
-            #if DEBUG
-            return CoreModule.debugOverrides.contains(module)
-            #else
-            return false
-            #endif
+            if let overrides = CoreModule.debugOverrides {
+                selected = overrides.contains(module)
+            } else {
+                selected = CoreModule.rustByDefault.contains(module)
+            }
         }
+        if selected { RustCoreActivity.recordRust(module) }
+        return selected
     }
 }
 
@@ -48,22 +50,25 @@ public enum CoreModule: String, CaseIterable, Sendable {
     /// フェーズ0では空。比較テストに通ったものだけを足していく。
     public static let rustByDefault: Set<CoreModule> = []
 
-    #if DEBUG
-    /// Debug-only switchboard: `CASTOR_RUST_MODULES=motion,gif` adds modules
-    /// for automatic backends without changing the default. Release never
-    /// reads the environment.
-    static let debugOverrides: Set<CoreModule> = {
-        modules(fromEnvironment: ProcessInfo.processInfo.environment["CASTOR_RUST_MODULES"])
+    #if DEBUG || CASTOR_RUST_COMPARE
+    /// Comparison switchboard for Debug and `-DCASTOR_RUST_COMPARE` Release
+    /// builds: `CASTOR_RUST_MODULES=motion,gif` replaces the default set
+    /// (`CASTOR_RUST_MODULES=` means all off). Normal Release and the app do
+    /// not compile this or read the environment.
+    static let debugOverrides: Set<CoreModule>? = {
+        guard let raw = ProcessInfo.processInfo.environment["CASTOR_RUST_MODULES"] else { return nil }
+        return modules(fromEnvironment: raw)
     }()
 
     /// Parses a comma-separated list, ignoring unknown names and whitespace.
-    static func modules(fromEnvironment value: String?) -> Set<CoreModule> {
-        guard let value else { return [] }
+    /// Returns nil when the variable is absent.
+    static func modules(fromEnvironment value: String?) -> Set<CoreModule>? {
+        guard let value else { return nil }
         return Set(value.split(separator: ",").compactMap {
             CoreModule(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines))
         })
     }
     #else
-    static let debugOverrides: Set<CoreModule> = []
+    static let debugOverrides: Set<CoreModule>? = nil
     #endif
 }

@@ -5,6 +5,11 @@ import simd
 import ArilsCore
 import ArilsMotion
 
+func finish(_ code: Int32) -> Never {
+    RustCoreActivity.reportToStandardError()
+    exit(code)
+}
+
 // Motion evaluation harness: `swift run arils-motion-eval [--audio a.wav ...] [--json out.json]`.
 //
 // Runs deterministic scenarios through `MotionController` and prints the
@@ -25,7 +30,7 @@ while let argument = arguments.next() {
         jsonPath = arguments.next()
     default:
         FileHandle.standardError.write(Data("unknown argument: \(argument)\n".utf8))
-        exit(2)
+        finish(2)
     }
 }
 
@@ -613,3 +618,5 @@ if let jsonPath {
     let data = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
     try data.write(to: URL(fileURLWithPath: jsonPath))
 }
+
+RustCoreActivity.reportToStandardError()

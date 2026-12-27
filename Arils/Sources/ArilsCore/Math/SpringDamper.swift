@@ -45,6 +45,7 @@ public struct SpringDamper: Sendable {
                 velocity = newVelocity
                 return value
             }
+            RustCoreActivity.recordFallback(.spring)
         }
         #endif
         let omega = 2 * Float.pi * max(0.0001, frequency)
@@ -107,6 +108,7 @@ public struct SpringDamper2: Sendable {
                 velocity = SIMD2(newVelocity.0, newVelocity.1)
                 return value
             }
+            RustCoreActivity.recordFallback(.spring)
         }
         #endif
         let omega = 2 * Float.pi * max(0.0001, frequency)

@@ -130,6 +130,7 @@ public final class SwaySimulator {
                     channels[index] = channel
                     continue
                 }
+                RustCoreActivity.recordFallback(.sway)
             }
             #endif
             var remaining = min(context.deltaTime, 0.5)

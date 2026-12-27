@@ -8,14 +8,15 @@ import Testing
     #expect(CoreModule.rustByDefault.isEmpty)
     for module in CoreModule.allCases {
         #expect(!CoreBackend.swift.runsRust(module), "\(module)")
-        let automatic = CoreModule.rustByDefault.contains(module) || CoreModule.debugOverrides.contains(module)
+        let automatic = CoreModule.debugOverrides?.contains(module) ?? CoreModule.rustByDefault.contains(module)
         #expect(CoreBackend.automatic.runsRust(module) == automatic, "\(module)")
         #expect(CoreBackend.rust.runsRust(module), "\(module)")
     }
-    // In the normal state (no local override) every automatic module is Swift.
-    if CoreModule.debugOverrides.isEmpty {
+    // In the normal state (no local override) every automatic module is Swift
+    // while rustByDefault is still empty.
+    if CoreModule.debugOverrides == nil {
         for module in CoreModule.allCases {
-            #expect(!CoreBackend.automatic.runsRust(module), "\(module)")
+            #expect(CoreBackend.automatic.runsRust(module) == CoreModule.rustByDefault.contains(module), "\(module)")
         }
     }
 }
@@ -37,11 +38,12 @@ import Testing
 }
 #endif
 
-#if DEBUG
-@Test func debugModuleListParsesCommaSeparatedNames() {
-    #expect(CoreModule.modules(fromEnvironment: nil).isEmpty)
-    #expect(CoreModule.modules(fromEnvironment: "").isEmpty)
+#if DEBUG || CASTOR_RUST_COMPARE
+@Test func compareModuleListParsesCommaSeparatedNames() {
+    #expect(CoreModule.modules(fromEnvironment: nil) == nil)
+    #expect(CoreModule.modules(fromEnvironment: "") == [])
     #expect(CoreModule.modules(fromEnvironment: "motion, gif,unknown, spring,") == [.motion, .gif, .spring])
     #expect(CoreModule.modules(fromEnvironment: " raster ") == [.raster])
 }
+
 #endif
