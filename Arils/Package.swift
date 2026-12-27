@@ -8,7 +8,7 @@ import PackageDescription
 // manifests). CASTOR_RUST_CORE=1 requires it and CASTOR_RUST_CORE=0 keeps the
 // Swift implementations even when it is staged. Without it nothing needs Rust.
 // Linking it only compiles the Rust branches; CoreModule.rustByDefault decides
-// which modules actually run Rust (empty in phase 0).
+// which modules actually run Rust (gif, spring, sway, deformation, raster, motion).
 let rustLibraryName: String = {
     #if os(Windows)
     "castor_core.lib"
