@@ -218,5 +218,14 @@ crate::castor_ffi! {
     }
 }
 
+crate::castor_ffi! {
+    /// Tells the core whether the calling Swift binary uses unoptimized Debug
+    /// math (separate sin/cos calls). The Release static library defaults to
+    /// optimized Swift behavior; Debug Swift callers set 1 before rig use.
+    fn castor_core_set_swift_debug_math(enabled: u8) -> () {
+        castor_player::math::DEBUG_MATH.store(enabled != 0, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 #[cfg(test)]
 mod tests;

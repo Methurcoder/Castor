@@ -8,7 +8,7 @@ import Foundation
 import ArilsCore
 
 /// Owner of the Rust deformation evaluator (CastorCoreRS/castor-player).
-/// The rig is written once into a little-endian blob that
+/// The rig is written once into a little-endian blob (format version 2) that
 /// `castor_player::rig::Rig::from_blob` reads; each frame then passes one
 /// float per parameter (NaN = absent) and receives x, y, depth per vertex.
 final class RustDeformation: @unchecked Sendable {
@@ -16,6 +16,11 @@ final class RustDeformation: @unchecked Sendable {
     /// Set once the core reports an error (including a caught panic); later
     /// calls skip Rust and the owner continues with its Swift evaluator.
     private(set) var failed = false
+    #if DEBUG
+    /// Test hook (Debug builds only): fail the next evaluate once, as a
+    /// caught panic on the Rust handle would, so the Swift fallback runs.
+    var debugFailNextEvaluate = false
+    #endif
     private let parameterIndex: [ParameterID: Int]
     private let parameterCount: Int
     /// (part id, vertex count) in rig order.
@@ -47,11 +52,6 @@ final class RustDeformation: @unchecked Sendable {
 
         // Parts and ops first (they may add parameter-table entries), then the header.
         var body = Data()
-        // Base 14d2755 added clothPinch after this evaluator was ported.
-        // When a rig uses it, return nil so the owner keeps the Swift 3D path
-        // instead of silently dropping the op. (Recorded in the parity table;
-        // phase 1/2 teaches castor-player the new operation.)
-        var hasUnsupportedClothPinch = false
         swap(&blob, &body)
         let firstIndexByID = Dictionary(rig.parts.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
         for part in rig.parts {
@@ -90,20 +90,31 @@ final class RustDeformation: @unchecked Sendable {
                         u32(UInt32(key.vertexOffsets.count))
                         for o in key.vertexOffsets { f32(o.x); f32(o.y) }
                     }
-                case .clothPinch:
-                    hasUnsupportedClothPinch = true
+                case let .clothPinch(pinch):
+                    u8(7)
+                    u32(index(pinch.heldX)); u32(index(pinch.heldY))
+                    u32(index(pinch.pull)); u32(index(pinch.leanX)); u32(index(pinch.leanY))
+                    f32(pinch.radius)
+                    f32(pinch.gather.x); f32(pinch.gather.y)
+                    f32(pinch.reach.x); f32(pinch.reach.y)
+                    u32(UInt32(pinch.freedom.count))
+                    for f in pinch.freedom { f32(f) }
                 }
             }
         }
-        guard !hasUnsupportedClothPinch else { return nil }
         swap(&blob, &body)
-        blob.append(contentsOf: Array("CRIG".utf8)); u32(1)
+        blob.append(contentsOf: Array("CRIG".utf8)); u32(2)
         u32(UInt32(defaults.count))
         for d in defaults { f32(d) }
         i32(table[.angleY].map(Int32.init) ?? -1)
         u32(UInt32(rig.parts.count))
         blob.append(body)
 
+        #if DEBUG
+        // The linked Rust library is a Release build; tell it this Swift
+        // binary uses Debug math (separate sin/cos calls), so rotations match.
+        castor_core_set_swift_debug_math(1)
+        #endif
         var created: OpaquePointer?
         let status = blob.withUnsafeBytes { raw in
             castor_deformer_create(raw.bindMemory(to: UInt8.self).baseAddress, raw.count, &created)
@@ -133,6 +144,14 @@ final class RustDeformation: @unchecked Sendable {
 
     func evaluate(parameters: [ParameterID: Float]) -> [String: [SIMD3<Float>]]? {
         guard !failed else { return nil }
+        #if DEBUG
+        if debugFailNextEvaluate {
+            debugFailNextEvaluate = false
+            failed = true
+            RustCoreActivity.recordFallback(.deformation)
+            return nil
+        }
+        #endif
         var values = [Float](repeating: .nan, count: parameterCount)
         for (id, value) in parameters { if let i = parameterIndex[id] { values[i] = value } }
         var out = [Float](repeating: 0, count: vertexTotal * 3)
@@ -143,6 +162,7 @@ final class RustDeformation: @unchecked Sendable {
         }
         guard status == 0 else {
             failed = true
+            RustCoreActivity.recordFallback(.deformation)
             return nil
         }
         var result: [String: [SIMD3<Float>]] = [:]
@@ -155,6 +175,7 @@ final class RustDeformation: @unchecked Sendable {
             at += count * 3
             result[id] = vertices
         }
+        RustCoreActivity.recordRust(.deformation)
         return result
     }
 }

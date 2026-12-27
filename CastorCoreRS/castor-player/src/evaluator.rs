@@ -5,7 +5,7 @@
 //! "absent", which the Swift code treats the same as a non-finite value.
 
 use crate::math::*;
-use crate::rig::{Axis3, Op, Part, PartKind, Rig, SwayAxis, SwayProfile, WarpKey};
+use crate::rig::{Axis3, ClothPinch, Op, Part, PartKind, Rig, SwayAxis, SwayProfile, WarpKey};
 
 const YAW_PIVOT_ROW_TAPER_FRACTION: f32 = 0.5;
 const PITCH_PIVOT_ROW_TAPER_FRACTION: f32 = 0.22;
@@ -312,17 +312,45 @@ impl Evaluator {
         displacement
     }
 
-    fn keyform_displacement(&self, index: usize, vertex: usize, values: &[f32]) -> V2 {
+    /// Total non-affine vertex displacement: Swift `keyformBlends` runs first
+    /// for every `warpKeyform` op, then `clothPinches` for every `clothPinch`
+    /// op (both in declaration order), and the two sums are added in that order.
+    fn field_displacement(&self, index: usize, vertex: usize, rest: V2, values: &[f32]) -> V2 {
+        let part = &self.rig.parts[index];
         let mut displacement = [0f32; 2];
-        for op in &self.rig.parts[index].ops {
+        for op in &part.ops {
             if let Op::WarpKeyform { parameter_x, parameter_y, keys } = op {
                 if keys.is_empty() {
                     continue;
                 }
                 let x = self.parameter_value(*parameter_x, values);
                 let y = self.parameter_value(*parameter_y, values);
-                displacement = add2(displacement, keyform_offset(keys, x, y, vertex));
+                if let Some(offset) = keyform_offset(keys, x, y, vertex) {
+                    displacement = add2(displacement, offset);
+                }
             }
+        }
+        for op in &part.ops {
+            let Op::ClothPinch(pinch) = op else { continue };
+            let pull = clamp(self.parameter_value(pinch.pull, values), 0.0, 1.0);
+            let lean = [
+                clamp(self.parameter_value(pinch.lean_x, values), -1.0, 1.0),
+                clamp(self.parameter_value(pinch.lean_y, values), -1.0, 1.0),
+            ];
+            if !pull.is_finite() || !lean[0].is_finite() || !lean[1].is_finite() {
+                continue;
+            }
+            if !(pull != 0.0 || lean[0] != 0.0 || lean[1] != 0.0) {
+                continue;
+            }
+            let held = [
+                part.rect.min_x() as f32 + self.parameter_value(pinch.held_x, values) * part.rect.width() as f32,
+                part.rect.min_y() as f32 + self.parameter_value(pinch.held_y, values) * part.rect.height() as f32,
+            ];
+            if !held[0].is_finite() || !held[1].is_finite() {
+                continue;
+            }
+            displacement = add2(displacement, cloth_pinch_displacement(pinch, vertex, rest, held, pull, lean));
         }
         displacement
     }
@@ -349,7 +377,7 @@ impl Evaluator {
             for (vertex_index, &rest) in part.mesh.vertices.iter().enumerate() {
                 let warped = add2(
                     add2(rest, self.warp_displacement(index, rest, values, false)),
-                    self.keyform_displacement(index, vertex_index, values),
+                    self.field_displacement(index, vertex_index, rest, values),
                 );
                 vertices.push(add2(apply(&w, warped), inherited));
             }
@@ -505,8 +533,7 @@ fn pivot_in_image(pivot: V2, part: &Part) -> V2 {
 }
 
 fn rotation3(axis: Axis3, radians: f32) -> Mat3 {
-    let c = cos(radians);
-    let s = sin(radians);
+    let (s, c) = crate::math::sincos(radians);
     match axis {
         Axis3::X => Mat3::from_columns([1.0, 0.0, 0.0], [0.0, c, s], [0.0, -s, c]),
         Axis3::Y => Mat3::from_columns([c, 0.0, -s], [0.0, 1.0, 0.0], [s, 0.0, c]),
@@ -561,17 +588,40 @@ fn sample_grid2(head: &Part, values: &[V2], point: V2) -> V2 {
     add2(top, mul2(sub2(bottom, top), g.ty))
 }
 
+/// `ClothPinch.displacement`.
+fn cloth_pinch_displacement(pinch: &ClothPinch, vertex: usize, rest: V2, held: V2, pull: f32, lean: V2) -> V2 {
+    if vertex >= pinch.freedom.len() || !(pinch.radius > 0.0) {
+        return [0.0, 0.0];
+    }
+    let free = pinch.freedom[vertex];
+    if !(free > 0.0) {
+        return [0.0, 0.0];
+    }
+    let d = sub2(rest, held);
+    let length_squared = d[0] * d[0] + d[1] * d[1];
+    let falloff = exp(-length_squared / (pinch.radius * pinch.radius));
+    let gathered = [
+        ((-pinch.gather[0]) * pull) * d[0],
+        ((-pinch.gather[1]) * pull) * d[1],
+    ];
+    let leaned = [pinch.reach[0] * lean[0], pinch.reach[1] * lean[1]];
+    let inner = add2(gathered, leaned);
+    let scale = free * falloff;
+    [scale * inner[0], scale * inner[1]]
+}
+
 fn squared_distance(key: &WarpKey, x: f32, y: f32) -> f32 {
     let dx = key.x_value - x;
     let dy = key.y_value - y;
     dx * dx + dy * dy
 }
 
-/// `DeformationEvaluator.keyformOffset`.
-fn keyform_offset(keys: &[WarpKey], x: f32, y: f32, vertex: usize) -> V2 {
+/// `DeformationEvaluator.keyformOffset`. `None` mirrors Swift emitting no
+/// `KeyformBlend` for a vertex that no key's offsets cover.
+fn keyform_offset(keys: &[WarpKey], x: f32, y: f32, vertex: usize) -> Option<V2> {
     let valid: Vec<&WarpKey> = keys.iter().filter(|k| vertex < k.offsets.len()).collect();
     if valid.is_empty() {
-        return [0.0, 0.0];
+        return None;
     }
     let mut exact = valid[0];
     for key in &valid[1..] {
@@ -580,7 +630,7 @@ fn keyform_offset(keys: &[WarpKey], x: f32, y: f32, vertex: usize) -> V2 {
         }
     }
     if squared_distance(exact, x, y) < 1e-10 {
-        return exact.offsets[vertex];
+        return Some(exact.offsets[vertex]);
     }
 
     let distinct_sorted = |values: Vec<f32>| -> Vec<f32> {
@@ -640,5 +690,5 @@ fn keyform_offset(keys: &[WarpKey], x: f32, y: f32, vertex: usize) -> V2 {
     let o11 = offset(x1, y1);
     let top = add2(o00, mul2(sub2(o10, o00), tx));
     let bottom = add2(o01, mul2(sub2(o11, o01), tx));
-    add2(top, mul2(sub2(bottom, top), ty))
+    Some(add2(top, mul2(sub2(bottom, top), ty)))
 }

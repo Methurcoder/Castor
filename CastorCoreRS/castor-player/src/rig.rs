@@ -42,6 +42,20 @@ pub struct WarpKey {
     pub offsets: Vec<V2>,
 }
 
+/// `ClothPinch`, with parameter-table indices and normalized `held_x`/`held_y`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClothPinch {
+    pub held_x: usize,
+    pub held_y: usize,
+    pub pull: usize,
+    pub lean_x: usize,
+    pub lean_y: usize,
+    pub radius: f32,
+    pub gather: V2,
+    pub reach: V2,
+    pub freedom: Vec<f32>,
+}
+
 /// Parameters are indices into the rig's parameter table.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
@@ -52,6 +66,7 @@ pub enum Op {
     PerspectiveShift { parameter_x: usize, parameter_y: usize, strength: f32 },
     RegionSway { parameter: usize, region: Rect, axis: SwayAxis, profile: SwayProfile, gain: f32 },
     WarpKeyform { parameter_x: usize, parameter_y: usize, keys: Vec<WarpKey> },
+    ClothPinch(ClothPinch),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -93,7 +108,18 @@ pub struct Rig {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct BlobError;
+pub enum BlobError {
+    /// Malformed, unsupported version, or inconsistent blob.
+    Invalid,
+    /// The blob is valid so far but a required allocation failed.
+    OutOfMemory,
+}
+
+fn reserved<T>(n: usize) -> Result<Vec<T>, BlobError> {
+    let mut values = Vec::new();
+    values.try_reserve_exact(n).map_err(|_| BlobError::OutOfMemory)?;
+    Ok(values)
+}
 
 struct Reader<'a> {
     data: &'a [u8],
@@ -102,8 +128,8 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8], BlobError> {
-        let end = self.at.checked_add(n).ok_or(BlobError)?;
-        let slice = self.data.get(self.at..end).ok_or(BlobError)?;
+        let end = self.at.checked_add(n).ok_or(BlobError::Invalid)?;
+        let slice = self.data.get(self.at..end).ok_or(BlobError::Invalid)?;
         self.at = end;
         Ok(slice)
     }
@@ -128,7 +154,7 @@ impl<'a> Reader<'a> {
     fn count(&mut self, limit: usize) -> Result<usize, BlobError> {
         let n = self.u32()? as usize;
         if n > limit {
-            return Err(BlobError);
+            return Err(BlobError::Invalid);
         }
         Ok(n)
     }
@@ -141,33 +167,42 @@ impl<'a> Reader<'a> {
 }
 
 const MAGIC: &[u8; 4] = b"CRIG";
-const VERSION: u32 = 1;
+/// Version 2 added `clothPinch` (op tag 7). Version 1 blobs are refused.
+const VERSION: u32 = 2;
 /// Generous bounds so a corrupt blob cannot request huge allocations.
 const MAX_ITEMS: usize = 1 << 22;
 
 impl Rig {
-    /// Layout (little-endian): "CRIG", version u32, parameter count u32 +
+    /// Layout (little-endian): "CRIG", version u32 (2), parameter count u32 +
     /// defaults f32[], angleY index i32 (-1 = none), part count u32, then per
     /// part: kind u8, parent i32, rect f64[4], pivot f32[2], vertex count u32,
     /// vertices f32[2n], depths f32[n], columns i64, rows i64, op count u32,
-    /// ops (tag u8 + fields, see `read_op`).
+    /// ops (tag u8 + fields, see `read_op`). Op tags: 0 translate (param u32,
+    /// gain x/y f32), 1 rotate (param u32, pivot f32[2], degrees f32), 2
+    /// rotate3D (param u32, axis u8, pivot f32[3], degrees f32), 3 scale (param
+    /// u32, pivot f32[2], gain x/y f32), 4 perspectiveShift (paramX u32,
+    /// paramY u32, strength f32), 5 regionSway (param u32, region f64[4], axis
+    /// u8, profile u8, gain f32), 6 warpKeyform (paramX u32, paramY u32, key
+    /// count u32, then per key: x f32, y f32, offset count u32, offsets
+    /// f32[2n]), 7 clothPinch (heldX/heldY/pull/leanX/leanY u32, radius f32,
+    /// gather f32[2], reach f32[2], freedom count u32, freedom f32[n]).
     pub fn from_blob(data: &[u8]) -> Result<Rig, BlobError> {
         let mut r = Reader { data, at: 0 };
         if r.take(4)? != MAGIC || r.u32()? != VERSION {
-            return Err(BlobError);
+            return Err(BlobError::Invalid);
         }
         let parameter_count = r.count(MAX_ITEMS)?;
-        let mut defaults = Vec::with_capacity(parameter_count);
+        let mut defaults = reserved(parameter_count)?;
         for _ in 0..parameter_count {
             defaults.push(r.f32()?);
         }
         let angle_y = match r.i32()? {
             -1 => None,
             i if i >= 0 && (i as usize) < parameter_count => Some(i as usize),
-            _ => return Err(BlobError),
+            _ => return Err(BlobError::Invalid),
         };
         let part_count = r.count(MAX_ITEMS)?;
-        let mut parts = Vec::with_capacity(part_count);
+        let mut parts = reserved(part_count)?;
         for _ in 0..part_count {
             let kind = match r.u8()? {
                 0 => PartKind::Body,
@@ -178,35 +213,35 @@ impl Rig {
                 5 => PartKind::EyeRight,
                 6 => PartKind::Mouth,
                 7 => PartKind::Accessory,
-                _ => return Err(BlobError),
+                _ => return Err(BlobError::Invalid),
             };
             let parent = match r.i32()? {
                 -1 => None,
                 i if i >= 0 && (i as usize) < part_count => Some(i as usize),
-                _ => return Err(BlobError),
+                _ => return Err(BlobError::Invalid),
             };
             let rect = r.rect()?;
             let pivot = r.v2()?;
             let vertex_count = r.count(MAX_ITEMS)?;
-            let mut vertices = Vec::with_capacity(vertex_count);
+            let mut vertices = reserved(vertex_count)?;
             for _ in 0..vertex_count {
                 vertices.push(r.v2()?);
             }
-            let mut depths = Vec::with_capacity(vertex_count);
+            let mut depths = reserved(vertex_count)?;
             for _ in 0..vertex_count {
                 depths.push(r.f32()?);
             }
             let columns = r.i64()?;
             let rows = r.i64()?;
             let op_count = r.count(MAX_ITEMS)?;
-            let mut ops = Vec::with_capacity(op_count);
+            let mut ops = reserved(op_count)?;
             for _ in 0..op_count {
                 ops.push(read_op(&mut r, parameter_count)?);
             }
             parts.push(Part { kind, parent, rect, pivot, mesh: Mesh { vertices, depths, columns, rows }, ops });
         }
         if r.at != data.len() {
-            return Err(BlobError);
+            return Err(BlobError::Invalid);
         }
         Ok(Rig { defaults, angle_y, parts })
     }
@@ -215,7 +250,7 @@ impl Rig {
 fn parameter(r: &mut Reader, count: usize) -> Result<usize, BlobError> {
     let index = r.u32()? as usize;
     if index >= count {
-        return Err(BlobError);
+        return Err(BlobError::Invalid);
     }
     Ok(index)
 }
@@ -230,7 +265,7 @@ fn read_op(r: &mut Reader, count: usize) -> Result<Op, BlobError> {
                 0 => Axis3::X,
                 1 => Axis3::Y,
                 2 => Axis3::Z,
-                _ => return Err(BlobError),
+                _ => return Err(BlobError::Invalid),
             };
             let pivot = [r.f32()?, r.f32()?, r.f32()?];
             Op::Rotate3D { parameter, axis, pivot, degrees_per_unit: r.f32()? }
@@ -243,13 +278,13 @@ fn read_op(r: &mut Reader, count: usize) -> Result<Op, BlobError> {
             let axis = match r.u8()? {
                 0 => SwayAxis::Horizontal,
                 1 => SwayAxis::Vertical,
-                _ => return Err(BlobError),
+                _ => return Err(BlobError::Invalid),
             };
             let profile = match r.u8()? {
                 0 => SwayProfile::RampDown,
                 1 => SwayProfile::RampUp,
                 2 => SwayProfile::Bell,
-                _ => return Err(BlobError),
+                _ => return Err(BlobError::Invalid),
             };
             Op::RegionSway { parameter, region, axis, profile, gain: r.f32()? }
         }
@@ -257,12 +292,12 @@ fn read_op(r: &mut Reader, count: usize) -> Result<Op, BlobError> {
             let parameter_x = parameter(r, count)?;
             let parameter_y = parameter(r, count)?;
             let key_count = r.count(MAX_ITEMS)?;
-            let mut keys = Vec::with_capacity(key_count);
+            let mut keys = reserved(key_count)?;
             for _ in 0..key_count {
                 let x_value = r.f32()?;
                 let y_value = r.f32()?;
                 let n = r.count(MAX_ITEMS)?;
-                let mut offsets = Vec::with_capacity(n);
+                let mut offsets = reserved(n)?;
                 for _ in 0..n {
                     offsets.push(r.v2()?);
                 }
@@ -270,6 +305,32 @@ fn read_op(r: &mut Reader, count: usize) -> Result<Op, BlobError> {
             }
             Op::WarpKeyform { parameter_x, parameter_y, keys }
         }
-        _ => return Err(BlobError),
+        7 => {
+            let held_x = parameter(r, count)?;
+            let held_y = parameter(r, count)?;
+            let pull = parameter(r, count)?;
+            let lean_x = parameter(r, count)?;
+            let lean_y = parameter(r, count)?;
+            let radius = r.f32()?;
+            let gather = r.v2()?;
+            let reach = r.v2()?;
+            let freedom_count = r.count(MAX_ITEMS)?;
+            let mut freedom = reserved(freedom_count)?;
+            for _ in 0..freedom_count {
+                freedom.push(r.f32()?);
+            }
+            Op::ClothPinch(ClothPinch {
+                held_x,
+                held_y,
+                pull,
+                lean_x,
+                lean_y,
+                radius,
+                gather,
+                reach,
+                freedom,
+            })
+        }
+        _ => return Err(BlobError::Invalid),
     })
 }

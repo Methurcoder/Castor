@@ -3,9 +3,16 @@
 use std::slice;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use castor_player::{Evaluator, Rig};
+use castor_player::{BlobError, Evaluator, Rig};
 
-use crate::{FfiHandle, CASTOR_INVALID_ARGUMENT, CASTOR_OK};
+use crate::{FfiHandle, CASTOR_INTERNAL_ERROR, CASTOR_INVALID_ARGUMENT, CASTOR_OK};
+
+/// Size limits for the caller-supplied rig blob. A real character blob is a
+/// few hundred KiB at most; 256 MiB keeps every practical rig valid while a
+/// corrupt count cannot ask for unbounded memory. Rigs above one million
+/// vertices are rejected (enough for tens of thousands of mesh parts).
+const MAX_BLOB_BYTES: usize = 256 * 1024 * 1024;
+const MAX_TOTAL_VERTICES: usize = 1 << 20;
 
 pub struct CastorDeformer {
     evaluator: Evaluator,
@@ -26,22 +33,39 @@ impl FfiHandle for CastorDeformer {
 }
 
 crate::castor_ffi! {
-    /// Builds an evaluator from the blob written by Swift's `RustDeformation`.
+    /// Builds an evaluator from the version-2 blob written by Swift's
+    /// `RustDeformation`. Malformed or older-version blobs are rejected.
     fn castor_deformer_create(
         blob: *const u8,
         blob_length: usize,
         out_deformer: *mut *mut CastorDeformer,
     ) -> i32 {
-        if blob.is_null() || out_deformer.is_null() {
+        if blob.is_null() || out_deformer.is_null() || blob_length > MAX_BLOB_BYTES {
             return CASTOR_INVALID_ARGUMENT;
         }
-        let Ok(rig) = Rig::from_blob(slice::from_raw_parts(blob, blob_length)) else {
-            return CASTOR_INVALID_ARGUMENT;
+        let rig = match Rig::from_blob(slice::from_raw_parts(blob, blob_length)) {
+            Ok(rig) => rig,
+            Err(BlobError::OutOfMemory) => return CASTOR_INTERNAL_ERROR,
+            Err(BlobError::Invalid) => return CASTOR_INVALID_ARGUMENT,
         };
-        let counts: Vec<usize> = rig.parts.iter().map(|p| p.mesh.vertices.len()).collect();
-        let total = counts.iter().sum();
+        let mut counts: Vec<usize> = Vec::new();
+        if counts.try_reserve_exact(rig.parts.len()).is_err() {
+            return CASTOR_INTERNAL_ERROR;
+        }
+        let mut total: usize = 0;
+        for part in &rig.parts {
+            let Some(next) = total.checked_add(part.mesh.vertices.len()) else {
+                return CASTOR_INVALID_ARGUMENT;
+            };
+            total = next;
+            if total > MAX_TOTAL_VERTICES {
+                return CASTOR_INVALID_ARGUMENT;
+            }
+            counts.push(part.mesh.vertices.len());
+        }
+        let evaluator = Evaluator::new(rig);
         *out_deformer = Box::into_raw(Box::new(CastorDeformer {
-            evaluator: Evaluator::new(rig),
+            evaluator,
             counts,
             total,
             poisoned: AtomicBool::new(false),
@@ -83,12 +107,15 @@ crate::castor_ffi! {
             return CASTOR_INVALID_ARGUMENT;
         }
         let deformer = &*deformer;
-        if value_count != deformer.evaluator.rig().defaults.len() || out_length < deformer.total * 3 {
+        let Some(output_length) = deformer.total.checked_mul(3) else {
+            return CASTOR_INVALID_ARGUMENT;
+        };
+        if value_count != deformer.evaluator.rig().defaults.len() || out_length < output_length {
             return CASTOR_INVALID_ARGUMENT;
         }
         let values = if value_count == 0 { &[][..] } else { slice::from_raw_parts(values, value_count) };
         let parts = deformer.evaluator.evaluate(values);
-        let out = slice::from_raw_parts_mut(out_xyz, deformer.total * 3);
+        let out = slice::from_raw_parts_mut(out_xyz, output_length);
         let mut at = 0;
         for (part, &count) in parts.iter().zip(&deformer.counts) {
             for i in 0..count {

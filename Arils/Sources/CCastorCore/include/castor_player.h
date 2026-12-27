@@ -8,8 +8,9 @@
 extern "C" {
 #endif
 
-/// Rig deformation (DeformationEvaluator3D) built from the little-endian rig
-/// blob written by Swift (RustDeformation.swift).
+/// Rig deformation (DeformationEvaluator3D) built from the little-endian
+/// version-2 rig blob written by Swift (RustDeformation.swift). Older blob
+/// versions and malformed blobs are rejected with an invalid-argument status.
 typedef struct CastorDeformer CastorDeformer;
 
 int32_t castor_deformer_create(const uint8_t *blob, size_t blob_length, CastorDeformer **out_deformer);

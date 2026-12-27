@@ -23,13 +23,42 @@ public struct DeformationEvaluator3D: Sendable {
     private let rust: RustDeformation?
     #endif
 
+    /// Whether this evaluator is actually running the Rust core right now:
+    /// false for the `.swift` backend, when the Rust core is not linked, when
+    /// the rig blob was rejected, or after a Rust evaluation error fell back
+    /// to Swift.
+    public var usesRust: Bool {
+        #if CASTOR_RUST_CORE
+        guard let rust else { return false }
+        return !rust.failed
+        #else
+        return false
+        #endif
+    }
+
+    #if DEBUG
+    /// Test hook (Debug builds only): make this evaluator's next Rust
+    /// evaluation fail once, so the Swift fallback can be tested in isolation.
+    func debugFailNextRustEvaluate() {
+        #if CASTOR_RUST_CORE
+        rust?.debugFailNextEvaluate = true
+        #endif
+    }
+    #endif
+
     public init(rig: AvatarRig) {
         self.init(rig: rig, backend: .automatic)
     }
 
     public init(rig: AvatarRig, backend: CoreBackend) {
         #if CASTOR_RUST_CORE
-        self.rust = backend.runsRust(.deformation) ? RustDeformation(rig: rig) : nil
+        if backend.runsRust(.deformation) {
+            let created = RustDeformation(rig: rig)
+            if created == nil { RustCoreActivity.recordFallback(.deformation) }
+            self.rust = created
+        } else {
+            self.rust = nil
+        }
         #endif
         self.rig = rig
         self.legacy = DeformationEvaluator(rig: rig)

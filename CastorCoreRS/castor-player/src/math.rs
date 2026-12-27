@@ -22,6 +22,43 @@ pub fn sin(x: f32) -> f32 {
     std::hint::black_box(x).sin()
 }
 
+/// Whether Swift is running the unoptimized (Debug) math that calls `sin` and
+/// `cos` separately. Defaults to this Rust build's own configuration; the
+/// static library is always compiled in Release, so a Debug Swift caller sets
+/// it through `castor_core_set_swift_debug_math(1)` before evaluating rigs.
+pub static DEBUG_MATH: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(cfg!(debug_assertions));
+
+/// Paired sine and cosine as Swift computes it in the active configuration:
+/// optimized Swift on Apple fuses a `cos(x)`/`sin(x)` pair into
+/// `__sincosf_stret`, while Debug Swift calls them separately. `(sin, cos)`.
+#[inline(always)]
+pub fn sincos(x: f32) -> (f32, f32) {
+    #[cfg(target_vendor = "apple")]
+    if !DEBUG_MATH.load(std::sync::atomic::Ordering::Relaxed) {
+        // Apple's libm entry point LLVM calls for a fused sin/cos pair
+        // (`__sincosf_stret`, whose Mach-O symbol has the usual leading `_`).
+        #[repr(C)]
+        struct Float2 {
+            sin: f32,
+            cos: f32,
+        }
+        extern "C" {
+            fn __sincosf_stret(x: f32) -> Float2;
+        }
+        // SAFETY: plain C call with a float argument and two-float result.
+        let r = unsafe { __sincosf_stret(x) };
+        return (r.sin, r.cos);
+    }
+    (sin(x), cos(x))
+}
+
+/// `exp` as Swift's `Foundation.exp(Float)` (a separate `expf` call).
+#[inline(always)]
+pub fn exp(x: f32) -> f32 {
+    std::hint::black_box(x).exp()
+}
+
 #[inline(always)]
 pub fn smin(x: f32, y: f32) -> f32 {
     if y < x {
@@ -162,8 +199,7 @@ pub fn translation(t: V2) -> Mat3 {
 }
 
 pub fn rotation(radians: f32) -> Mat3 {
-    let c = cos(radians);
-    let s = sin(radians);
+    let (s, c) = sincos(radians);
     Mat3::from_columns([c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0])
 }
 

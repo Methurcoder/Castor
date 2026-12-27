@@ -20,6 +20,11 @@ const uint8_t *castor_core_version(void);
 /// ABI revision implemented by the linked library; matches CASTOR_CORE_ABI_VERSION.
 uint32_t castor_core_abi_version(void);
 
+/// Sets whether the calling Swift binary uses unoptimized Debug math (1) or
+/// optimized Release math (0) for fused sin/cos pairs. Optional; the static
+/// library defaults to optimized Swift behavior.
+void castor_core_set_swift_debug_math(uint8_t enabled);
+
 #ifdef __cplusplus
 }
 #endif
