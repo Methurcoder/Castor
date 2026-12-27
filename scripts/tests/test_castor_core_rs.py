@@ -256,6 +256,7 @@ class RustCoreContractTests(unittest.TestCase):
     def test_developer_tools_report_rust_activity(self):
         for relative in ("CastorDesktop/Sources/PetRig/main.swift",
                          "CastorDesktop/Sources/PetSnapshot/main.swift",
+                         "CastorDesktop/Sources/RandomCompare/main.swift",
                          "Arils/Tools/ArilsMotionEval/main.swift"):
             text = (ROOT / relative).read_text()
             self.assertIn("RustCoreActivity.reportToStandardError()", text, relative)
@@ -380,6 +381,29 @@ class RustCoreContractTests(unittest.TestCase):
         self.assertIn('"-p", "castor-ffi"', script)
         self.assertIn("--remap-path-prefix", script)
         self.assertIn('"lipo", "-create"', script)
+
+    def test_random_compare_is_a_rust_only_developer_tool(self):
+        # Built only when the shared Rust core is enabled, never as part of the
+        # app, installer or release archives.
+        desktop = DESKTOP_MANIFEST.read_text()
+        for declaration in (
+            r'(?s)rustCoreEnabled \? \[.*?\.executable\(name: "random-compare", targets: \["RandomCompare"\]\).*?\] : \[\]',
+            r'(?s)rustCoreEnabled \? \[.*?\.executableTarget\(name: "RandomCompare", dependencies: \["PetRuntime"\]\).*?\] : \[\]',
+        ):
+            self.assertRegex(desktop, declaration)
+        ungated = re.sub(r"rustCoreEnabled \? \[.*?\] : \[\]", "", desktop, flags=re.S)
+        self.assertNotIn("random-compare", ungated)
+        self.assertNotIn("RandomCompare", ungated)
+        for name in ("main.swift", "surface.swift", "extra.swift"):
+            self.assertTrue((ROOT / "CastorDesktop/Sources/RandomCompare" / name).is_file(), name)
+        shipping = [ROOT / "scripts" / name for name in (
+            "build-castor-app.py", "build-castor-setup.py", "build-castor-dmg.py", "prepare-castor-release.py")]
+        shipping.append(ROOT / "Castor/Castor.xcodeproj/project.pbxproj")
+        shipping += sorted((ROOT / ".github/workflows").glob("*.yml"))
+        for path in shipping:
+            text = path.read_text(errors="ignore")
+            self.assertNotIn("random-compare", text, str(path))
+            self.assertNotIn("RandomCompare", text, str(path))
 
 
 if __name__ == "__main__":

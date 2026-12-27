@@ -39,7 +39,10 @@ let package = Package(
         .executable(name: "CastorNeuralTTS", targets: ["CastorNeuralTTS"]),
         .executable(name: "pet-snapshot", targets: ["PetSnapshot"]),
         .executable(name: "pet-rig", targets: ["PetRig"]),
-    ],
+    ] + (rustCoreEnabled ? [
+        // Developer-only randomized Swift-vs-Rust comparison tool.
+        .executable(name: "random-compare", targets: ["RandomCompare"]),
+    ] : []),
     dependencies: [
         .package(path: "../Arils"),
         .package(path: "../CastorCore"),
@@ -101,7 +104,10 @@ let package = Package(
         // runtime on any platform without a window.
         .executableTarget(name: "PetSnapshot", dependencies: ["PetRuntime"]),
         .executableTarget(name: "PetRig", dependencies: ["PetRuntime"]),
-
+    ] + (rustCoreEnabled ? [
+        // Developer-only randomized Swift-vs-Rust comparison tool; never shipped.
+        .executableTarget(name: "RandomCompare", dependencies: ["PetRuntime"]),
+    ] : []) + [
         .testTarget(name: "PetRuntimeTests", dependencies: ["PetRuntime", .product(name: "ArilsPortable", package: "Arils")],
                     swiftSettings: rustSwiftSettings),
     ],
