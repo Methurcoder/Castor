@@ -4,7 +4,7 @@ Castor の共通部分・計算部分・パイプライン・保存形式を、�
 OS 固有の薄いアダプタを残して、段階的に Rust へ移す。11/11 の「最初から Tauri に移る」計画
 （`Castor-3D-lab/runs/seethrough/RUST_PLAN.md`）は使わない。
 
-この文書は計画と、フェーズ1までの実測結果。「未計測」「見込み」と書いたものは実測ではない。
+この文書は計画と、フェーズ2までの実測結果。「未計測」「見込み」と書いたものは実測ではない。
 
 ## 1. 方針
 
@@ -61,7 +61,7 @@ OS 固有の薄いアダプタを残して、段階的に Rust へ移す。11/11
 | C の窓口 | `CastorCoreRS/castor-ffi` だけが静的ライブラリ（`castor_core`）。全部の C 関数をここに置き、アプリに Rust の標準ライブラリが1つだけ入るようにする |
 | C の取り決め（ヘッダー） | `CastorCoreRS/include/*.h`（`castor_core.h` がまとめ）。`scripts/build-castor-core-rs.py` が `Arils/Sources/CCastorCore/` へ写す |
 | SwiftPM の C ターゲット | `Arils` パッケージの `CCastorCore`。`CASTOR_RUST_CORE=1` のとき（または静的ライブラリが置いてあり `CASTOR_RUST_CORE` 未設定のとき）存在し、`CASTOR_RUST_CORE=0` で外せる。`CastorDesktop` は Arils の product として使う。Xcode（Mac アプリ）は変数を設定しないので、置いてある静的ライブラリをリンクする |
-| 切り替え | `ArilsCore` の `CoreBackend`（`.automatic` / `.swift` / `.rust`）と `CoreModule`。`.automatic` は `CoreModule.rustByDefault` に入っているモジュールだけ Rust（フェーズ1終了時点は `gif`・`spring`・`sway`・`deformation`・`raster`・`motion`。B で足した `surfaceGrip`・`surfacePatch`・`surfaceMotion` は既定オフ）。`.swift` は常に Swift、`.rust` は常に Rust。Debug と `-DCASTOR_RUST_COMPARE` の Release だけ `CASTOR_RUST_MODULES` で既定を置き換えられる（空文字なら全部オフ）。通常の Release とアプリは環境を読まない |
+| 切り替え | `ArilsCore` の `CoreBackend`（`.automatic` / `.swift` / `.rust`）と `CoreModule`。`.automatic` は `CoreModule.rustByDefault` に入っているモジュールだけ Rust（フェーズ2終了時点は `gif`・`spring`・`sway`・`deformation`・`raster`・`motion`・`surfaceGrip`・`surfacePatch`・`surfaceMotion`・`archiveRead`・`savedPetRead`。`rustByDefault` が無いモジュールは残る）。`.swift` は常に Swift、`.rust` は常に Rust。Debug と `-DCASTOR_RUST_COMPARE` の Release だけ `CASTOR_RUST_MODULES` で既定を置き換えられる（空文字なら全部オフ）。通常の Release とアプリは環境を読まない |
 | Swift の包み | 今の Swift ファイルの中。Rust がエラーを返したら Swift 版へ切り替えて続け、状態を持つもの（モーション、描画）は切り替えをログに残す |
 | Rust 単体のテスト | 各 crate の `tests` と `castor-ffi` の `#[cfg(test)]`。Swift 版で作った正解データ（golden）と比べる |
 | 同じ出力のテスト | 各 Swift テストターゲットの中。`#if CASTOR_RUST_CORE` のときだけ動く。不一致は `withKnownIssue` で理由を付けて残す |
@@ -286,15 +286,17 @@ Mac アプリの大きさとビルド時間（Release、arm64、同じソース�
 
 | モジュール | 状態 | 比較テスト | 見本 | 10枚単独 | 動く場面 | 動作記録（rust / fallback） |
 |---|---|---|---|---|---|---|
-| `gif` | 一致 | `PetRuntimeTests/GIFClipTests` | 比較テスト + 6モード | 79出力一致 | GIF 2種・なでる等 79出力一致 | `492 / 0` |
+| `gif` | 一致 | `PetRuntimeTests/GIFClipTests` | 比較テスト + 6モード | 79出力一致 | GIF 2種・なでる等 79出力一致 | `486 / 0` |
 | `spring` | 一致 | `ArilsCoreTests/RustSpringParityTests` | 比較テスト + 6モード | 79出力一致 | GIF・つまむ・なでる・モーション 79出力一致 | `28,523,186 / 0` |
 | `sway` | 一致 | `ArilsMotionTests/RustSwayParityTests` | 比較テスト + 6モード | 79出力一致 | GIF・つまむ・なでる・モーション 79出力一致 | `1,503,192 / 0` |
-| `deformation` | 一致 | `ArilsRigTests/RustDeformationParityTests`（clothPinch 含む） | 比較テスト + 6モード | 79出力一致 | GIF・つまむ・なでる・モーション 79出力一致 | `1,035 / 0` |
-| `raster` | 一致 | `PetRuntimeTests/RustRasterParityTests`, `RustRasterCoverageTests` | 比較テスト + 6モード | 79出力一致 | GIF・つまむ・なでる・モーション 79出力一致 | `1,216 / 0` |
-| `motion` | 一致 | `ArilsMotionTests/RustMotionParityTests`（TugLayer 含む） | 比較テスト + 6モード | 79出力一致 | GIF・つまむ・なでる・モーション 79出力一致 | `751,817 / 0` |
-| `surfaceGrip` | 一致（B・既定オフ） | `ArilsRigTests/RustSurfaceParityTests` | 全 response・BlinkFade 201点・NaN | 79出力一致 | つまむ・なでるを含む79出力一致 | `2 / 0` |
-| `surfacePatch` | 一致（B・既定オフ） | `ArilsRigTests/RustSurfaceParityTests` | PartParallax 風リグ・deform/unproject | 79出力一致（実画像の activity は init 検証） | つまむ・なでるを含む79出力一致 | `76 / 0` |
-| `surfaceMotion` | 一致（B・既定オフ） | `ArilsRigTests/RustSurfaceParityTests` | pull/release/stop・odd timing | 79出力一致 | つまむ・なでるを含む79出力一致 | `1,238 / 0` |
+| `deformation` | 一致 | `ArilsRigTests/RustDeformationParityTests`（clothPinch 含む） | 比較テスト + 6モード | 79出力一致 | GIF・つまむ・なでる・モーション 79出力一致 | `957 / 0` |
+| `raster` | 一致 | `PetRuntimeTests/RustRasterParityTests`, `RustRasterCoverageTests` | 比較テスト + 6モード | 79出力一致 | GIF・つまむ・なでる・モーション 79出力一致 | `1,148 / 0` |
+| `motion` | 一致 | `ArilsMotionTests/RustMotionParityTests`（TugLayer 含む） | 比較テスト + 6モード | 79出力一致 | GIF・つまむ・なでる・モーション 79出力一致 | `751,596 / 0` |
+| `surfaceGrip` | 一致（B→既定オン） | `ArilsRigTests/RustSurfaceParityTests` | 全 response・BlinkFade 201点・NaN | 79出力一致 | つまむ・なでるを含む79出力一致 | `1 / 0` |
+| `surfacePatch` | 一致（B→既定オン） | `ArilsRigTests/RustSurfaceParityTests` | PartParallax 風リグ・deform/unproject | 79出力一致（実画像の activity は init 検証） | つまむ・なでるを含む79出力一致 | `38 / 0` |
+| `surfaceMotion` | 一致（B→既定オン） | `ArilsRigTests/RustSurfaceParityTests` | pull/release/stop・odd timing | 79出力一致 | つまむ・なでるを含む79出力一致 | `1,200 / 0` |
+| `archiveRead` | 一致 | `ArilsRigTests/RustArchiveReadParityTests`, `RustArchiveReadActivityTests` | 16フィクスチャ + 旧形式 + 変異 | 79出力一致 | 79出力一致（.arils 読込） | `68 / 0` |
+| `savedPetRead` | 一致 | `PetRuntimeTests/RustSavedPetReadTests`, `Castor/RustSavedPetReadTests` | 2 JSON + 43 odd + 変異 | 専用テスト（79/51はJSON経路なし） | 専用テスト（JSON 読込） | 読込テストで 1 / 0 |
 | `lipSyncAnalyzer` | 範囲不足 | `ArilsMotionTests/RustLipSyncParityTests` | 未確認 | 未確認 | 未確認 | 未確認（Accelerate と `form` 最大 0.0000028 差、既定オンは未承認） |
 | `lipSyncTimeline` | 範囲不足 | `ArilsMotionTests/RustLipSyncParityTests` | 未確認 | 未確認 | 未確認 | 同上 |
 | `subjectMask` | 範囲不足 | `ArilsRigTests/RustSubjectMaskParityTests` | 未確認 | 未確認 | 未確認 | 未確認（フェーズ3） |
@@ -429,6 +431,7 @@ B の14関数を足す前は 19,324,024 bytes・74個）。
 - `rust-module-compare.py --modules surfaceGrip,surfacePatch,surfaceMotion` は各モジュール単独で79出力すべて `same`、
   `fallback=0`。動作記録は `surfaceGrip` 2、`surfacePatch` 76、`surfaceMotion` 1,238。
   A の6モジュールと合わせた9モジュールを一括で比べても、9モジュールとも `same`・`fallback=0` だった。
+  フェーズ2で `archiveRead`・`savedPetRead` を足した後の最終比較でも既定は79出力 `same`・`fallback=0` だった。
 - 注意: 実画像79出力では、`00040 --at 512,760` の押下点が Swift と同じ `.support` 判定でパッチを作らないため、
   `surfacePatch` の76回は `SurfacePatch.init` の anchor 検証で、`deform`/`unproject` は実画像では走っていない。
   `deform`/`unproject` の一致は合成リグと PartParallax 風リグのテストで確認した。既定オフのため、通常の Release と
@@ -459,6 +462,78 @@ B の14関数を足す前は 19,324,024 bytes・74個）。
 - `HoleFiller` は `.rust` を選んだとき、エラーが起きても黙って戻るだけで Swift に切り替わらない。フェーズ3で直す。
 - Debug Swift から直接 FFI を使う場合は、変形の前に `castor_core_set_swift_debug_math(1)` を呼ばないと
   Release 最適化の `__sincosf_stret` と Debug の別々の sin/cos で回転がわずかにずれる。Swift の包みは Debug で設定する。
+
+## フェーズ2（2026-12-27）の結果
+
+### 準備
+
+1. `surfaceGrip` → `surfacePatch` → `surfaceMotion` を1部品1コミットで `rustByDefault` に追加した。各段階で通常 Release の既定ビルドと全オフ基準の79出力を比較して `same` を確認し、承認一覧のテストも更新した。
+2. 動作記録の二重計上を直した。`CoreBackend.runsRust` では数えず、各モジュールの Rust 呼び出しが成功した場所で `recordRust` を1回だけ呼ぶ（`spring`・`sway`・口パク・`ArilsRigPortable` の各部品も含む）。`runsRust` に記録が無いこと、`runsRust` を呼ぶ全モジュールに成功時の記録があることを静的検査で確かめる。フェーズ1の表の B の回数（2・76・1,238）は二重計上だった。
+3. 乱数比較ツール `random-compare` を `CastorDesktop` の Rust リンク時だけの開発用実行ファイルとして追加した（`CASTOR_RUST_COMPARE` 付き Release でビルド）。`motion`・`deform`・`raster`・`surface`・`full` を実際に動かし、`full` は全オフ・6部品・9部品で同じハッシュになることを確認。配布用スクリプト・Xcode プロジェクト・CI ワークフローに出てこないことを静的検査する。
+
+### A: `.arils` を読む
+
+- 新規 crate `castor-format`（外部 crate なし）。厳格なバイナリ plist パーサと `AvatarArchive` / `QualityAvatarArchive` / `AvatarRig` の型付き読み込みを実装した。
+  `Float` は4バイトまたは正確に表せる8バイトだけ、必須文字列の `$null` は拒否、未知の種類・変形・空の変形・重複キー・循環・自己参照を拒否し、
+  使わない項目や使われていないオブジェクトも含めて全表を検査する。`formatVersion: 99` や負の幅など Swift が1枚のとき受け入れる値は Rust も受け入れる。
+- C ABI は `castor_format_read_archive` と `castor_format_result_free` の2つだけ。結果は `CFMT` version 1 の1ブロブで、絵は写さず元ファイル内のオフセットと長さだけを返す。
+  Swift は `CoreModule.archiveRead` を通し、`AvatarArchive(data:backend:)` / `QualityAvatarArchive(data:backend:)` と `PetSource.loadAsset` で組み立てる。
+  `PetSource` は先頭が `bplist00` のときだけ Rust を1回呼んで single/Quality を決め、非 bplist は Rust に渡さず記録も増やさない。
+  Rust が失敗したら Swift が読み直し、失敗も含めて Swift の結果を正しい答えにする。
+- 上限（すべて `try_reserve` と checked 演算）: 入力 256MiB、結果 32MiB、plist オブジェクト 4,000,000、配列要素 2,000,000、辞書要素 100,000、
+  型付き件数 1,000,000、plist 深さ 256、検証ステップ 16,000,000、キー共有 32MiB。入力・結果は実ファイル（最大7.4MB・結果3.93MiB）の約8〜34倍、オブジェクト数はローカル最大577,043の約7倍。
+- 検証: 16個の合成フィクスチャ（旧形式・欠落項目・`neckForeground`・NaN/符号付き0・負矩形など）すべて Swift と Rust の全フィールド・順序・テクスチャバイトがビット一致。
+  ローカル311個の `.arils` は311/311一致、`v0.3.0`/`v1.1.0` の4アーカイブも4/4一致。79出力は `archiveRead` 単独・既定の両方で `same`、`fallback=0`（`archiveRead rust=68`）。
+  51出力はすべて `14d2755` の SHA-256 と一致し、同じ画像から作った `.arils` もバイト同一。書き込み関数は変えていない。
+- 壊したファイル（Release、`nice`、100,000変異ずつ、NaN は NaN 同士を同じとみなす）:
+
+| 見本 | 種 | 一致 | 両方拒否 | Rust が厳しい | Rust が甘い | 値が違う |
+|---|---:|---:|---:|---:|---:|---:|
+| `small-std.arils` | 900000001 | 8,791 | 89,642 | 1,567 | 0 | 0 |
+| `small-quality.arils` | 900000002 | 5,582 | 93,496 | 922 | 0 | 0 |
+| `small-std-legacy-all.arils` | 900000003 | 7,781 | 90,864 | 1,355 | 0 | 0 |
+| `small-quality-legacy-all.arils` | 900000004 | 5,354 | 93,503 | 1,143 | 0 | 0 |
+
+  供給の `format-swift` の生ビットハッシュは NaN のペイロード差で8件 `DIFFERENT` に見えたが、NaN 正規化で全件一致（差は NaN のみ）。重複キー変異は Swift Foundation の受理が実行ごとに揺れるが、Rust は常に拒否するため甘くはならない。
+  ツール自己検査として Rust に5つの小さなバグ（8バイト Float の厳密性・未知 kind・index 範囲・pose limits 正規化・全表検査）を入れると、5/5 すべて比較で検出された。
+
+### B: `CastorPet.json` を読む
+
+- `castor-format` だけに `serde`・`serde_json`（`derive`、`float_roundtrip`）を追加した。ローカルキャッシュの固定版:
+  `serde` 1.0.230、`serde_core` 1.0.230、`serde_json` 1.0.157、`itoa` 1.0.19、`memchr` 2.8.4、`zmij` 1.0.23（アプリ同梱）、
+  `serde_derive` 1.0.230、`syn` 3.0.10、`quote` 1.0.47、`proc-macro2` 1.0.107、`unicode-ident` 1.0.27（ビルド時のみ）。
+  `THIRD_PARTY_NOTICES.md` に6つのライセンス（MIT/Apache-2.0、memchr は Unlicense OR MIT、zmij は MIT）を追記し、静的検査を「この版だけ」「外部 crate は `castor-format` だけ」に更新した。
+- 読む項目は `document`（`RigDocument`）、`imageData`、`arilsArchiveData`、`qualityArchiveData`、`evasionStyle`。重複キーは拒否、未知項目は無視、base64 は改行・不足 `=`・URL 文字を拒否し余ったビットの0でないものは受理、`float_roundtrip` で小数の最終ビットを保持する。
+  共通の Swift 入口 `SavedPetRead` を `PetRuntime` に置き、Mac の `PetCharacterStore`（2か所）と `PetSource` から使う。Mac は `evasionStyle` の未知値を失敗、`PetSource` は同項目を見ない差を保つ。書き込み・`LastPet.json`・名前・UserDefaults は Swift のまま。
+- C ABI は `castor_format_read_saved_pet(data, length, flags, out_blob, out_length)` を追加（既存の free を共用、`CFPJ` version 1）。flags bit 0 は Mac の `evasionStyle` 厳格検査。
+  上限: 入力 256MiB、結果 256MiB、base64 1項目 192MiB、document.parts 100,000、JSON 深さ 128（すべて `try_reserve`・事前検査）。
+- 検証: `json-odd.py` の43ケースは Mac 厳格・PetSource 緩和とも 一致17 / 両方拒否14 / Rust が厳しい12 / Rust が甘い0 / 値が違う0。
+  固定種2,000変異×2サンプル×2モードも不合格0。Release 外部検証は各100,000変異×2サンプル×2モード×2種で不合格0。
+  79出力は既定（A 有効・B 無効時点）と最後の再確認で `same`、51出力は `14d2755` と一致。
+- 性能（Release、交互計測、負荷平均 4.81/6.60/6.13 → 4.67/6.54/6.11）: `small-mac.json` 24.4µs → 10.7µs、`small-win.json` 25.9µs → 9.5µs、
+  合成15MB `CastorPet.json` 31.36ms → 17.00ms（ピーク RSS 63.9MB → 47.6MB）。A は10枚のカットアウトで 4.66〜4.90ms → 0.17〜0.26ms、4サンプル・10枚とも RSS は Rust が低い。
+
+### フェーズ2のテスト件数
+
+| 対象 | `=0` | `=1` |
+|---|---:|---:|
+| Arils | 352 passed | 408 passed（20 known issues） |
+| CastorCore | 168 passed | 168 passed |
+| CastorDesktop | 111 passed | 139 passed |
+| Rust `cargo test --offline --workspace` | — | 90 passed（format 37、ffi 16、gif 3、motion 7、player 17、raster 7、rig 3） |
+| Python 4スクリプト | 80 run / 75 passed / 5 skipped（`test_castor_core_rs` 24） | 同左 |
+
+Release の `rust|Rust` フィルタは Arils 48 passed（20 known issues）、CastorDesktop 24 passed。Mac の新規 `SavedPetReadIntegrationTests` を含む `CastorTests` は 49/49 passed。
+Release の Mac アプリビルドは成功（`Castor.app` 実行ファイル 19,980,360 bytes、`_castor_*` 91個、`_castor_format_read_saved_pet` を含む）。
+Release 構成の Mac テストは既存設定で `-enable-testing` が無く `@testable import Castor` が使えない（変更外）。
+
+### 指示と違うやり方をした所・注意
+
+- 準備2の動作記録修正に伴い、フェーズ1の B の回数（2・76・1,238）は二重計上だったと記録した。今は1回だけ。
+- 準備3の `random-compare` は供給ソースをそのままコピーし、`CastorDesktop/Package.swift` で Rust リンク時だけの product/target にした。配布物へ入らないことを静的検査する。
+- `format-rust` の試作をそのまま製品にせず、`castor-format` で上限・エラー種別・未使用オブジェクト検査・安全な確保を追加した。A の結果ブロブは `CFMT` version 1、B は `CFPJ` version 1、ABI は 2 のまま。A の外部比較では NaN 正規化ハッシュを併設した（生ビット差は NaN のみ）。
+- 依存確認のため、サブ作業で `rustup` が `1.100.1-aarch64-apple-darwin` を1回自動インストールした（`RUSTUP_TOOLCHAIN` を付け忘れた `cargo tree`）。crate のダウンロードはなく、以後はすべて `RUSTUP_TOOLCHAIN=stable`・`--offline` で実行した。指示違反として報告する。
+- B のテスト用に `CASTOR_SAVED_PET_MUTATION_ITERATIONS` / `CASTOR_SAVED_PET_MUTATION_SEED` を追加した（通常は未設定で2,000・固定種）。
 
 ## 11/29 の計測結果とわかったこと
 
