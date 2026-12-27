@@ -1,8 +1,9 @@
 //! Ports of `SideHairRegion.subjectBlur`, `BackgroundDistance`,
-//! `SideHairRegion.followWeight` and `SideHairRegion.clearBacking`.
+//! `SideHairRegion.followWeight/detect/cut/blurredBacking/clearBacking` and
+//! `HeadDisocclusionEnvelope.supported`.
 
 use crate::depth::HeadProfile;
-use crate::image::{alloc_filled, alloc_with_capacity, smax, smin, Bitmap, FloatPlane, Rect, V4};
+use crate::image::{alloc_filled, alloc_with_capacity, dmax, smax, smin, Bitmap, FloatPlane, Rect, V4};
 use crate::layers::{Envelope, LayerPlan};
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
@@ -341,5 +342,326 @@ pub fn clear_backing(
                 body.scale_alpha(x, y, keep);
             }
         }
+    }
+}
+
+#[inline(always)]
+fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+#[inline(always)]
+fn length3(v: [f32; 3]) -> f32 {
+    dot3(v, v).sqrt()
+}
+
+/// `SideHairRegion.reach(plan)`.
+pub fn reach(plan: &LayerPlan) -> f64 {
+    plan.head.width() * 0.4
+}
+
+/// `SideHairRegion.bottomY(plan)`.
+fn bottom_y(plan: &LayerPlan) -> f64 {
+    plan.neck_y() + plan.head.height() * 0.5
+}
+
+/// `BindingSynthesizer.recommendedHeadDepthCap(plan:)`.
+fn recommended_head_depth_cap(plan: &LayerPlan) -> f32 {
+    let head_width = plan.head.width() as f32;
+    if !(head_width.is_finite() && head_width > 0.0) {
+        return 0.0;
+    }
+    let eye_span = ((plan.eye_right.mid_x() - plan.eye_left.mid_x()) as f32).abs();
+    let face_scale = if eye_span.is_finite() && eye_span > head_width * 0.15 {
+        eye_span
+    } else {
+        head_width * 0.34
+    };
+    smin(head_width * 0.40, smax(head_width * 0.22, face_scale))
+}
+
+/// `HeadDisocclusionEnvelope.supported(plan:)`.
+pub fn supported_envelope(plan: &LayerPlan) -> Envelope {
+    let head_width = dmax(1.0, plan.head.width()) as f32;
+    let head_height = dmax(1.0, plan.head.height()) as f32;
+    let depth = recommended_head_depth_cap(plan);
+    let maximum_yaw = 20.0f32;
+    let maximum_pitch = 6.0f32;
+    let yaw = maximum_yaw * castor_player::math::SWIFT_PI / 180.0;
+    let pitch = maximum_pitch * castor_player::math::SWIFT_PI / 180.0;
+    let strength = 0.5f32;
+    let (sin_yaw, cos_yaw) = castor_player::math::sincos(yaw);
+    let (sin_pitch, cos_pitch) = castor_player::math::sincos(pitch);
+    let horizontal = (sin_yaw.abs() * depth + (1.0 - cos_yaw) * head_width * 0.5) * strength;
+    let vertical = (sin_pitch.abs() * depth + (1.0 - cos_pitch) * head_height) * strength;
+    let raster_margin = smin(4.0, head_width * 0.08);
+    let safety = smin(9.0, smax(1.0, smax(raster_margin, head_width * 0.015)));
+    let feather = smin(12.0, smax(1.0, smax(raster_margin, head_width * 0.02)));
+    let horizontal_opaque_depth = horizontal + safety;
+    let vertical_opaque_depth = vertical + safety;
+    Envelope {
+        horizontal_opaque_depth,
+        vertical_opaque_depth,
+        horizontal_extent: horizontal_opaque_depth + feather,
+        vertical_extent: vertical_opaque_depth + feather,
+    }
+}
+
+impl SideHairRegion {
+    /// `SideHairRegion.detect(source:plan:mask:)`.
+    pub fn detect(source: &Bitmap, plan: &LayerPlan, mask: impl Fn(i64, i64) -> f32) -> Option<SideHairRegion> {
+        let head = plan.head;
+        let reach = reach(plan);
+        let min_x = 0i64.max((head.min_x() - reach).floor() as i64);
+        let max_x = (source.width as i64).min((head.max_x() + reach).ceil() as i64);
+        let min_y = 0i64.max(head.min_y().floor() as i64);
+        let max_y = (source.height as i64).min(bottom_y(plan).ceil() as i64);
+        let head_min_x = head.min_x().floor() as i64;
+        let head_max_x = head.max_x().ceil() as i64;
+        if !(max_x > min_x && max_y > min_y && (head_min_x > min_x || head_max_x < max_x)) {
+            return None;
+        }
+        let width = (max_x - min_x) as usize;
+        let height = (max_y - min_y) as usize;
+
+        let color = |x: i64, y: i64| -> Option<[f32; 3]> {
+            let pixel = source.rgba(x, y);
+            if !(pixel[3] > 0.5 && mask(x, y) > 0.5) {
+                return None;
+            }
+            Some([pixel[0] / pixel[3], pixel[1] / pixel[3], pixel[2] / pixel[3]])
+        };
+
+        let mut samples: Vec<[f32; 3]> = Vec::new();
+        let crown_bottom = (head.min_y() + head.height() * 0.25) as i64;
+        let mut y = min_y;
+        while y < std::cmp::min(crown_bottom, source.height as i64) {
+            let start_x = (head.min_x() + head.width() * 0.2) as i64;
+            let end_x = (head.max_x() - head.width() * 0.2) as i64;
+            let mut x = start_x;
+            while x < end_x {
+                if let Some(sample) = color(x, y) {
+                    samples.push(sample);
+                }
+                x += 2;
+            }
+            y += 2;
+        }
+        if samples.len() < 8 {
+            return None;
+        }
+        let mut mean = [0f32; 3];
+        for s in &samples {
+            mean = [mean[0] + s[0], mean[1] + s[1], mean[2] + s[2]];
+        }
+        let sample_count = samples.len() as f32;
+        mean = [mean[0] / sample_count, mean[1] / sample_count, mean[2] / sample_count];
+        let mut spread: Vec<f32> = samples
+            .iter()
+            .map(|s| length3([s[0] - mean[0], s[1] - mean[1], s[2] - mean[2]]))
+            .collect();
+        spread.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let tolerance = smin(0.35, smax(0.1, spread[spread.len() * 9 / 10] * 1.5));
+
+        let mouth_y = plan.mouth.max_y() as i64;
+        let head_profile = HeadProfile::new(&plan.depth_plan());
+        let seam = head_profile.horizontal_feather.ceil() as i64 + 1;
+        let is_candidate = |x: i64, y: i64| -> bool {
+            if !(x < head_min_x + seam || x >= head_max_x - seam) {
+                return false;
+            }
+            let Some(value) = color(x, y) else { return false };
+            y < mouth_y || length3([value[0] - mean[0], value[1] - mean[1], value[2] - mean[2]]) <= tolerance
+        };
+
+        let mut owned = alloc_filled(width * height, false);
+        let mut queue: Vec<(i64, i64)> = Vec::new();
+        let seed_bottom = std::cmp::min(max_y, plan.neck_y() as i64);
+        for y in min_y..seed_bottom {
+            for x in [head_min_x, head_max_x - 1] {
+                if x >= min_x && x < max_x && is_candidate(x, y) {
+                    owned[(y - min_y) as usize * width + (x - min_x) as usize] = true;
+                    queue.push((x, y));
+                }
+            }
+        }
+        let mut cursor = 0usize;
+        while cursor < queue.len() {
+            let (x, y) = queue[cursor];
+            cursor += 1;
+            for (nx, ny) in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] {
+                if nx >= min_x && nx < max_x && ny >= min_y && ny < max_y {
+                    let index = (ny - min_y) as usize * width + (nx - min_x) as usize;
+                    if owned[index] || !is_candidate(nx, ny) {
+                        continue;
+                    }
+                    owned[index] = true;
+                    queue.push((nx, ny));
+                }
+            }
+        }
+        if queue.len() <= 16 {
+            return None;
+        }
+
+        let mut subject = alloc_filled(width * height, false);
+        for sy in 0..height as i64 {
+            for sx in 0..width as i64 {
+                subject[sy as usize * width + sx as usize] = mask(min_x + sx, min_y + sy) > 0.5;
+            }
+        }
+        let mut ownership = FloatPlane::filled(width, height, 0.0);
+        let radius = 2i64;
+        for y in 0..height as i64 {
+            for x in 0..width as i64 {
+                let mut sum = 0f32;
+                let mut count = 0f32;
+                for dy in -radius..=radius {
+                    for dx in -radius..=radius {
+                        let sx = x + dx;
+                        let sy = y + dy;
+                        if sx < 0 || sx >= width as i64 || sy < 0 || sy >= height as i64 {
+                            continue;
+                        }
+                        let index = sy as usize * width + sx as usize;
+                        if !(owned[index] || subject[index]) {
+                            continue;
+                        }
+                        sum += if owned[index] { 1.0 } else { 0.0 };
+                        count += 1.0;
+                    }
+                }
+                if !(count > 0.0) {
+                    continue;
+                }
+                let image_x = min_x + x;
+                let point = (image_x as f32 + 0.5, (min_y + y) as f32 + 0.5);
+                let reach_fade = smoothstep(0.0, 0.05, follow_weight(point, &plan.head, &plan.mouth));
+                let head_share = head_profile.ownership(image_x as f64, (min_y + y) as f64);
+                ownership.set(x, y, sum / count * reach_fade * (1.0 - head_share));
+            }
+        }
+        Some(SideHairRegion {
+            rect: Rect { x: min_x as f64, y: min_y as f64, w: width as f64, h: height as f64 },
+            ownership,
+        })
+    }
+
+    /// `SideHairRegion.blurredBacking`.
+    pub fn blurred_backing(body: &Bitmap, region: &Rect, radius: i64) -> Bitmap {
+        let mut result = body.clone();
+        let min_x = 0i64.max(region.min_x() as i64);
+        let max_x = (body.width as i64).min(region.max_x() as i64);
+        let min_y = 0i64.max(region.min_y() as i64);
+        let max_y = (body.height as i64).min(region.max_y() as i64);
+        if !(max_x > min_x && max_y > min_y && radius > 0) {
+            return result;
+        }
+        let width = (max_x - min_x) as usize;
+        let height = (max_y - min_y) as usize;
+        let mut horizontal = alloc_filled(width * height, [0.0f32; 4]);
+        for y in 0..height {
+            for x in 0..width {
+                let mut sum = [0.0f32; 4];
+                let mut count = 0f32;
+                for dx in -radius..=radius {
+                    let sx = min_x + x as i64 + dx;
+                    if sx < 0 || sx >= body.width as i64 {
+                        continue;
+                    }
+                    sum = add4(sum, body.rgba(sx, min_y + y as i64));
+                    count += 1.0;
+                }
+                horizontal[y * width + x] = [
+                    sum[0] / count,
+                    sum[1] / count,
+                    sum[2] / count,
+                    sum[3] / count,
+                ];
+            }
+        }
+        for y in 0..height {
+            for x in 0..width {
+                let mut sum = [0.0f32; 4];
+                let mut count = 0f32;
+                for dy in -radius..=radius {
+                    let sy = y as i64 + dy;
+                    if sy < 0 || sy >= height as i64 {
+                        continue;
+                    }
+                    sum = add4(sum, horizontal[sy as usize * width + x]);
+                    count += 1.0;
+                }
+                let blurred = [sum[0] / count, sum[1] / count, sum[2] / count, sum[3] / count];
+                let original = body.rgba(min_x + x as i64, min_y + y as i64);
+                let alpha = original[3];
+                let color = if blurred[3] > 0.001 {
+                    let w = blurred[3];
+                    [blurred[0] / w * alpha, blurred[1] / w * alpha, blurred[2] / w * alpha]
+                } else {
+                    [original[0], original[1], original[2]]
+                };
+                result.set_rgba(min_x + x as i64, min_y + y as i64, [color[0], color[1], color[2], alpha]);
+            }
+        }
+        result
+    }
+
+    /// `SideHairRegion.cut(source:body:bodyOrigin:plan:)`.
+    pub fn cut(
+        &self,
+        source: &Bitmap,
+        body: &mut Bitmap,
+        body_origin: (i64, i64),
+        plan: &LayerPlan,
+    ) -> Bitmap {
+        let mut layer = source.cropped(&self.rect);
+        let origin_x = self.rect.min_x() as i64;
+        let origin_y = self.rect.min_y() as i64;
+        for y in 0..layer.height as i64 {
+            for x in 0..layer.width as i64 {
+                let share = self.ownership.get(x, y);
+                if share <= 0.001 {
+                    layer.set_rgba(x, y, [0.0; 4]);
+                } else if share < 1.0 {
+                    layer.scale_alpha(x, y, share);
+                }
+            }
+        }
+        let backing_region = self.rect.offset(-(body_origin.0 as f64), -(body_origin.1 as f64));
+        let radius = std::cmp::max(3, (plan.head.width() * 0.03) as i64);
+        let blurred = Self::blurred_backing(body, &backing_region, radius);
+        for y in 0..layer.height as i64 {
+            for x in 0..layer.width as i64 {
+                let body_x = origin_x + x - body_origin.0;
+                let body_y = origin_y + y - body_origin.1;
+                if !(self.ownership.get(x, y) > 0.001)
+                    || body_x < 0
+                    || body_y < 0
+                    || body_x >= body.width as i64
+                    || body_y >= body.height as i64
+                {
+                    continue;
+                }
+                let original = body.rgba(body_x, body_y);
+                let front = layer.rgba(x, y);
+                let denominator = smax(0.02, 1.0 - front[3]);
+                let remainder = [
+                    (original[0] - front[0]) / denominator,
+                    (original[1] - front[1]) / denominator,
+                    (original[2] - front[2]) / denominator,
+                    (original[3] - front[3]) / denominator,
+                ];
+                let opaque = smoothstep(0.9, 0.98, front[3]);
+                let blurred_pixel = blurred.rgba(body_x, body_y);
+                let mut backing = [0f32; 4];
+                for k in 0..4 {
+                    backing[k] = remainder[k] + (blurred_pixel[k] - remainder[k]) * opaque;
+                    backing[k] = smin(smax(backing[k], 0.0), 1.0);
+                }
+                body.set_rgba(body_x, body_y, backing);
+            }
+        }
+        layer
     }
 }

@@ -63,6 +63,13 @@ crate::castor_ffi! {
 }
 
 crate::castor_ffi! {
+    fn castor_test_panic_on_following_hair(result: *mut rig::CastorFollowingHair) handle(result) -> i32 {
+        let _ = result;
+        panic!("test following hair panic");
+    }
+}
+
+crate::castor_ffi! {
     fn castor_test_panic_on_layers(layers: *mut rig::CastorLayers) handle(layers) -> i32 {
         let _ = layers;
         panic!("test layers handle panic");
@@ -165,8 +172,8 @@ fn minimal_rig_blob() -> Vec<u8> {
 // --------------------------------------------------------------- tests ---
 
 #[test]
-fn abi_version_is_eight() {
-    assert_eq!(unsafe { castor_core_abi_version() }, 8);
+fn abi_version_is_nine() {
+    assert_eq!(unsafe { castor_core_abi_version() }, 9);
 }
 
 #[test]
@@ -2072,4 +2079,144 @@ fn rig_mascot_layout_validates_and_reports_nil_without_writing_outputs() {
         )
     };
     assert_eq!(status, CASTOR_INVALID_ARGUMENT);
+}
+
+
+#[test]
+fn rig_following_hair_validates_and_handles_empty_result() {
+    let blob = minimal_rig_blob();
+    let mut input = crate::rig::CastorFollowingHairInput {
+        image_width: 10,
+        image_height: 10,
+        neck_index: -1,
+        has_side_hair: 0,
+        has_head_layer: 0,
+        has_body_layer: 0,
+        pad: [0; 5],
+        params: [crate::rig::CastorFollowingHairParam {
+            index: u32::MAX,
+            minimum: 0.0,
+            maximum: 0.0,
+            default_value: 0.0,
+            has_descriptor: 0,
+            pad: [0; 3],
+        }; 4],
+    };
+    let mut result: *mut crate::rig::CastorFollowingHair = 0x10 as *mut _;
+    // Non-finite descriptor metadata is rejected without writing out_result.
+    input.params[0].has_descriptor = 1;
+    input.params[0].minimum = f32::NAN;
+    assert_eq!(
+        unsafe {
+            crate::rig::castor_rig_following_hair(
+                blob.as_ptr(), blob.len(), &input, std::ptr::null(), 0, 0, 0,
+                std::ptr::null(), 0, 0, 0, &mut result,
+            )
+        },
+        CASTOR_INVALID_ARGUMENT
+    );
+    assert_eq!(result as usize, 0x10);
+    input.params[0].has_descriptor = 0;
+    input.params[0].minimum = 0.0;
+    // Bad neck index and truncated blob are rejected.
+    input.neck_index = -2;
+    assert_eq!(
+        unsafe {
+            crate::rig::castor_rig_following_hair(
+                blob.as_ptr(), blob.len(), &input, std::ptr::null(), 0, 0, 0,
+                std::ptr::null(), 0, 0, 0, &mut result,
+            )
+        },
+        CASTOR_INVALID_ARGUMENT
+    );
+    input.neck_index = -1;
+    assert_eq!(
+        unsafe {
+            crate::rig::castor_rig_following_hair(
+                blob.as_ptr(), blob.len() - 1, &input, std::ptr::null(), 0, 0, 0,
+                std::ptr::null(), 0, 0, 0, &mut result,
+            )
+        },
+        CASTOR_INVALID_ARGUMENT
+    );
+    assert_eq!(result as usize, 0x10);
+    // Missing layers are not a failure: the rig has no head anyway, so the
+    // call returns an unchanged result handle.
+    assert_eq!(
+        unsafe {
+            crate::rig::castor_rig_following_hair(
+                blob.as_ptr(), blob.len(), &input, std::ptr::null(), 0, 0, 0,
+                std::ptr::null(), 0, 0, 0, &mut result,
+            )
+        },
+        CASTOR_OK
+    );
+    assert!(!result.is_null());
+    assert_eq!(unsafe { crate::rig::castor_rig_following_hair_changed(result) }, 0);
+    assert_eq!(unsafe { crate::rig::castor_rig_following_hair_has_side(result) }, 0);
+    let mut width = 7u32;
+    let mut height = 8u32;
+    let mut bytes = 0x10usize as *const u8;
+    let mut present = 9u8;
+    assert_eq!(
+        unsafe {
+            crate::rig::castor_rig_following_hair_layer(result, 0, &mut width, &mut height, &mut bytes, &mut present)
+        },
+        CASTOR_OK
+    );
+    assert_eq!((width, height, bytes.is_null(), present), (0, 0, true, 0));
+    // Invalid layer selector and keyform role/op are rejected.
+    assert_eq!(
+        unsafe {
+            crate::rig::castor_rig_following_hair_layer(result, 2, &mut width, &mut height, &mut bytes, &mut present)
+        },
+        CASTOR_INVALID_ARGUMENT
+    );
+    let mut key_count = 5u32;
+    let mut vertex_count = 6u32;
+    let mut values = 0x10usize as *const f32;
+    assert_eq!(
+        unsafe {
+            crate::rig::castor_rig_following_hair_keyforms(
+                result, 0, 0, &mut present, &mut key_count, &mut vertex_count, &mut values,
+            )
+        },
+        CASTOR_OK
+    );
+    assert_eq!((present, key_count, vertex_count, values.is_null()), (0, 0, 0, true));
+    assert_eq!(
+        unsafe {
+            crate::rig::castor_rig_following_hair_keyforms(
+                result, 3, 0, &mut present, &mut key_count, &mut vertex_count, &mut values,
+            )
+        },
+        CASTOR_INVALID_ARGUMENT
+    );
+    assert_eq!(
+        unsafe {
+            crate::rig::castor_rig_following_hair_keyforms(
+                result, 0, 2, &mut present, &mut key_count, &mut vertex_count, &mut values,
+            )
+        },
+        CASTOR_INVALID_ARGUMENT
+    );
+    let mut rect = [7.0f64; 4];
+    assert_eq!(unsafe { crate::rig::castor_rig_following_hair_side_rect(result, rect.as_mut_ptr()) }, CASTOR_INVALID_STATE);
+    assert!(rect.iter().all(|&v| v == 7.0));
+    // Poisoned handle refuses getters and leaves outputs untouched; destroy frees.
+    assert_eq!(unsafe { crate::tests::castor_test_panic_on_following_hair(result) }, CASTOR_INTERNAL_ERROR);
+    width = 7;
+    height = 8;
+    present = 9;
+    assert_eq!(
+        unsafe {
+            crate::rig::castor_rig_following_hair_layer(result, 0, &mut width, &mut height, &mut bytes, &mut present)
+        },
+        CASTOR_INTERNAL_ERROR
+    );
+    assert_eq!((width, height, present), (7, 8, 9));
+    assert_eq!(unsafe { crate::rig::castor_rig_following_hair_changed(result) }, 0);
+    unsafe { crate::rig::castor_rig_following_hair_destroy(result); }
+    // Null destroy is safe.
+    unsafe { crate::rig::castor_rig_following_hair_destroy(std::ptr::null_mut()); }
 }

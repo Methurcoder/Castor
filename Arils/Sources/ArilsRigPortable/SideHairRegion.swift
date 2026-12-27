@@ -7,6 +7,9 @@ import simd
 #endif
 
 import ArilsCore
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
 
 /// Hair hanging beside the head box, cut as its own layer. Its roots follow the
 /// head and its lower part stays with the body, so a head tilt or turn no longer
@@ -582,7 +585,21 @@ extension SideHairRegion {
 public enum FollowingHair {
     /// The rig and layers with the hairSide part added, or nil when the rig
     /// has no standard head/body pair or no side hair was found.
-    public static func apply(rig: AvatarRig, layers: [String: Bitmap]) -> (rig: AvatarRig, layers: [String: Bitmap])? {
+    public static func apply(rig: AvatarRig, layers: [String: Bitmap],
+                             backend: CoreBackend = .automatic) -> (rig: AvatarRig, layers: [String: Bitmap])? {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.followingHair) {
+            #if DEBUG
+            castor_core_set_swift_debug_math(1)
+            #endif
+            switch applyRust(rig: rig, layers: layers) {
+            case .success(let result):
+                return result
+            case .failed:
+                break
+            }
+        }
+        #endif
         guard rig.part(withID: SideHairRegion.partID) == nil,
               let head = rig.firstPart(ofKind: .head), let body = rig.parts.first(where: { $0.id == head.parentID }),
               let headLayer = layers[head.id], var bodyLayer = layers[body.id],
@@ -646,4 +663,200 @@ public enum FollowingHair {
         }
         return changed ? (result, resultLayers) : nil
     }
+
+    #if CASTOR_RUST_CORE
+    private enum RustOutcome {
+        case success((rig: AvatarRig, layers: [String: Bitmap])?)
+        case failed
+    }
+
+    private struct RustReadFailure: Error {}
+
+    private static func applyRust(rig: AvatarRig, layers: [String: Bitmap]) -> RustOutcome {
+        let head = rig.firstPart(ofKind: .head)
+        let body = head.flatMap { h in rig.parts.first { $0.id == h.parentID } }
+        let headLayer = head.flatMap { layers[$0.id] }
+        let bodyLayer = body.flatMap { layers[$0.id] }
+        let neckIndex = rig.parts.firstIndex(where: { $0.id == "neckSeam" }) ?? -1
+        let hasSideHair: UInt8 = rig.part(withID: SideHairRegion.partID) == nil ? 0 : 1
+        let encoded = RustRigBlob.encode(rig)
+        var descriptors: [ParameterID: ParameterDescriptor] = [:]
+        for descriptor in rig.parameters where descriptors[descriptor.id] == nil {
+            descriptors[descriptor.id] = descriptor
+        }
+        let ids: [ParameterID] = [.angleX, .angleY, .angleZ, .touchSquash]
+        let paramValues: [CastorFollowingHairParam] = ids.map { id in
+            var p = CastorFollowingHairParam()
+            p.index = encoded.parameterIndex[id].map { UInt32($0) } ?? UInt32.max
+            if let d = descriptors[id] {
+                p.hasDescriptor = 1
+                p.minimum = d.minimum
+                p.maximum = d.maximum
+                p.defaultValue = d.defaultValue
+            } else {
+                p.hasDescriptor = 0
+            }
+            return p
+        }
+        var input = CastorFollowingHairInput()
+        input.image_width = UInt32(max(0, rig.imageWidth))
+        input.image_height = UInt32(max(0, rig.imageHeight))
+        input.neck_index = Int32(neckIndex)
+        input.has_side_hair = hasSideHair
+        input.has_head_layer = headLayer == nil ? 0 : 1
+        input.has_body_layer = bodyLayer == nil ? 0 : 1
+        input.params = (paramValues[0], paramValues[1], paramValues[2], paramValues[3])
+        let headPixels = headLayer?.pixels ?? []
+        let bodyPixels = bodyLayer?.pixels ?? []
+        var handle: OpaquePointer?
+        let status = rustRigStatus(.followingHair) {
+            encoded.data.withUnsafeBytes { raw in
+                headPixels.withUnsafeBufferPointer { hp in
+                    bodyPixels.withUnsafeBufferPointer { bp in
+                        castor_rig_following_hair(
+                            raw.bindMemory(to: UInt8.self).baseAddress, raw.count, &input,
+                            hp.baseAddress, input.has_head_layer == 0 ? 0 : hp.count,
+                            UInt32(headLayer?.width ?? 0), UInt32(headLayer?.height ?? 0),
+                            bp.baseAddress, input.has_body_layer == 0 ? 0 : bp.count,
+                            UInt32(bodyLayer?.width ?? 0), UInt32(bodyLayer?.height ?? 0),
+                            &handle)
+                    }
+                }
+            }
+        }
+        guard status == 0, let handle else {
+            RustCoreActivity.recordFallback(.followingHair)
+            return .failed
+        }
+        defer { castor_rig_following_hair_destroy(handle) }
+
+        func readKeys(_ role: UInt8, expectedVertexCount: Int?) throws -> [DeformationOp]? {
+            func readOp(_ op: UInt8) throws -> (UInt8, [WarpKeyformKey]) {
+                var present: UInt8 = 0
+                var keyCount: UInt32 = 0
+                var vertexCount: UInt32 = 0
+                var values: UnsafePointer<Float>?
+                let st = castor_rig_following_hair_keyforms(handle, role, op, &present, &keyCount, &vertexCount, &values)
+                guard st == 0 else { throw RustReadFailure() }
+                if present == 0 { return (0, []) }
+                let vc = Int(vertexCount)
+                if let expected = expectedVertexCount, expected != vc { throw RustReadFailure() }
+                let (kv, overflow) = Int(keyCount).multipliedReportingOverflow(by: 1)
+                guard !overflow else { throw RustReadFailure() }
+                let (stride, strideOverflow) = vc.multipliedReportingOverflow(by: 2)
+                guard !strideOverflow else { throw RustReadFailure() }
+                let (stride2, strideOverflow2) = stride.addingReportingOverflow(2)
+                guard !strideOverflow2 else { throw RustReadFailure() }
+                let (total, totalOverflow) = kv.multipliedReportingOverflow(by: stride2)
+                guard !totalOverflow else { throw RustReadFailure() }
+                if total > 0 && values == nil { throw RustReadFailure() }
+                let flat = total == 0 ? [] : Array(UnsafeBufferPointer(start: values, count: total))
+                var keys: [WarpKeyformKey] = []
+                keys.reserveCapacity(kv)
+                var cursor = 0
+                for _ in 0..<kv {
+                    let x = flat[cursor], y = flat[cursor + 1]
+                    cursor += 2
+                    var offsets: [SIMD2<Float>] = []
+                    offsets.reserveCapacity(vc)
+                    for _ in 0..<vc {
+                        offsets.append(SIMD2(flat[cursor], flat[cursor + 1]))
+                        cursor += 2
+                    }
+                    keys.append(WarpKeyformKey(parameterXValue: x, parameterYValue: y, vertexOffsets: offsets))
+                }
+                return (1, keys)
+            }
+            let first = try readOp(0)
+            let second = try readOp(1)
+            guard first.0 == second.0 else { throw RustReadFailure() }
+            if first.0 == 0 { return nil }
+            return [
+                .warpKeyform(parameterX: .angleX, parameterY: .angleZ, keys: first.1),
+                .warpKeyform(parameterX: .angleY, parameterY: .touchSquash, keys: second.1),
+            ]
+        }
+
+        func readLayer(_ which: UInt8) throws -> Bitmap? {
+            var width: UInt32 = 0, height: UInt32 = 0
+            var present: UInt8 = 0
+            var bytes: UnsafePointer<UInt8>?
+            let st = castor_rig_following_hair_layer(handle, which, &width, &height, &bytes, &present)
+            guard st == 0 else { throw RustReadFailure() }
+            guard present != 0 else { return nil }
+            let (pixels, overflow) = Int(width).multipliedReportingOverflow(by: Int(height))
+            guard !overflow else { throw RustReadFailure() }
+            let (count, bytesOverflow) = pixels.multipliedReportingOverflow(by: 4)
+            guard !bytesOverflow else { throw RustReadFailure() }
+            if count > 0 && bytes == nil { throw RustReadFailure() }
+            let data = count == 0 ? [] : Array(UnsafeBufferPointer(start: bytes, count: count))
+            return Bitmap(width: Int(width), height: Int(height), pixels: data)
+        }
+
+        do {
+            let changed = castor_rig_following_hair_changed(handle) != 0
+            if !changed {
+                RustCoreActivity.recordRust(.followingHair)
+                return .success(nil)
+            }
+            let hasSide = castor_rig_following_hair_has_side(handle) != 0
+            var resultRig = rig
+            var resultLayers = layers
+            var bodyMeshReplaced = false
+            if hasSide {
+                var rectValues = [Double](repeating: 0, count: 4)
+                guard castor_rig_following_hair_side_rect(handle, &rectValues) == 0 else { throw RustReadFailure() }
+                let rect = CGRect(x: rectValues[0], y: rectValues[1], width: rectValues[2], height: rectValues[3])
+                guard let sideLayer = try readLayer(0), let bodyLayerOut = try readLayer(1), let body else {
+                    throw RustReadFailure()
+                }
+                guard let sideOps = try readKeys(0, expectedVertexCount: 17 * 13) else { throw RustReadFailure() }
+                let sidePart = AvatarPart(
+                    id: SideHairRegion.partID, kind: .hairBack, parentID: body.id,
+                    rect: rect, pivot: SIMD2(0.5, 0.5), zOrder: 8,
+                    mesh: .grid(rect: rect, columns: 16, rows: 12),
+                    deformations: sideOps
+                )
+                resultRig.parts.append(sidePart)
+                resultLayers[body.id] = bodyLayerOut
+                resultLayers[SideHairRegion.partID] = sideLayer
+            }
+            // Body and neck seam keyforms; the body gets the finer grid when
+            // it is a flat rig and keyforms were produced.
+            var bodyOps: [DeformationOp]?
+            if let body, let index = resultRig.parts.firstIndex(where: { $0.id == body.id }) {
+                let part = resultRig.parts[index]
+                let candidateReplaced = part.mesh.depths.allSatisfy { $0 == 0 }
+                let expected = candidateReplaced ? 25 * 49 : part.mesh.vertexCount
+                let ops = try readKeys(1, expectedVertexCount: expected)
+                if ops != nil && candidateReplaced { bodyMeshReplaced = true }
+                bodyOps = ops
+            }
+            if let index = resultRig.parts.firstIndex(where: { $0.id == "neckSeam" }) {
+                let part = resultRig.parts[index]
+                let ops = try readKeys(2, expectedVertexCount: part.mesh.vertexCount)
+                if let ops {
+                    var updated = part
+                    updated.deformations += ops
+                    resultRig.parts[index] = updated
+                }
+            }
+            if let body, let index = resultRig.parts.firstIndex(where: { $0.id == body.id }), let bodyOps {
+                var updated = resultRig.parts[index]
+                if bodyMeshReplaced {
+                    updated.mesh = .grid(rect: updated.rect, columns: 24, rows: 48)
+                }
+                updated.deformations += bodyOps
+                resultRig.parts[index] = updated
+            } else if bodyMeshReplaced {
+                throw RustReadFailure()
+            }
+            RustCoreActivity.recordRust(.followingHair)
+            return .success((resultRig, resultLayers))
+        } catch {
+            RustCoreActivity.recordFallback(.followingHair)
+            return .failed
+        }
+    }
+    #endif
 }

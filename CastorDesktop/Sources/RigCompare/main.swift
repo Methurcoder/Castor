@@ -61,13 +61,61 @@ struct Bits {
     mutating func limits(_ l: ValidatedPoseLimits) {
         f(l.minimumYawDegrees); f(l.maximumYawDegrees); f(l.minimumPitchDegrees); f(l.maximumPitchDegrees)
     }
+    mutating func mesh(_ m: DeformableMesh) {
+        add(UInt64(m.vertices.count))
+        for v in m.vertices { f(v.x); f(v.y) }
+        add(UInt64(m.depths.count)); for d in m.depths { f(d) }
+        add(UInt64(m.uvs.count)); for uv in m.uvs { f(uv.x); f(uv.y) }
+        add(UInt64(m.indices.count)); for i in m.indices { add(UInt64(i)) }
+        add(UInt64(m.columns)); add(UInt64(m.rows))
+    }
+    mutating func deformation(_ d: DeformationOp) {
+        switch d {
+        case let .translate(p, gx, gy): s("translate"); s(p.rawValue); f(gx); f(gy)
+        case let .rotate(p, pivot, dpu): s("rotate"); s(p.rawValue); f(pivot.x); f(pivot.y); f(dpu)
+        case let .rotate3D(p, axis, pivot, dpu):
+            s("rotate3D"); s(p.rawValue); s(axis.rawValue); f(pivot.x); f(pivot.y); f(pivot.z); f(dpu)
+        case let .scale(p, pivot, gx, gy):
+            s("scale"); s(p.rawValue); f(pivot.x); f(pivot.y); f(gx); f(gy)
+        case let .perspectiveShift(px, py, strength):
+            s("perspective"); s(px.rawValue); s(py.rawValue); f(strength)
+        case let .regionSway(p, region, axis, profile, gain):
+            s("sway"); s(p.rawValue); rect(region); s(axis.rawValue); s(profile.rawValue); f(gain)
+        case let .warpKeyform(px, py, keys):
+            s("warp"); s(px.rawValue); s(py.rawValue); self.keys(keys)
+        case let .clothPinch(pinch):
+            s("pinch"); s(pinch.heldX.rawValue); s(pinch.heldY.rawValue); s(pinch.pull.rawValue)
+            s(pinch.leanX.rawValue); s(pinch.leanY.rawValue); f(pinch.radius)
+            f(pinch.gather.x); f(pinch.gather.y); f(pinch.reach.x); f(pinch.reach.y)
+            floats(pinch.freedom)
+        }
+    }
+    mutating func rig(_ r: AvatarRig) {
+        add(UInt64(r.imageWidth)); add(UInt64(r.imageHeight))
+        add(UInt64(r.parts.count))
+        for p in r.parts {
+            s(p.id); s(p.kind.rawValue); s(p.parentID ?? ""); rect(p.rect)
+            f(p.pivot.x); f(p.pivot.y); add(UInt64(p.zOrder)); f(p.opacity)
+            mesh(p.mesh)
+            add(UInt64(p.deformations.count))
+            for d in p.deformations { deformation(d) }
+        }
+        add(UInt64(r.parameters.count))
+        for d in r.parameters { s(d.id.rawValue); f(d.minimum); f(d.maximum); f(d.defaultValue) }
+    }
+    mutating func layers(_ l: [String: Bitmap]) {
+        add(UInt64(l.count))
+        for (name, bitmap) in l.sorted(by: { $0.key < $1.key }) {
+            s(name); self.bitmap(bitmap)
+        }
+    }
 }
 
 struct Tally { var same = 0, different = 0, swift = 0.0, rust = 0.0, leftRust = 0; var seeds: [Int] = [] }
 nonisolated(unsafe) var tally: [String: Tally] = [:]
 nonisolated(unsafe) var order: [String] = []
 nonisolated(unsafe) var seed = 0
-nonisolated(unsafe) var splitIrises = 0, hiddenEyes = 0
+nonisolated(unsafe) var splitIrises = 0, hiddenEyes = 0, sideHairSeen = 0
 let names: [String: CoreModule] = Dictionary(uniqueKeysWithValues: CoreModule.allCases.map { ($0.rawValue, $0) })
 
 func finish(_ name: String, _ a: Bits, _ b: Bits, _ ta: Double, _ tb: Double, _ used: Bool) {
@@ -206,6 +254,74 @@ func mascot(_ random: inout Random) -> (Bitmap, FloatPlane) {
         }
     }
     return (bitmap, mask)
+}
+
+
+/// A synthetic character with side hair beside the head, for FollowingHair.
+func followingHairScene(_ random: inout Random) -> (AvatarRig, [String: Bitmap]) {
+    let width = random.i(140, 172), height = random.i(170, 200)
+    let blobW = Float(width) * random.f(0.74, 0.84), blobH = Float(height) * random.f(0.8, 0.88)
+    let cx = Float(width) * 0.5, top = Float(height) * random.f(0.04, 0.07)
+    let cy = top + blobH * 0.5
+    var mask = FloatPlane(width: width, height: height)
+    for y in 0..<height {
+        for x in 0..<width {
+            let dx = (Float(x) + 0.5 - cx) / (blobW * 0.5), dy = (Float(y) + 0.5 - cy) / (blobH * 0.5)
+            if dx * dx + dy * dy <= 1 { mask[x, y] = 1 }
+        }
+    }
+    let headRect = CGRect(x: Double(cx - blobW * 0.24), y: Double(top + blobH * 0.09),
+                          width: Double(blobW * 0.48), height: Double(blobH * 0.45))
+    let eyeY = headRect.minY + headRect.height * 0.48
+    let eyeW = headRect.width * 0.16, eyeH = headRect.height * 0.11
+    let eyeLeft = CGRect(x: headRect.midX - headRect.width * 0.25, y: eyeY, width: eyeW, height: eyeH)
+    let eyeRight = CGRect(x: headRect.midX + headRect.width * 0.25 - eyeW, y: eyeY + 1, width: eyeW, height: eyeH)
+    let mouth = CGRect(x: headRect.midX - headRect.width * 0.1, y: headRect.minY + headRect.height * 0.7,
+                       width: headRect.width * 0.2, height: headRect.height * 0.09)
+    let layout = FaceLayout(headRect: headRect, eyeLeftRect: eyeLeft, eyeRightRect: eyeRight,
+                            mouthRect: mouth, confidence: 0.8)
+    let plan = PartPlanner.plan(layout: layout, subjectMask: mask, imageWidth: width, imageHeight: height,
+                                backend: .swift)
+    let rig = BindingSynthesizer.makeRig(plan: plan)
+    let subject = rig.parts.first { $0.id == "body" }!.rect
+    let head = rig.parts.first { $0.id == "head" }!.rect
+    let hair = SIMD3<Float>(random.f(0.18, 0.36), random.f(0.12, 0.26), random.f(0.15, 0.3))
+    let skin = SIMD3<Float>(random.f(0.84, 0.98), random.f(0.72, 0.86), random.f(0.62, 0.78))
+    let cloth = SIMD3<Float>(random.f(0.25, 0.55), random.f(0.3, 0.55), random.f(0.45, 0.75))
+    var picture = Bitmap(width: width, height: height)
+    let hairCenter = CGPoint(x: head.midX, y: head.minY + head.height * 0.55)
+    let hairRX = head.width * 0.66, hairRY = head.height * 0.86
+    let faceRX = head.width * 0.34, faceRY = head.height * 0.34
+    let faceCenter = CGPoint(x: head.midX, y: head.minY + head.height * 0.56)
+    let clothCenter = CGPoint(x: subject.midX, y: subject.maxY - subject.height * 0.22)
+    let clothRX = subject.width * 0.4, clothRY = subject.height * 0.34
+    for y in 0..<height {
+        for x in 0..<width {
+            let fx = Float(x) + 0.5, fy = Float(y) + 0.5
+            let hx = (fx - Float(hairCenter.x)) / Float(hairRX), hy = (fy - Float(hairCenter.y)) / Float(hairRY)
+            let gx = (fx - Float(faceCenter.x)) / Float(faceRX), gy = (fy - Float(faceCenter.y)) / Float(faceRY)
+            let bx = (fx - Float(clothCenter.x)) / Float(clothRX), by = (fy - Float(clothCenter.y)) / Float(clothRY)
+            var color = SIMD3<Float>(0, 0, 0)
+            var alpha: Float = 0
+            if bx * bx + by * by <= 1 { color = cloth; alpha = 1 }
+            if hx * hx + hy * hy <= 1 { color = hair; alpha = 1 }
+            if gx * gx + gy * gy <= 1 && fy < Float(head.maxY) { color = skin; alpha = 1 }
+            if fx >= Float(eyeLeft.minX), fx < Float(eyeLeft.maxX), fy >= Float(eyeLeft.minY), fy < Float(eyeLeft.maxY) {
+                color = SIMD3(0.16, 0.12, 0.14); alpha = 1
+            }
+            if fx >= Float(eyeRight.minX), fx < Float(eyeRight.maxX), fy >= Float(eyeRight.minY), fy < Float(eyeRight.maxY) {
+                color = SIMD3(0.16, 0.12, 0.14); alpha = 1
+            }
+            if fx >= Float(mouth.minX), fx < Float(mouth.maxX), fy >= Float(mouth.minY), fy < Float(mouth.maxY) {
+                color = SIMD3(0.78, 0.34, 0.36); alpha = 1
+            }
+            let shade = Float((x * 3 + y * 5) % 11) * 0.003
+            picture.setRGBA(x: x, y: y, SIMD4((color.x + shade) * alpha, color.y * alpha, color.z * alpha, alpha))
+        }
+    }
+    let headLayer = picture.cropped(to: head)
+    let bodyLayer = picture.cropped(to: subject)
+    return (rig, ["head": headLayer, "body": bodyLayer])
 }
 
 func compare(_ full: Bitmap, _ random: inout Random) async {
@@ -353,6 +469,17 @@ func compare(_ full: Bitmap, _ random: inout Random) async {
     layer("pupils") { $1.pupil($0.eyeLeftPupil); $1.pupil($0.eyeRightPupil) }
     for s in [a.eyeLeftPupil, a.eyeRightPupil] where s != nil { splitIrises += 1 }
 
+    let (hairRig, hairLayers) = followingHairScene(&random)
+    check("followingHair") { b, h in
+        let result = FollowingHair.apply(rig: hairRig, layers: hairLayers, backend: b)
+        h.add(result == nil ? 0 : 1)
+        if let result {
+            h.rig(result.rig)
+            h.layers(result.layers)
+            if result.layers[SideHairRegion.partID] != nil { sideHairSeen += 1 }
+        }
+    }
+
     // Depth and pose checks.
     let side = rough(analysisMask, &random)
     let thickness: ThicknessProfile? = random.chance(0.8) ? ThicknessProfile.fromSideMask(side) : nil
@@ -417,6 +544,7 @@ if args.count >= 3, let from = Int(args[0]), let to = Int(args[1]) {
         await compare(pictures[s % pictures.count], &random)
     }
     print("split irises seen: \(splitIrises), hidden eyes seen: \(hiddenEyes)")
+    print("following hair side layers seen: \(sideHairSeen)")
     report()
 } else {
     print("usage: rig-compare FROM TO PICTURE.png ...")

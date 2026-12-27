@@ -5,6 +5,7 @@
 
 pub mod depth;
 pub mod face;
+pub mod following_hair;
 pub mod hole_filler;
 pub mod image;
 pub mod integrity;

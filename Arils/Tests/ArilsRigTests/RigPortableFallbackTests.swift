@@ -482,6 +482,66 @@ private func mascotFixture() -> (Bitmap, FloatPlane) {
     #expect(counts.rust == 1 && counts.fallback == 0)
 }
 
+private func followingHairFixture() -> (AvatarRig, [String: Bitmap]) {
+    let plan = fixturePlan(width: 120, height: 160)
+    let rig = BindingSynthesizer.makeRig(plan: plan)
+    var full = Bitmap(width: 120, height: 160)
+    for y in 0..<160 {
+        for x in 0..<120 {
+            let shade = Float((x * 3 + y * 5) % 17) / 200
+            full.setRGBA(x: x, y: y, SIMD4(0.62 + shade, 0.45, 0.4, 1))
+        }
+    }
+    let layers = ["head": full.cropped(to: plan.headRect), "body": full.cropped(to: plan.subjectRect)]
+    return (rig, layers)
+}
+
+private func followingHairEqual(_ a: (rig: AvatarRig, layers: [String: Bitmap])?,
+                                _ b: (rig: AvatarRig, layers: [String: Bitmap])?) -> Bool {
+    switch (a, b) {
+    case (nil, nil): return true
+    case let (x?, y?):
+        guard x.rig == y.rig, x.layers.keys.sorted() == y.layers.keys.sorted() else { return false }
+        return x.layers.allSatisfy { key, bitmap in
+            y.layers[key]?.width == bitmap.width && y.layers[key]?.height == bitmap.height
+                && y.layers[key]?.pixels == bitmap.pixels
+        }
+    default: return false
+    }
+}
+
+@Test func rustRigFollowingHairRecordsFallbackAndSuccessOnce() {
+    let (rig, layers) = followingHairFixture()
+    let swift = FollowingHair.apply(rig: rig, layers: layers, backend: .swift)
+    #expect(swift != nil)
+    RustRigTestHooks.failNext(.followingHair)
+    var failed: (rig: AvatarRig, layers: [String: Bitmap])?
+    var counts = capture(.followingHair) {
+        failed = FollowingHair.apply(rig: rig, layers: layers, backend: .rust)
+    }
+    #expect(counts.rust == 0 && counts.fallback == 1, "followingHair: \(counts)")
+    #expect(followingHairEqual(failed, swift))
+    counts = capture(.followingHair) {
+        _ = FollowingHair.apply(rig: rig, layers: layers, backend: .rust)
+    }
+    #expect(counts.rust == 1 && counts.fallback == 0)
+    // Nil "nothing changed" is a successful Rust call, not a fallback.
+    counts = capture(.followingHair) {
+        #expect(FollowingHair.apply(rig: rig, layers: [:], backend: .rust) == nil)
+    }
+    #expect(counts.rust == 1 && counts.fallback == 0)
+    if let applied = swift {
+        counts = capture(.followingHair) {
+            #expect(FollowingHair.apply(rig: applied.rig, layers: applied.layers, backend: .rust) == nil)
+        }
+        #expect(counts.rust == 1 && counts.fallback == 0)
+    }
+    counts = capture(.followingHair) {
+        _ = FollowingHair.apply(rig: rig, layers: layers, backend: .swift)
+    }
+    #expect(counts.rust == 0 && counts.fallback == 0)
+}
+
 @Test func rustRigBModulesRecordSuccessOnceAndManualSwiftBackendStaysSwift() {
     let source = fixtureBitmap(width: 32, height: 32)
     let mask = fixtureMask(width: 32, height: 32)

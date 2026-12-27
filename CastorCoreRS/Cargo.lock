@@ -41,6 +41,9 @@ version = "0.1.0"
 [[package]]
 name = "castor-rig"
 version = "0.1.0"
+dependencies = [
+ "castor-player",
+]
 
 [[package]]
 name = "itoa"

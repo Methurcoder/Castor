@@ -8,3 +8,6 @@ publish = false
 
 [lib]
 crate-type = ["rlib"]
+
+[dependencies]
+castor-player = { path = "../castor-player" }

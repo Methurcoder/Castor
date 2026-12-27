@@ -235,6 +235,53 @@ int32_t castor_rig_mascot_layout(const uint8_t *pixels, size_t pixel_length, uin
                                  int64_t image_height, double *out_rects, float *out_confidence,
                                  double *out_left_landmarks, double *out_right_landmarks, uint8_t *out_found);
 
+
+/// FollowingHair parameter metadata. `params` order in
+/// CastorFollowingHairInput is angleX, angleY, angleZ, touchSquash;
+/// `index` is the rig parameter-table index or UINT32_MAX when absent.
+typedef struct CastorFollowingHairParam {
+    uint32_t index;
+    float minimum;
+    float maximum;
+    float defaultValue;
+    uint8_t hasDescriptor;
+    uint8_t pad[3];
+} CastorFollowingHairParam;
+
+typedef struct CastorFollowingHairInput {
+    uint32_t image_width;
+    uint32_t image_height;
+    int32_t neck_index;
+    uint8_t has_side_hair;
+    uint8_t has_head_layer;
+    uint8_t has_body_layer;
+    uint8_t pad[5];
+    CastorFollowingHairParam params[4];
+} CastorFollowingHairInput;
+
+typedef struct CastorFollowingHair CastorFollowingHair;
+
+/// FollowingHair.apply. `rig_blob` is the CRIG version-2 rig blob. Layer
+/// buffers are optional per the input flags. A nil result is success with
+/// changed = 0 (not a failure). Release with castor_rig_following_hair_destroy.
+int32_t castor_rig_following_hair(const uint8_t *rig_blob, size_t rig_blob_length,
+                                  const CastorFollowingHairInput *input,
+                                  const uint8_t *head_pixels, size_t head_length,
+                                  uint32_t head_width, uint32_t head_height,
+                                  const uint8_t *body_pixels, size_t body_length,
+                                  uint32_t body_width, uint32_t body_height,
+                                  CastorFollowingHair **out_result);
+int32_t castor_rig_following_hair_changed(const CastorFollowingHair *result);
+int32_t castor_rig_following_hair_has_side(const CastorFollowingHair *result);
+int32_t castor_rig_following_hair_side_rect(const CastorFollowingHair *result, double *out_rect);
+int32_t castor_rig_following_hair_layer(const CastorFollowingHair *result, uint8_t which,
+                                        uint32_t *out_width, uint32_t *out_height,
+                                        const uint8_t **out_pixels, uint8_t *out_present);
+int32_t castor_rig_following_hair_keyforms(const CastorFollowingHair *result, uint8_t role, uint8_t op,
+                                           uint8_t *out_present, uint32_t *out_key_count,
+                                           uint32_t *out_vertex_count, const float **out_values);
+void castor_rig_following_hair_destroy(CastorFollowingHair *result);
+
 /// MatteCleanup.apply: `head_rect` is head x, y, width, height (4 doubles).
 /// Writes width*height*4 source bytes and the cleaned mask into `out_mask`
 /// (capacity `out_mask_capacity`, dimensions reported through the out pointers;

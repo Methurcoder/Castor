@@ -186,3 +186,157 @@ private func phase3CMascotScene(trial: Int, _ random: inout Phase3CRandom) -> (B
     }
     #expect(found >= 10 && missing > 0)
 }
+
+private struct Phase3CHairScene {
+    let rig: AvatarRig
+    let layers: [String: Bitmap]
+}
+
+private func phase3CHairScene(trial: Int, _ random: inout Phase3CRandom) -> Phase3CHairScene {
+    let width = 150 + trial * 2, height = 176 + trial
+    let blobW = Float(width) * random.f(0.74, 0.84)
+    let blobH = Float(height) * random.f(0.8, 0.88)
+    let cx = Float(width) * 0.5
+    let top = Float(height) * random.f(0.04, 0.07)
+    let cy = top + blobH * 0.5
+    var mask = FloatPlane(width: width, height: height)
+    for y in 0..<height {
+        for x in 0..<width {
+            let dx = (Float(x) + 0.5 - cx) / (blobW * 0.5)
+            let dy = (Float(y) + 0.5 - cy) / (blobH * 0.5)
+            if dx * dx + dy * dy <= 1 { mask[x, y] = 1 }
+        }
+    }
+    let headRect = CGRect(x: Double(cx - blobW * 0.24), y: Double(top + blobH * 0.09),
+                          width: Double(blobW * 0.48), height: Double(blobH * 0.45))
+    let eyeY = headRect.minY + headRect.height * 0.48
+    let eyeW = headRect.width * 0.16, eyeH = headRect.height * 0.11
+    let eyeLeft = CGRect(x: headRect.midX - headRect.width * 0.25, y: eyeY, width: eyeW, height: eyeH)
+    let eyeRight = CGRect(x: headRect.midX + headRect.width * 0.25 - eyeW, y: eyeY + 1, width: eyeW, height: eyeH)
+    let mouth = CGRect(x: headRect.midX - headRect.width * 0.1, y: headRect.minY + headRect.height * 0.7,
+                       width: headRect.width * 0.2, height: headRect.height * 0.09)
+    let layout = FaceLayout(headRect: headRect, eyeLeftRect: eyeLeft, eyeRightRect: eyeRight,
+                            mouthRect: mouth, confidence: 0.8)
+    let plan = PartPlanner.plan(layout: layout, subjectMask: mask, imageWidth: width, imageHeight: height,
+                                backend: .swift)
+    let rig = BindingSynthesizer.makeRig(plan: plan)
+    let bodyPart = rig.parts.first { $0.id == "body" }!
+    let headPart = rig.parts.first { $0.id == "head" }!
+    let hair = SIMD3<Float>(random.f(0.18, 0.36), random.f(0.12, 0.26), random.f(0.15, 0.3))
+    let skin = SIMD3<Float>(random.f(0.84, 0.98), random.f(0.72, 0.86), random.f(0.62, 0.78))
+    let cloth = SIMD3<Float>(random.f(0.25, 0.55), random.f(0.3, 0.55), random.f(0.45, 0.75))
+    let subject = bodyPart.rect
+    let head = headPart.rect
+    var picture = Bitmap(width: width, height: height)
+    let hairCenter = CGPoint(x: head.midX, y: head.minY + head.height * 0.55)
+    let hairRX = head.width * 0.66, hairRY = head.height * 0.86
+    let faceRX = head.width * 0.34, faceRY = head.height * 0.34
+    let faceCenter = CGPoint(x: head.midX, y: head.minY + head.height * 0.56)
+    let clothCenter = CGPoint(x: subject.midX, y: subject.maxY - subject.height * 0.22)
+    let clothRX = subject.width * 0.4, clothRY = subject.height * 0.34
+    for y in 0..<height {
+        for x in 0..<width {
+            let fx = Float(x) + 0.5, fy = Float(y) + 0.5
+            let hx = (fx - Float(hairCenter.x)) / Float(hairRX)
+            let hy = (fy - Float(hairCenter.y)) / Float(hairRY)
+            let gx = (fx - Float(faceCenter.x)) / Float(faceRX)
+            let gy = (fy - Float(faceCenter.y)) / Float(faceRY)
+            let bx = (fx - Float(clothCenter.x)) / Float(clothRX)
+            let by = (fy - Float(clothCenter.y)) / Float(clothRY)
+            var color = SIMD3<Float>(0, 0, 0)
+            var alpha: Float = 0
+            if bx * bx + by * by <= 1 { color = cloth; alpha = 1 }
+            if hx * hx + hy * hy <= 1 {
+                color = hair
+                alpha = 1
+            }
+            if gx * gx + gy * gy <= 1 && fy < Float(head.maxY) {
+                color = skin
+                alpha = 1
+            }
+            if fx >= Float(eyeLeft.minX), fx < Float(eyeLeft.maxX), fy >= Float(eyeLeft.minY), fy < Float(eyeLeft.maxY) {
+                color = SIMD3(0.16, 0.12, 0.14)
+                alpha = 1
+            }
+            if fx >= Float(eyeRight.minX), fx < Float(eyeRight.maxX), fy >= Float(eyeRight.minY), fy < Float(eyeRight.maxY) {
+                color = SIMD3(0.16, 0.12, 0.14)
+                alpha = 1
+            }
+            if fx >= Float(mouth.minX), fx < Float(mouth.maxX), fy >= Float(mouth.minY), fy < Float(mouth.maxY) {
+                color = SIMD3(0.78, 0.34, 0.36)
+                alpha = 1
+            }
+            let shade = Float((x * 3 + y * 5 + trial * 7) % 11) * 0.003
+            picture.setRGBA(x: x, y: y, SIMD4((color.x + shade) * alpha, color.y * alpha, color.z * alpha, alpha))
+        }
+    }
+    let headLayer = picture.cropped(to: head)
+    let bodyLayer = picture.cropped(to: subject)
+    return Phase3CHairScene(rig: rig, layers: ["head": headLayer, "body": bodyLayer])
+}
+
+private func phase3CKeyBits(_ ops: [DeformationOp]) -> [UInt64] {
+    var out: [UInt64] = []
+    for op in ops {
+        guard case let .warpKeyform(px, py, keys) = op else { continue }
+        out.append(UInt64(px.rawValue.utf8.count))
+        for b in px.rawValue.utf8 { out.append(UInt64(b)) }
+        for b in py.rawValue.utf8 { out.append(UInt64(b)) }
+        out.append(UInt64(keys.count))
+        for key in keys {
+            out.append(UInt64(key.parameterXValue.bitPattern))
+            out.append(UInt64(key.parameterYValue.bitPattern))
+            out.append(UInt64(key.vertexOffsets.count))
+            for o in key.vertexOffsets {
+                out.append(UInt64(o.x.bitPattern))
+                out.append(UInt64(o.y.bitPattern))
+            }
+        }
+    }
+    return out
+}
+
+@Test func phase3CFollowingHairParityTwentySeeds() {
+    var random = Phase3CRandom(state: 0x51A7_C003)
+    var changed = 0, side = 0
+    for trial in 0..<20 {
+        let scene = phase3CHairScene(trial: trial, &random)
+        let swift = FollowingHair.apply(rig: scene.rig, layers: scene.layers, backend: .swift)
+        let rust = FollowingHair.apply(rig: scene.rig, layers: scene.layers, backend: .rust)
+        switch (swift, rust) {
+        case (nil, nil):
+            break
+        case let (a?, b?):
+            changed += 1
+            #expect(a.rig.parts.count == b.rig.parts.count, "trial \(trial)")
+            #expect(a.rig.parts.map(\.id) == b.rig.parts.map(\.id), "trial \(trial)")
+            #expect(a.rig.parts.map(\.mesh.vertices) == b.rig.parts.map(\.mesh.vertices), "trial \(trial)")
+            #expect(a.rig.parts.map(\.mesh.depths) == b.rig.parts.map(\.mesh.depths), "trial \(trial)")
+            #expect(a.layers.keys.sorted() == b.layers.keys.sorted(), "trial \(trial)")
+            for id in a.layers.keys {
+                #expect(a.layers[id]?.width == b.layers[id]?.width, "trial \(trial) \(id)")
+                #expect(a.layers[id]?.height == b.layers[id]?.height, "trial \(trial) \(id)")
+                #expect(a.layers[id]?.pixels == b.layers[id]?.pixels, "trial \(trial) \(id)")
+            }
+            for (pa, pb) in zip(a.rig.parts, b.rig.parts) {
+                #expect(pa.rect == pb.rect, "trial \(trial) rect \(pa.id)")
+                #expect(phase3CKeyBits(pa.deformations) == phase3CKeyBits(pb.deformations),
+                        "trial \(trial) keyforms \(pa.id)")
+            }
+            if let sidePart = a.rig.parts.first(where: { $0.id == "hairSide" }) {
+                side += 1
+                #expect(b.rig.parts.first(where: { $0.id == "hairSide" }) != nil)
+                #expect(sidePart.deformations.count == 2)
+                #expect(sidePart.mesh.vertexCount == 17 * 13)
+            }
+            // Reapplying to the changed rig is the already-applied nil path.
+            let againSwift = FollowingHair.apply(rig: a.rig, layers: a.layers, backend: .swift)
+            let againRust = FollowingHair.apply(rig: a.rig, layers: a.layers, backend: .rust)
+            #expect(againSwift == nil && againRust == nil, "trial \(trial) reapply")
+        default:
+            Issue.record("trial \(trial) nil mismatch")
+        }
+    }
+    #expect(changed > 0)
+    #expect(side > 0)
+}

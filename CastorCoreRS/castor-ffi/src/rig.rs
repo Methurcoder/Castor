@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use castor_rig::hole_filler::{fill_hole, FillError, Region, Settings};
 
-use crate::{FfiHandle, CASTOR_INTERNAL_ERROR, CASTOR_INVALID_ARGUMENT, CASTOR_OK};
+use crate::{FfiHandle, CASTOR_INTERNAL_ERROR, CASTOR_INVALID_ARGUMENT, CASTOR_INVALID_STATE, CASTOR_OK};
 
 /// Caller-supplied size limits, matching the rasterizer's image limits.
 /// 65,535 is the GIF/PNG dimension limit; 2^28 pixels is a 16,384 x 16,384
@@ -1709,5 +1709,286 @@ crate::castor_ffi! {
             slice::from_raw_parts_mut(out_pixels, needed).copy_from_slice(&r.pixels);
         }
         CASTOR_OK
+    }
+}
+
+use castor_rig::following_hair::{self, HairResult, KeyOp, ParamSpec};
+use castor_player::{BlobError, Rig};
+
+const MAX_HAIR_BLOB_BYTES: usize = 256 * 1024 * 1024;
+
+/// Mirrors `CastorFollowingHairParam` in castor_rig.h.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CastorFollowingHairParam {
+    pub index: u32,
+    pub minimum: f32,
+    pub maximum: f32,
+    pub default_value: f32,
+    pub has_descriptor: u8,
+    pub pad: [u8; 3],
+}
+
+/// Mirrors `CastorFollowingHairInput` in castor_rig.h. `params` order:
+/// angleX, angleY, angleZ, touchSquash.
+#[repr(C)]
+pub struct CastorFollowingHairInput {
+    pub image_width: u32,
+    pub image_height: u32,
+    pub neck_index: i32,
+    pub has_side_hair: u8,
+    pub has_head_layer: u8,
+    pub has_body_layer: u8,
+    pub pad: [u8; 5],
+    pub params: [CastorFollowingHairParam; 4],
+}
+
+/// Result of FollowingHair.apply (owned by the caller until destroy).
+pub struct CastorFollowingHair {
+    result: HairResult,
+    poisoned: AtomicBool,
+}
+
+impl FfiHandle for CastorFollowingHair {
+    fn is_poisoned(&self) -> bool {
+        self.poisoned.load(Ordering::Acquire)
+    }
+
+    fn poison(&self) {
+        self.poisoned.store(true, Ordering::Release);
+    }
+}
+
+crate::castor_ffi! {
+    /// FollowingHair.apply. `rig_blob` is the CRIG version-2 blob written by
+    /// Swift's `RustDeformation`. Head/body layer pointers are optional (flags
+    /// in `input`). On success `out_result` receives an owned handle; a nil
+    /// result ("nothing changed") is success with changed = 0.
+    fn castor_rig_following_hair(
+        rig_blob: *const u8,
+        rig_blob_length: usize,
+        input: *const CastorFollowingHairInput,
+        head_pixels: *const u8,
+        head_length: usize,
+        head_width: u32,
+        head_height: u32,
+        body_pixels: *const u8,
+        body_length: usize,
+        body_width: u32,
+        body_height: u32,
+        out_result: *mut *mut CastorFollowingHair,
+    ) -> i32 {
+        if out_result.is_null() || input.is_null() || rig_blob.is_null()
+            || rig_blob_length == 0 || rig_blob_length > MAX_HAIR_BLOB_BYTES
+        {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let input = &*input;
+        if checked_dimensions(input.image_width, input.image_height).is_err() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        if input.neck_index < -1 {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        for p in &input.params {
+            if p.has_descriptor != 0
+                && (!p.minimum.is_finite() || !p.maximum.is_finite() || !p.default_value.is_finite())
+            {
+                return CASTOR_INVALID_ARGUMENT;
+            }
+        }
+        let rig = match Rig::from_blob(slice::from_raw_parts(rig_blob, rig_blob_length)) {
+            Ok(rig) => rig,
+            Err(BlobError::OutOfMemory) => return CASTOR_INTERNAL_ERROR,
+            Err(BlobError::Invalid) => return CASTOR_INVALID_ARGUMENT,
+        };
+        if input.neck_index >= 0 && input.neck_index as usize >= rig.parts.len() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let mut specs: [ParamSpec; 4] = [ParamSpec { descriptor: None, index: None }; 4];
+        for (i, p) in input.params.iter().enumerate() {
+            let index = if p.index == u32::MAX {
+                None
+            } else if p.index as usize >= rig.defaults.len() {
+                return CASTOR_INVALID_ARGUMENT;
+            } else {
+                Some(p.index as usize)
+            };
+            specs[i] = ParamSpec {
+                descriptor: (p.has_descriptor != 0).then_some((p.minimum, p.maximum, p.default_value)),
+                index,
+            };
+        }
+        let head_layer = if input.has_head_layer != 0 {
+            match bitmap(head_pixels, head_length, head_width, head_height) {
+                Ok(v) => Some(v),
+                Err(status) => return status,
+            }
+        } else {
+            None
+        };
+        let body_layer = if input.has_body_layer != 0 {
+            match bitmap(body_pixels, body_length, body_width, body_height) {
+                Ok(v) => Some(v),
+                Err(status) => return status,
+            }
+        } else {
+            None
+        };
+        let neck_index = if input.neck_index >= 0 { Some(input.neck_index as usize) } else { None };
+        let result = following_hair::apply(
+            &rig,
+            input.image_width as usize,
+            input.image_height as usize,
+            input.has_side_hair != 0,
+            neck_index,
+            head_layer.as_ref(),
+            body_layer.as_ref(),
+            &specs,
+        );
+        *out_result = Box::into_raw(Box::new(CastorFollowingHair {
+            result,
+            poisoned: AtomicBool::new(false),
+        }));
+        CASTOR_OK
+    }
+}
+
+crate::castor_ffi! {
+    /// 1 when FollowingHair.apply changed the rig/layers, else 0.
+    fn castor_rig_following_hair_changed(result: *const CastorFollowingHair) handle(result) fallback 0 => i32 {
+        if result.is_null() {
+            return 0;
+        }
+        (*result).result.changed as i32
+    }
+}
+
+crate::castor_ffi! {
+    /// 1 when a side hair layer was added, else 0.
+    fn castor_rig_following_hair_has_side(result: *const CastorFollowingHair) handle(result) fallback 0 => i32 {
+        if result.is_null() {
+            return 0;
+        }
+        (*result).result.has_side as i32
+    }
+}
+
+crate::castor_ffi! {
+    /// Side hair rect (x, y, width, height) as 4 doubles; valid when has_side.
+    fn castor_rig_following_hair_side_rect(
+        result: *const CastorFollowingHair,
+        out_rect: *mut f64,
+    ) handle(result) -> i32 {
+        if result.is_null() || out_rect.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let Some(rect) = (*result).result.side_rect else {
+            return CASTOR_INVALID_STATE;
+        };
+        slice::from_raw_parts_mut(out_rect, 4).copy_from_slice(&[rect.x, rect.y, rect.w, rect.h]);
+        CASTOR_OK
+    }
+}
+
+crate::castor_ffi! {
+    /// Layer `which` (0 side, 1 body): size, borrowed RGBA8 bytes and
+    /// `out_present` (1 = exists, including zero-sized; 0 = absent).
+    fn castor_rig_following_hair_layer(
+        result: *const CastorFollowingHair,
+        which: u8,
+        out_width: *mut u32,
+        out_height: *mut u32,
+        out_pixels: *mut *const u8,
+        out_present: *mut u8,
+    ) handle(result) -> i32 {
+        if result.is_null() || out_width.is_null() || out_height.is_null()
+            || out_pixels.is_null() || out_present.is_null() || which > 1
+        {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let layer = if which == 0 {
+            (*result).result.side_layer.as_ref()
+        } else {
+            (*result).result.body_layer.as_ref()
+        };
+        match layer {
+            Some(bitmap) => {
+                *out_width = bitmap.width as u32;
+                *out_height = bitmap.height as u32;
+                *out_pixels = bitmap.pixels.as_ptr();
+                *out_present = 1;
+            }
+            None => {
+                *out_width = 0;
+                *out_height = 0;
+                *out_pixels = std::ptr::null();
+                *out_present = 0;
+            }
+        }
+        CASTOR_OK
+    }
+}
+
+unsafe fn key_op<'a>(result: &'a CastorFollowingHair, role: u8, op: u8) -> Result<Option<&'a KeyOp>, i32> {
+    let keys = match role {
+        0 => &result.result.side_keys,
+        1 => &result.result.body_keys,
+        2 => &result.result.neck_keys,
+        _ => return Err(CASTOR_INVALID_ARGUMENT),
+    };
+    if op > 1 {
+        return Err(CASTOR_INVALID_ARGUMENT);
+    }
+    Ok(keys.as_ref().map(|ops| &ops[op as usize]))
+}
+
+crate::castor_ffi! {
+    /// Keyform op `op` (0 = angleX/angleZ, 1 = angleY/touchSquash) for `role`
+    /// (0 side, 1 body, 2 neckSeam). `out_values` points to borrowed floats:
+    /// per key x, y, then `vertex_count` pairs of offsets.
+    fn castor_rig_following_hair_keyforms(
+        result: *const CastorFollowingHair,
+        role: u8,
+        op: u8,
+        out_present: *mut u8,
+        out_key_count: *mut u32,
+        out_vertex_count: *mut u32,
+        out_values: *mut *const f32,
+    ) handle(result) -> i32 {
+        if result.is_null() || out_present.is_null() || out_key_count.is_null()
+            || out_vertex_count.is_null() || out_values.is_null()
+        {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let op_ref = match key_op(&*result, role, op) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
+        match op_ref {
+            Some(keys) => {
+                let Ok(key_count) = u32::try_from(keys.key_count) else { return CASTOR_INTERNAL_ERROR };
+                let Ok(vertex_count) = u32::try_from(keys.vertex_count) else { return CASTOR_INTERNAL_ERROR };
+                *out_present = 1;
+                *out_key_count = key_count;
+                *out_vertex_count = vertex_count;
+                *out_values = if keys.values.is_empty() { std::ptr::null() } else { keys.values.as_ptr() };
+            }
+            None => {
+                *out_present = 0;
+                *out_key_count = 0;
+                *out_vertex_count = 0;
+                *out_values = std::ptr::null();
+            }
+        }
+        CASTOR_OK
+    }
+}
+
+crate::castor_ffi! {
+    fn castor_rig_following_hair_destroy(result: *mut CastorFollowingHair) -> () {
+        if !result.is_null() {
+            drop(Box::from_raw(result));
+        }
     }
 }

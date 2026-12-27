@@ -1,7 +1,7 @@
 //! Port of `MascotFaceEstimator.layout` (ArilsRigPortable/MascotFaceEstimator.swift).
 
 use crate::face::box_blurred;
-use crate::image::{alloc_filled, dmax, dmin, smax, smin, Bitmap, FloatPlane, Rect};
+use crate::image::{alloc_filled, dmin, smin, Bitmap, FloatPlane, Rect};
 
 const MAXIMUM_ASPECT: f32 = 1.6;
 

@@ -146,7 +146,7 @@ class RustCoreContractTests(unittest.TestCase):
 
     def test_core_header_declares_abi_version(self):
         header = (RUST_HEADERS / "castor_core.h").read_text()
-        self.assertIn("#define CASTOR_CORE_ABI_VERSION 8", header)
+        self.assertIn("#define CASTOR_CORE_ABI_VERSION 9", header)
         self.assertRegex(
             strip_rust_comments(header),
             r"\buint32_t\s+castor_core_abi_version\s*\(\s*void\s*\)\s*;",
@@ -251,7 +251,7 @@ class RustCoreContractTests(unittest.TestCase):
         self.assertNotRegex(core, r"\bvar runsRust\b")
         match = re.search(r"public static let rustByDefault: Set<CoreModule> = \[(.*?)\]", core, re.S)
         self.assertIsNotNone(match)
-        self.assertEqual(re.findall(r"\.([A-Za-z0-9_]+)", match.group(1)), ['gif', 'spring', 'sway', 'deformation', 'raster', 'motion', 'surfaceGrip', 'surfacePatch', 'surfaceMotion', 'archiveRead', 'savedPetRead', 'downscale', 'subjectMask', 'maskRefinement', 'maskFusion', 'subjectCandidates', 'faceEstimate', 'faceReview', 'holeFiller', 'silhouetteDepth', 'ribbonDepth', 'bindingDepth', 'pairColor', 'integrity', 'landmarkLayout', 'partPlan', 'mouthKeyforms', 'layers', 'matteCleanup', 'mascotFace'])
+        self.assertEqual(re.findall(r"\.([A-Za-z0-9_]+)", match.group(1)), ['gif', 'spring', 'sway', 'deformation', 'raster', 'motion', 'surfaceGrip', 'surfacePatch', 'surfaceMotion', 'archiveRead', 'savedPetRead', 'downscale', 'subjectMask', 'maskRefinement', 'maskFusion', 'subjectCandidates', 'faceEstimate', 'faceReview', 'holeFiller', 'silhouetteDepth', 'ribbonDepth', 'bindingDepth', 'pairColor', 'integrity', 'landmarkLayout', 'partPlan', 'mouthKeyforms', 'layers', 'matteCleanup', 'mascotFace', 'followingHair'])
         self.assertIn('CASTOR_RUST_MODULES', core)
         self.assertIn("#if DEBUG || CASTOR_RUST_COMPARE", core)
         expected = {
@@ -263,7 +263,7 @@ class RustCoreContractTests(unittest.TestCase):
             "silhouetteDepth", "ribbonDepth", "bindingDepth",
             "integrity", "poseSweep",
             "faceEstimate", "landmarkLayout", "faceReview", "pairColor",
-            "matteCleanup", "mascotFace",
+            "matteCleanup", "mascotFace", "followingHair",
         }
         module_block = re.search(r"public enum CoreModule[^{]*\{(.*?)\n\}", core, re.S)
         self.assertIsNotNone(module_block)
@@ -399,7 +399,7 @@ class RustCoreContractTests(unittest.TestCase):
             {"downscale", "subjectMask", "maskRefinement", "maskFusion", "subjectCandidates",
              "faceEstimate", "landmarkLayout", "faceReview", "holeFiller", "layers",
              "mouthKeyforms", "partPlan", "silhouetteDepth", "ribbonDepth", "bindingDepth",
-             "integrity", "pairColor", "matteCleanup", "mascotFace"},
+             "integrity", "pairColor", "matteCleanup", "mascotFace", "followingHair"},
         )
         self.assertEqual(fallback_all, selected_all)
         hook_tests = (ROOT / "Arils/Tests/ArilsRigTests/RigPortableFallbackTests.swift").read_text()
