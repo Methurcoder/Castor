@@ -225,6 +225,23 @@ int32_t castor_rig_landmark_layout(double width, double height, const double *bb
                                    double *out_rects, float *out_confidence, uint8_t *out_found,
                                    uint8_t *out_hidden);
 
+/// MatteCleanup.apply: `head_rect` is head x, y, width, height (4 doubles).
+/// Writes width*height*4 source bytes and the cleaned mask into `out_mask`
+/// (capacity `out_mask_capacity`, dimensions reported through the out pointers;
+/// the result is either the input mask or a source-sized plane).
+int32_t castor_rig_matte_cleanup(const uint8_t *source, size_t source_length, uint32_t width, uint32_t height,
+                                 const float *mask, size_t mask_length, uint32_t mask_width, uint32_t mask_height,
+                                 const double *head_rect, uint8_t *out_pixels, size_t out_pixels_length,
+                                 float *out_mask, size_t out_mask_capacity, uint32_t *out_mask_width,
+                                 uint32_t *out_mask_height);
+
+/// RigLayerBuilder.sourceBakingCleanedMask: bakes the sharpened mask into
+/// premultiplied source pixels; writes width*height*4 bytes.
+int32_t castor_rig_source_bake_cleaned_mask(const uint8_t *pixels, size_t pixel_length, uint32_t width,
+                                            uint32_t height, const float *mask, size_t mask_length,
+                                            uint32_t mask_width, uint32_t mask_height, uint8_t *out_pixels,
+                                            size_t out_length);
+
 /// Bitmap.downscaled's area average: `out_pixels` holds new_width*new_height*4.
 int32_t castor_rig_area_downscale(const uint8_t *pixels, size_t pixel_length, uint32_t width, uint32_t height,
                                   uint32_t new_width, uint32_t new_height, uint8_t *out_pixels, size_t out_length);

@@ -261,6 +261,17 @@ func compare(_ full: Bitmap, _ random: inout Random) async {
         }
         h.bitmap(image)
     }
+    check("matteCleanup.apply") { b, h in
+        let r = MatteCleanup.apply(source: opaque, mask: vision, plan: plan, backend: b)
+        h.bitmap(r.source); h.plane(r.mask)
+    }
+    check("matteCleanup.build") { b, h in
+        let build = RigLayerBuilder.build(source: opaque, extractionMask: vision, plan: plan,
+                                          maskIsAuthoritative: false,
+                                          poseSweep: PoseSweepPlan(yawDegrees: [0], pitchDegrees: [0], rasterResolution: 32),
+                                          backend: b)
+        h.bitmap(build.cleanedSource); h.bitmap(build.layers["body"])
+    }
     let mesh = DeformableMesh.grid(rect: plan.mouthRect, columns: 4, rows: 4)
     check("mouthKeyforms") { b, h in h.keys(LayerFactory.mouthWarpKeyforms(mesh: mesh, backend: b)) }
     var source = random.chance(0.5) ? picture : opaque

@@ -9,6 +9,7 @@ pub mod hole_filler;
 pub mod image;
 pub mod integrity;
 pub mod layers;
+pub mod matte;
 pub mod plan;
 pub mod pupil;
 pub mod side_hair;

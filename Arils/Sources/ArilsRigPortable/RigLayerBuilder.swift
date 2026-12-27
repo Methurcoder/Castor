@@ -1,4 +1,7 @@
 import Foundation
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
 
 /// Decoded layers before the platform's PNG/CGImage conversion. Both hosts use
 /// this exact construction path; no rendering, network or model dependency.
@@ -31,17 +34,20 @@ public struct RigLayerBuild: Sendable {
 public enum RigLayerBuilder {
     public static func build(source: Bitmap, analysisMask: FloatPlane, extractionMask: FloatPlane,
                              layout: FaceLayout, maskIsAuthoritative: Bool,
-                             inpaintedSource: Bitmap? = nil, poseSweep: PoseSweepPlan = .supportedHead) -> RigLayerBuild {
+                             inpaintedSource: Bitmap? = nil, poseSweep: PoseSweepPlan = .supportedHead,
+                             backend: CoreBackend = .automatic) -> RigLayerBuild {
         let plan = PartPlanner.plan(layout: layout, subjectMask: analysisMask,
                                     imageWidth: source.width, imageHeight: source.height)
         return build(source: source, extractionMask: extractionMask, plan: plan,
-                     maskIsAuthoritative: maskIsAuthoritative, inpaintedSource: inpaintedSource, poseSweep: poseSweep)
+                     maskIsAuthoritative: maskIsAuthoritative, inpaintedSource: inpaintedSource,
+                     poseSweep: poseSweep, backend: backend)
     }
 
     /// A host can prepare its optional inpainting request from this same plan.
     public static func build(source: Bitmap, extractionMask: FloatPlane, plan: PartPlan,
                              maskIsAuthoritative: Bool, inpaintedSource: Bitmap? = nil,
-                             poseSweep: PoseSweepPlan = .supportedHead) -> RigLayerBuild {
+                             poseSweep: PoseSweepPlan = .supportedHead,
+                             backend: CoreBackend = .automatic) -> RigLayerBuild {
         // An estimated cut-out of a picture on a background loses the gaps
         // and the colour fringe the background leaves behind.
         let preparedSource: Bitmap
@@ -52,10 +58,10 @@ public enum RigLayerBuilder {
             preparedMask = extractionMask
             cleanedSource = nil
         } else {
-            let cleaned = MatteCleanup.apply(source: source, mask: extractionMask, plan: plan)
+            let cleaned = MatteCleanup.apply(source: source, mask: extractionMask, plan: plan, backend: backend)
             preparedSource = cleaned.source
             preparedMask = cleaned.mask
-            cleanedSource = Self.sourceBakingCleanedMask(cleaned.source, mask: cleaned.mask)
+            cleanedSource = Self.sourceBakingCleanedMask(cleaned.source, mask: cleaned.mask, backend: backend)
         }
         let cut = LayerFactory.extract(source: preparedSource, subjectMask: preparedMask, plan: plan,
                                        sharpenMaskEdges: !maskIsAuthoritative, inpaintedSource: inpaintedSource)
@@ -83,7 +89,30 @@ public enum RigLayerBuilder {
     /// Bakes the decoded mask (including the edge sharpening `extract` uses)
     /// into premultiplied source pixels so a later pass that only receives a
     /// `Bitmap` sees the same coverage as the cut layers.
-    private static func sourceBakingCleanedMask(_ source: Bitmap, mask: FloatPlane) -> Bitmap {
+    static func sourceBakingCleanedMask(_ source: Bitmap, mask: FloatPlane,
+                                        backend: CoreBackend = .automatic) -> Bitmap {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.matteCleanup) {
+            var out = [UInt8](repeating: 0, count: source.width * source.height * 4)
+            let status = rustRigStatus(.matteCleanup) {
+                source.pixels.withUnsafeBufferPointer { p in
+                    mask.values.withUnsafeBufferPointer { m in
+                        out.withUnsafeMutableBufferPointer { o in
+                            castor_rig_source_bake_cleaned_mask(
+                                p.baseAddress, p.count, UInt32(source.width), UInt32(source.height),
+                                m.baseAddress, m.count, UInt32(mask.width), UInt32(mask.height),
+                                o.baseAddress, o.count)
+                        }
+                    }
+                }
+            }
+            if status == 0, out.count == source.width * source.height * 4 {
+                RustCoreActivity.recordRust(.matteCleanup)
+                return Bitmap(width: source.width, height: source.height, pixels: out)
+            }
+            RustCoreActivity.recordFallback(.matteCleanup)
+        }
+        #endif
         guard mask.width == source.width, mask.height == source.height else { return source }
         var result = source
         for y in 0..<source.height {

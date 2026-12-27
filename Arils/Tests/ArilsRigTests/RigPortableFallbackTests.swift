@@ -392,6 +392,39 @@ private func layersEqual(_ a: ExtractedLayers, _ b: ExtractedLayers) -> Bool {
     #expect(measured == swift)
 }
 
+@Test func rustRigMatteCleanupRecordsFallbackAndSuccessOnce() {
+    let source = flatBackgroundBitmap(width: 48, height: 40)
+    var mask = fixtureMask(width: 48, height: 40)
+    for i in mask.values.indices where i % 9 == 0 { mask.values[i] = 0 }
+    let plan = fixturePlan(width: 48, height: 40)
+    let swift = MatteCleanup.apply(source: source, mask: mask, plan: plan, backend: .swift)
+    RustRigTestHooks.failNext(.matteCleanup)
+    var failed: (source: Bitmap, mask: FloatPlane)?
+    var counts = capture(.matteCleanup) {
+        failed = MatteCleanup.apply(source: source, mask: mask, plan: plan, backend: .rust)
+    }
+    #expect(counts.rust == 0 && counts.fallback == 1, "matteCleanup apply: \(counts)")
+    #expect(failed != nil && failed!.source.pixels == swift.source.pixels)
+    #expect(failed!.mask.width == swift.mask.width && failed!.mask.values == swift.mask.values)
+    RustRigTestHooks.failNext(.matteCleanup)
+    counts = capture(.matteCleanup) {
+        _ = RigLayerBuilder.sourceBakingCleanedMask(swift.source, mask: swift.mask, backend: .rust)
+    }
+    #expect(counts.rust == 0 && counts.fallback == 1, "matteCleanup bake: \(counts)")
+    counts = capture(.matteCleanup) {
+        _ = MatteCleanup.apply(source: source, mask: mask, plan: plan, backend: .rust)
+    }
+    #expect(counts.rust == 1 && counts.fallback == 0)
+    counts = capture(.matteCleanup) {
+        _ = RigLayerBuilder.sourceBakingCleanedMask(swift.source, mask: swift.mask, backend: .rust)
+    }
+    #expect(counts.rust == 1 && counts.fallback == 0)
+    counts = capture(.matteCleanup) {
+        _ = MatteCleanup.apply(source: source, mask: mask, plan: plan, backend: .swift)
+    }
+    #expect(counts.rust == 0 && counts.fallback == 0)
+}
+
 @Test func rustRigBModulesRecordSuccessOnceAndManualSwiftBackendStaysSwift() {
     let source = fixtureBitmap(width: 32, height: 32)
     let mask = fixtureMask(width: 32, height: 32)

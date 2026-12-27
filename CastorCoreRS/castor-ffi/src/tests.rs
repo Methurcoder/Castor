@@ -165,8 +165,8 @@ fn minimal_rig_blob() -> Vec<u8> {
 // --------------------------------------------------------------- tests ---
 
 #[test]
-fn abi_version_is_six() {
-    assert_eq!(unsafe { castor_core_abi_version() }, 6);
+fn abi_version_is_seven() {
+    assert_eq!(unsafe { castor_core_abi_version() }, 7);
 }
 
 #[test]
@@ -1934,4 +1934,85 @@ fn rig_phase3_b_layers_report_missing_hidden_zero_size_and_poison() {
         assert_eq!((width, height, present), (0, 0, 1));
         crate::rig::castor_rig_layers_destroy(layers);
     }
+}
+
+#[test]
+fn rig_matte_cleanup_validates_inputs_and_only_writes_on_success() {
+    let (w, h) = (8u32, 8u32);
+    let mut source = vec![0u8; (w * h * 4) as usize];
+    for i in 0..(w * h) as usize {
+        source[i * 4] = 220;
+        source[i * 4 + 1] = 190;
+        source[i * 4 + 2] = 160;
+        source[i * 4 + 3] = 255;
+    }
+    let mut mask = vec![0f32; (w * h) as usize];
+    for y in 2..6 {
+        for x in 2..6 {
+            mask[y as usize * w as usize + x as usize] = 1.0;
+        }
+    }
+    let head = [1.0f64, 1.0, 4.0, 4.0];
+    let mut out_pixels = vec![7u8; (w * h * 4) as usize];
+    let mut out_mask = vec![9f32; (w * h) as usize];
+    let mut out_w = 0u32;
+    let mut out_h = 0u32;
+    // Non-finite head rect is rejected and leaves every output untouched.
+    let bad_head = [1.0f64, f64::NAN, 4.0, 4.0];
+    let status = unsafe {
+        rig::castor_rig_matte_cleanup(
+            source.as_ptr(), source.len(), w, h, mask.as_ptr(), mask.len(), w, h, bad_head.as_ptr(),
+            out_pixels.as_mut_ptr(), out_pixels.len(), out_mask.as_mut_ptr(), out_mask.len(), &mut out_w, &mut out_h,
+        )
+    };
+    assert_eq!(status, CASTOR_INVALID_ARGUMENT);
+    assert!(out_pixels.iter().all(|&v| v == 7));
+    assert!(out_mask.iter().all(|&v| v == 9.0));
+    assert_eq!((out_w, out_h), (0, 0));
+    // Output capacity too small is rejected before doing work.
+    let status = unsafe {
+        rig::castor_rig_matte_cleanup(
+            source.as_ptr(), source.len(), w, h, mask.as_ptr(), mask.len(), w, h, head.as_ptr(),
+            out_pixels.as_mut_ptr(), out_pixels.len(), out_mask.as_mut_ptr(), out_mask.len() - 1, &mut out_w, &mut out_h,
+        )
+    };
+    assert_eq!(status, CASTOR_INVALID_ARGUMENT);
+    // A truncated source length is rejected.
+    let status = unsafe {
+        rig::castor_rig_matte_cleanup(
+            source.as_ptr(), source.len() - 1, w, h, mask.as_ptr(), mask.len(), w, h, head.as_ptr(),
+            out_pixels.as_mut_ptr(), out_pixels.len(), out_mask.as_mut_ptr(), out_mask.len(), &mut out_w, &mut out_h,
+        )
+    };
+    assert_eq!(status, CASTOR_INVALID_ARGUMENT);
+    // Valid call writes both outputs and reports source-sized mask dimensions.
+    let status = unsafe {
+        rig::castor_rig_matte_cleanup(
+            source.as_ptr(), source.len(), w, h, mask.as_ptr(), mask.len(), w, h, head.as_ptr(),
+            out_pixels.as_mut_ptr(), out_pixels.len(), out_mask.as_mut_ptr(), out_mask.len(), &mut out_w, &mut out_h,
+        )
+    };
+    assert_eq!(status, CASTOR_OK);
+    assert_eq!((out_w, out_h), (w, h));
+
+    // Source-bake: mismatched mask dimensions copy the source unchanged.
+    let mut baked = vec![0u8; source.len()];
+    let small_mask = [0f32; 4];
+    let status = unsafe {
+        rig::castor_rig_source_bake_cleaned_mask(
+            source.as_ptr(), source.len(), w, h, small_mask.as_ptr(), small_mask.len(), 2, 2,
+            baked.as_mut_ptr(), baked.len(),
+        )
+    };
+    assert_eq!(status, CASTOR_OK);
+    assert_eq!(baked, source);
+    let mut short = vec![0u8; source.len() - 1];
+    let status = unsafe {
+        rig::castor_rig_source_bake_cleaned_mask(
+            source.as_ptr(), source.len(), w, h, mask.as_ptr(), mask.len(), w, h,
+            short.as_mut_ptr(), short.len(),
+        )
+    };
+    assert_eq!(status, CASTOR_INVALID_ARGUMENT);
+    assert!(short.iter().all(|&v| v == 0));
 }

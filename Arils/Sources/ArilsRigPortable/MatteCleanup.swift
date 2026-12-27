@@ -7,6 +7,9 @@ import simd
 #endif
 
 import ArilsCore
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
 
 /// Cleans an estimated cut-out of a picture drawn on a background.
 ///
@@ -25,8 +28,48 @@ import ArilsCore
 /// hair on white) is left alone, because it matches the character around it
 /// too. Real alpha channels never come here.
 public enum MatteCleanup {
-    public static func apply(source: Bitmap, mask: FloatPlane, plan: PartPlan) -> (source: Bitmap, mask: FloatPlane) {
+    public static func apply(source: Bitmap, mask: FloatPlane, plan: PartPlan,
+                             backend: CoreBackend = .automatic) -> (source: Bitmap, mask: FloatPlane) {
         let width = source.width, height = source.height
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.matteCleanup) {
+            let head = plan.headRect
+            let headRect: [Double] = [Double(head.origin.x), Double(head.origin.y),
+                                      Double(head.size.width), Double(head.size.height)]
+            let maskCapacity = max(width * height, mask.width * mask.height)
+            var outPixels = [UInt8](repeating: 0, count: width * height * 4)
+            var outMask = [Float](repeating: 0, count: maskCapacity)
+            var outMaskWidth: UInt32 = 0
+            var outMaskHeight: UInt32 = 0
+            let status = rustRigStatus(.matteCleanup) {
+                source.pixels.withUnsafeBufferPointer { p in
+                    mask.values.withUnsafeBufferPointer { m in
+                        headRect.withUnsafeBufferPointer { h in
+                            outPixels.withUnsafeMutableBufferPointer { o in
+                                outMask.withUnsafeMutableBufferPointer { om in
+                                    castor_rig_matte_cleanup(
+                                        p.baseAddress, p.count, UInt32(width), UInt32(height),
+                                        m.baseAddress, m.count, UInt32(mask.width), UInt32(mask.height),
+                                        h.baseAddress, o.baseAddress, o.count, om.baseAddress, om.count,
+                                        &outMaskWidth, &outMaskHeight)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if status == 0 {
+                let maskCount = Int(outMaskWidth) * Int(outMaskHeight)
+                if maskCount <= outMask.count, outPixels.count == width * height * 4 {
+                    RustCoreActivity.recordRust(.matteCleanup)
+                    return (Bitmap(width: width, height: height, pixels: outPixels),
+                            FloatPlane(width: Int(outMaskWidth), height: Int(outMaskHeight),
+                                       values: Array(outMask[0..<maskCount])))
+                }
+            }
+            RustCoreActivity.recordFallback(.matteCleanup)
+        }
+        #endif
         guard width > 2, height > 2 else { return (source, mask) }
         var alpha = [Float](repeating: 0, count: width * height)
         for y in 0..<height {

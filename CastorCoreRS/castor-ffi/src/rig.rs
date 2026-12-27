@@ -1473,6 +1473,133 @@ crate::castor_ffi! {
     }
 }
 
+use castor_rig::matte;
+
+unsafe fn read_head_rect(r: *const f64) -> Result<Rect, i32> {
+    if r.is_null() {
+        return Err(CASTOR_INVALID_ARGUMENT);
+    }
+    let v = slice::from_raw_parts(r, 4);
+    if v.iter().any(|x| !x.is_finite()) {
+        return Err(CASTOR_INVALID_ARGUMENT);
+    }
+    let rect = Rect { x: v[0], y: v[1], w: v[2], h: v[3] };
+    if !rect.x.is_finite() || !rect.y.is_finite() || !rect.w.is_finite() || !rect.h.is_finite() {
+        return Err(CASTOR_INVALID_ARGUMENT);
+    }
+    Ok(rect)
+}
+
+crate::castor_ffi! {
+    /// MatteCleanup.apply: cleans an estimated cut-out on a background.
+    /// `head_rect` is x, y, width, height (4 doubles). Writes width*height*4
+    /// source bytes and the cleaned mask (which can be either the input mask
+    /// or a source-sized plane) into `out_mask` with capacity
+    /// `out_mask_capacity`.
+    fn castor_rig_matte_cleanup(
+        source: *const u8,
+        source_length: usize,
+        width: u32,
+        height: u32,
+        mask: *const f32,
+        mask_length: usize,
+        mask_width: u32,
+        mask_height: u32,
+        head_rect: *const f64,
+        out_pixels: *mut u8,
+        out_pixels_length: usize,
+        out_mask: *mut f32,
+        out_mask_capacity: usize,
+        out_mask_width: *mut u32,
+        out_mask_height: *mut u32,
+    ) -> i32 {
+        let Ok(count) = checked_dimensions(width, height) else { return CASTOR_INVALID_ARGUMENT };
+        let Some(needed_pixels) = count.checked_mul(4) else { return CASTOR_INVALID_ARGUMENT };
+        let Ok(mask_count) = checked_dimensions(mask_width, mask_height) else { return CASTOR_INVALID_ARGUMENT };
+        let capacity = count.max(mask_count);
+        if out_mask_width.is_null() || out_mask_height.is_null()
+            || out_pixels_length != needed_pixels
+            || (needed_pixels > 0 && out_pixels.is_null())
+            || out_mask_capacity < capacity
+            || (capacity > 0 && out_mask.is_null())
+        {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let head = match read_head_rect(head_rect) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
+        let source_bitmap = match bitmap(source, source_length, width, height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
+        let mask_plane = match plane(mask, mask_length, mask_width, mask_height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
+        let (result_source, result_mask) = matte::apply(&source_bitmap, &mask_plane, &head);
+        let result_mask_count = match result_mask.width.checked_mul(result_mask.height) {
+            Some(v) if v <= capacity => v,
+            _ => return CASTOR_INTERNAL_ERROR,
+        };
+        if result_source.width != width as usize || result_source.height != height as usize
+            || result_source.pixels.len() != needed_pixels
+            || result_mask.values.len() != result_mask_count
+        {
+            return CASTOR_INTERNAL_ERROR;
+        }
+        if needed_pixels > 0 {
+            slice::from_raw_parts_mut(out_pixels, needed_pixels).copy_from_slice(&result_source.pixels);
+        }
+        if result_mask_count > 0 {
+            slice::from_raw_parts_mut(out_mask, result_mask_count).copy_from_slice(&result_mask.values);
+        }
+        *out_mask_width = result_mask.width as u32;
+        *out_mask_height = result_mask.height as u32;
+        CASTOR_OK
+    }
+}
+
+crate::castor_ffi! {
+    /// RigLayerBuilder.sourceBakingCleanedMask: bakes the decoded mask (with
+    /// its edge sharpening) into premultiplied source pixels. If the mask
+    /// dimensions differ from the source, copies the source unchanged.
+    fn castor_rig_source_bake_cleaned_mask(
+        pixels: *const u8,
+        pixel_length: usize,
+        width: u32,
+        height: u32,
+        mask: *const f32,
+        mask_length: usize,
+        mask_width: u32,
+        mask_height: u32,
+        out_pixels: *mut u8,
+        out_length: usize,
+    ) -> i32 {
+        let Ok(count) = checked_dimensions(width, height) else { return CASTOR_INVALID_ARGUMENT };
+        let Some(needed) = count.checked_mul(4) else { return CASTOR_INVALID_ARGUMENT };
+        if out_length != needed || (needed > 0 && out_pixels.is_null()) {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let source = match bitmap(pixels, pixel_length, width, height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
+        let mask_plane = match plane(mask, mask_length, mask_width, mask_height) {
+            Ok(v) => v,
+            Err(status) => return status,
+        };
+        let baked = matte::source_baking_cleaned_mask(&source, &mask_plane);
+        if baked.width != width as usize || baked.height != height as usize || baked.pixels.len() != needed {
+            return CASTOR_INTERNAL_ERROR;
+        }
+        if needed > 0 {
+            slice::from_raw_parts_mut(out_pixels, needed).copy_from_slice(&baked.pixels);
+        }
+        CASTOR_OK
+    }
+}
+
 crate::castor_ffi! {
     /// Bitmap.downscaled's area average into a caller-sized `out_pixels`
     /// (`new_width * new_height * 4` bytes).
