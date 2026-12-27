@@ -66,10 +66,18 @@ final class RustRaster {
         return value
     }
 
+    private enum TextureResult {
+        case texture(OpaquePointer)
+        /// The PNG itself cannot be decoded; skip that part like Swift does.
+        case unreadable
+        /// Rust rejected the texture (including a caught panic); switch to Swift.
+        case failed
+    }
+
     /// Decodes one PNG to straight RGBA8 with stb_image and builds its
     /// premultiplied float texture in Rust, the same peak shape as the Swift
     /// path (raw RGBA8 plus one float buffer, no Swift float array).
-    private static func makeTexture(png: Data) -> OpaquePointer? {
+    private static func makeTexture(png: Data) -> TextureResult {
         var width: Int32 = 0
         var height: Int32 = 0
         var channels: Int32 = 0
@@ -77,22 +85,32 @@ final class RustRaster {
             guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return nil }
             return stbi_load_from_memory(base, Int32(raw.count), &width, &height, &channels, 4)
         }
-        guard let decoded, width > 0, height > 0 else { return nil }
+        guard let decoded, width > 0, height > 0 else { return .unreadable }
         defer { stbi_image_free(decoded) }
         var texture: OpaquePointer?
         let status = castor_raster_texture_create_rgba8(
             UInt32(width), UInt32(height), decoded, Int(width) * Int(height) * 4, &texture)
-        guard status == Int32(CASTOR_GIF_OK), let texture else { return nil }
-        return texture
+        guard status == Int32(CASTOR_GIF_OK), let texture else { return .failed }
+        return .texture(texture)
     }
 
     /// Decodes each PNG (Swift, stb_image) and reduces it in Rust. Returns
     /// false when the core reports an error (including a caught panic); the
-    /// caller then switches the player to the Swift rasterizer.
+    /// caller then switches the player to the Swift rasterizer. An unreadable
+    /// PNG only skips that part, matching the Swift rasterizer.
     func prepareTextures(pngs: [String: Data], factor: Int) -> Bool {
         releaseTextures()
         for (id, png) in pngs {
-            guard let full = Self.makeTexture(png: png) else { continue }
+            let full: OpaquePointer
+            switch Self.makeTexture(png: png) {
+            case .unreadable:
+                continue
+            case .failed:
+                releaseTextures()
+                return false
+            case let .texture(texture):
+                full = texture
+            }
             if factor <= 1 {
                 // `PetTexture.reduced(by: 1)` returns the same texture; keep the
                 // full one instead of allocating a second copy in Rust.

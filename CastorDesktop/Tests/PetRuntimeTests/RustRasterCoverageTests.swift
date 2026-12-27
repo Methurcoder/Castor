@@ -3,7 +3,7 @@ import ArilsCore
 import ArilsPlayer
 import ArilsRigPortable
 import Foundation
-import PetRuntime
+@testable import PetRuntime
 import Testing
 
 /// A head with one automatic eye, so closing it fades the eye (`BlinkFade`),
@@ -106,5 +106,43 @@ func rustRasterizerFadesClosingEyesLikeSwift(openness: Float) throws {
         }
         #expect(frames[0] == frames[1])
     }
+}
+
+private func oversizedBodyPNG() -> Data {
+    let width = 70_000, height = 4
+    var rgba = [UInt8](repeating: 0, count: width * height * 4)
+    for i in stride(from: 0, to: rgba.count, by: 4) {
+        rgba[i] = 200
+        rgba[i + 1] = 100
+        rgba[i + 2] = 50
+        rgba[i + 3] = 255
+    }
+    return PortablePNG.encode(width: width, height: height, rgba: rgba)
+}
+
+@Test func rustRasterizerFallsBackWhenRustRejectsOversizedTexture() throws {
+    let original = try blinkingArchive()
+    var textures = original.texturePNGs
+    textures["body"] = oversizedBodyPNG()
+    let archive = AvatarArchive(rig: original.rig, texturePNGs: textures)
+    var frames: [[UInt8]] = []
+    for backend in [CoreBackend.swift, .rust] {
+        let player = PetPlayer(archive: archive, rasterBackend: backend)
+        #expect(player.usesRustRasterizer == (backend == .rust))
+        var canvas = PetCanvas(width: 400, height: 520)
+        player.render(into: &canvas, time: 0)
+        if backend == .rust {
+            // The oversized texture is a Rust error, so the whole player must
+            // switch to Swift instead of silently dropping the body part.
+            #expect(!player.usesRustRasterizer)
+        }
+        frames.append(canvas.bgra)
+    }
+    #expect(frames[0] == frames[1])
+    let opaque = stride(from: 3, to: frames[0].count, by: 4).filter { frames[0][$0] > 0 }.count
+    #expect(opaque > 10_000)
+    #if DEBUG || CASTOR_RUST_COMPARE
+    #expect(RustCoreActivity.lines().contains { $0.hasPrefix("rust-core: raster ") && !$0.hasSuffix("fallback=0") })
+    #endif
 }
 #endif
