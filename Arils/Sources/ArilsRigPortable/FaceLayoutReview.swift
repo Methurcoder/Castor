@@ -190,12 +190,14 @@ public enum FaceLayoutReviewer {
             }
             var bits: UInt32 = 0
             var confidence: Float = 0
-            let values = subjectMask.values.isEmpty ? [Float(0)] : subjectMask.values
-            let status = flat.withUnsafeBufferPointer { f in
-                values.withUnsafeBufferPointer { m in
-                    castor_rig_review_face_layout(f.baseAddress, layout.confidence,
-                                                  m.baseAddress, UInt32(subjectMask.width), UInt32(subjectMask.height),
-                                                  Int64(imageWidth), Int64(imageHeight), &bits, &confidence)
+            let values = subjectMask.values
+            let status = rustRigStatus(.faceReview) {
+                flat.withUnsafeBufferPointer { f in
+                    values.withUnsafeBufferPointer { m in
+                        castor_rig_review_face_layout(f.baseAddress, layout.confidence,
+                                                      m.baseAddress, m.count, UInt32(subjectMask.width), UInt32(subjectMask.height),
+                                                      Int64(imageWidth), Int64(imageHeight), &bits, &confidence)
+                    }
                 }
             }
             if status == 0 {
@@ -206,6 +208,7 @@ public enum FaceLayoutReviewer {
                 }
                 return FaceLayoutReview(confidence: confidence, issues: issues, approvalPolicy: approvalPolicy)
             }
+            RustCoreActivity.recordFallback(.faceReview)
         }
         #endif
         let imageRect = CGRect(x: 0, y: 0, width: imageWidth, height: imageHeight)

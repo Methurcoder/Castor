@@ -50,16 +50,25 @@ public enum HoleFiller {
             var mask = [UInt8](repeating: 0, count: regionWidth * regionHeight)
             for y in 0..<regionHeight { for x in 0..<regionWidth where hole(x, y) { mask[y * regionWidth + x] = 1 } }
             let width = bitmap.width, height = bitmap.height
-            let status = bitmap.pixels.withUnsafeMutableBufferPointer { pixels in
-                mask.withUnsafeBufferPointer { maskBuffer in
-                    castor_rig_fill_hole(pixels.baseAddress, pixels.count, UInt32(width), UInt32(height),
-                                         UInt32(minX), UInt32(minY), UInt32(maxX), UInt32(maxY),
-                                         maskBuffer.baseAddress, maskBuffer.count,
-                                         UInt32(workingMaxDimension), UInt32(iterations))
+            // Fill a scratch copy so a failed Rust call cannot leave the caller's
+            // bitmap partially written; only publish it after an error-free call.
+            var scratch = bitmap.pixels
+            let status = rustRigStatus(.holeFiller) {
+                scratch.withUnsafeMutableBufferPointer { pixels in
+                    mask.withUnsafeBufferPointer { maskBuffer in
+                        castor_rig_fill_hole(pixels.baseAddress, pixels.count, UInt32(width), UInt32(height),
+                                             UInt32(minX), UInt32(minY), UInt32(maxX), UInt32(maxY),
+                                             maskBuffer.baseAddress, maskBuffer.count,
+                                             UInt32(workingMaxDimension), UInt32(iterations))
+                    }
                 }
             }
-            if status == Int32(CASTOR_GIF_OK) { RustCoreActivity.recordRust(.holeFiller); return }
-            if backend == .rust { return }
+            if status == Int32(CASTOR_GIF_OK) {
+                bitmap.pixels = scratch
+                RustCoreActivity.recordRust(.holeFiller)
+                return
+            }
+            RustCoreActivity.recordFallback(.holeFiller)
         }
         #endif
 

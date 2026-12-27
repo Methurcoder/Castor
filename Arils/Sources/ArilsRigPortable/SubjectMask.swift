@@ -140,16 +140,19 @@ public struct BorderBackgroundSubjectMaskProvider: SubjectMaskProviding {
         if backend.runsRust(.subjectMask) {
             var mask = [Float](repeating: 0, count: bitmap.width * bitmap.height)
             var found: UInt8 = 0
-            let status = bitmap.pixels.withUnsafeBufferPointer { p in
-                mask.withUnsafeMutableBufferPointer { m in
-                    castor_rig_border_background_mask(p.baseAddress, p.count, UInt32(bitmap.width), UInt32(bitmap.height),
-                                                      m.baseAddress, m.count, &found)
+            let status = rustRigStatus(.subjectMask) {
+                bitmap.pixels.withUnsafeBufferPointer { p in
+                    mask.withUnsafeMutableBufferPointer { m in
+                        castor_rig_border_background_mask(p.baseAddress, p.count, UInt32(bitmap.width), UInt32(bitmap.height),
+                                                          m.baseAddress, m.count, &found)
+                    }
                 }
             }
             if status == 0 {
                 RustCoreActivity.recordRust(.subjectMask)
                 return found != 0 ? FloatPlane(width: bitmap.width, height: bitmap.height, values: mask) : nil
             }
+            RustCoreActivity.recordFallback(.subjectMask)
         }
         #endif
 
@@ -291,19 +294,22 @@ public enum SubjectMaskResampling {
         #if CASTOR_RUST_CORE
         if backend.runsRust(.subjectMask) {
             var out = [Float](repeating: 0, count: width * height)
-            let status = source.values.withUnsafeBufferPointer { s in
-                lowResolutionGuide.pixels.withUnsafeBufferPointer { l in
-                    fullResolutionGuide.pixels.withUnsafeBufferPointer { f in
-                        out.withUnsafeMutableBufferPointer { o in
-                            castor_rig_guided_upsample(
-                                s.baseAddress, UInt32(source.width), UInt32(source.height),
-                                l.baseAddress, l.count, UInt32(lowResolutionGuide.width), UInt32(lowResolutionGuide.height),
-                                f.baseAddress, f.count, UInt32(width), UInt32(height), o.baseAddress, o.count)
+            let status = rustRigStatus(.subjectMask) {
+                source.values.withUnsafeBufferPointer { s in
+                    lowResolutionGuide.pixels.withUnsafeBufferPointer { l in
+                        fullResolutionGuide.pixels.withUnsafeBufferPointer { f in
+                            out.withUnsafeMutableBufferPointer { o in
+                                castor_rig_guided_upsample(
+                                    s.baseAddress, s.count, UInt32(source.width), UInt32(source.height),
+                                    l.baseAddress, l.count, UInt32(lowResolutionGuide.width), UInt32(lowResolutionGuide.height),
+                                    f.baseAddress, f.count, UInt32(width), UInt32(height), o.baseAddress, o.count)
+                            }
                         }
                     }
                 }
             }
             if status == 0 { RustCoreActivity.recordRust(.subjectMask); return FloatPlane(width: width, height: height, values: out) }
+            RustCoreActivity.recordFallback(.subjectMask)
         }
         #endif
 

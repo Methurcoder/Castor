@@ -76,12 +76,14 @@ public struct FaceAwareRibbonDepthEstimator: Sendable {
         source: Bitmap
     ) -> DepthMap {
         #if CASTOR_RUST_CORE
-        if backend.runsRust(.ribbonDepth), frontMask.width > 0, frontMask.height > 0,
-           let values = RustDepth.estimate(strategy: 1, mask: frontMask, thickness: sideThickness,
-                                           defaultThickness: defaultThickness, ribbon: boundaryRibbonPixels,
-                                           plan: plan, source: source) {
-            RustCoreActivity.recordRust(.ribbonDepth)
-            return DepthMap(width: frontMask.width, height: frontMask.height, values: values)
+        if backend.runsRust(.ribbonDepth), frontMask.width > 0, frontMask.height > 0 {
+            if let values = RustDepth.estimate(strategy: 1, mask: frontMask, thickness: sideThickness,
+                                               defaultThickness: defaultThickness, ribbon: boundaryRibbonPixels,
+                                               plan: plan, source: source) {
+                RustCoreActivity.recordRust(.ribbonDepth)
+                return DepthMap(width: frontMask.width, height: frontMask.height, values: values)
+            }
+            RustCoreActivity.recordFallback(.ribbonDepth)
         }
         #endif
         let baseline = SilhouetteDepthEstimator(defaultThickness: defaultThickness, backend: .swift)
@@ -180,19 +182,21 @@ public struct FaceAwareRibbonDepthEstimator: Sendable {
             let rects = RustDepth.planRects(plan)
             let rows = sideThickness.map { $0.rows.isEmpty ? [0] : $0.rows } ?? [0]
             let rowCount = sideThickness?.rows.count ?? 0
-            let status = depth.values.withUnsafeBufferPointer { d in
-                frontMask.values.withUnsafeBufferPointer { m in
-                    rows.withUnsafeBufferPointer { r in
-                        rects.withUnsafeBufferPointer { pr in
-                            source.pixels.withUnsafeBufferPointer { p in
-                                out.withUnsafeMutableBufferPointer { o in
-                                    castor_rig_depth_diagnostics(
-                                        d.baseAddress, UInt32(depth.width), UInt32(depth.height),
-                                        m.baseAddress, UInt32(frontMask.width), UInt32(frontMask.height),
-                                        sideThickness == nil ? nil : r.baseAddress, rowCount,
-                                        defaultThickness, boundaryRibbonPixels, includesFringeRelief ? 1 : 0,
-                                        pr.baseAddress, p.baseAddress, p.count, UInt32(source.width), UInt32(source.height),
-                                        o.baseAddress)
+            let status = rustRigStatus(.ribbonDepth) {
+                depth.values.withUnsafeBufferPointer { d in
+                    frontMask.values.withUnsafeBufferPointer { m in
+                        rows.withUnsafeBufferPointer { r in
+                            rects.withUnsafeBufferPointer { pr in
+                                source.pixels.withUnsafeBufferPointer { p in
+                                    out.withUnsafeMutableBufferPointer { o in
+                                        castor_rig_depth_diagnostics(
+                                            d.baseAddress, d.count, UInt32(depth.width), UInt32(depth.height),
+                                            m.baseAddress, m.count, UInt32(frontMask.width), UInt32(frontMask.height),
+                                            sideThickness == nil ? nil : r.baseAddress, rowCount,
+                                            defaultThickness, boundaryRibbonPixels, includesFringeRelief ? 1 : 0,
+                                            pr.baseAddress, p.baseAddress, p.count, UInt32(source.width), UInt32(source.height),
+                                            o.baseAddress)
+                                    }
                                 }
                             }
                         }
@@ -203,6 +207,7 @@ public struct FaceAwareRibbonDepthEstimator: Sendable {
                 RustCoreActivity.recordRust(.ribbonDepth)
                 return QualityDepthDiagnostics(boundaryDepth: out[0], fringeFaceSeparation: out[1], fringeCoverage: out[2])
             }
+            RustCoreActivity.recordFallback(.ribbonDepth)
         }
         #endif
         let face = FaceGeometry(plan: plan)

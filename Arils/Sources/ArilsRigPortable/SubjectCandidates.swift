@@ -40,15 +40,19 @@ public enum SubjectCandidates {
         #if CASTOR_RUST_CORE
         if backend.runsRust(.subjectCandidates) {
             var count = 0
-            let probe = mask.values.withUnsafeBufferPointer {
-                castor_rig_subject_components($0.baseAddress, UInt32(mask.width), UInt32(mask.height), nil, 0, &count)
+            let probe = rustRigStatus(.subjectCandidates) {
+                mask.values.withUnsafeBufferPointer {
+                    castor_rig_subject_components($0.baseAddress, $0.count, UInt32(mask.width), UInt32(mask.height), nil, 0, &count)
+                }
             }
             if probe == 0 {
                 var raw = [UInt64](repeating: 0, count: max(1, count) * 6)
-                let status = mask.values.withUnsafeBufferPointer { m in
-                    raw.withUnsafeMutableBufferPointer { r in
-                        castor_rig_subject_components(m.baseAddress, UInt32(mask.width), UInt32(mask.height),
-                                                      r.baseAddress, count, &count)
+                let status = rustRigStatus(.subjectCandidates) {
+                    mask.values.withUnsafeBufferPointer { m in
+                        raw.withUnsafeMutableBufferPointer { r in
+                            castor_rig_subject_components(m.baseAddress, m.count, UInt32(mask.width), UInt32(mask.height),
+                                                          r.baseAddress, count, &count)
+                        }
                     }
                 }
                 if status == 0 {
@@ -64,6 +68,9 @@ public enum SubjectCandidates {
                     }
                     return components
                 }
+                RustCoreActivity.recordFallback(.subjectCandidates)
+            } else {
+                RustCoreActivity.recordFallback(.subjectCandidates)
             }
         }
         #endif
@@ -143,13 +150,16 @@ public enum SubjectCandidates {
         if backend.runsRust(.subjectCandidates), candidateID >= 0 {
             var out = [Float](repeating: 0, count: source.values.count)
             var found: UInt8 = 0
-            let status = source.values.withUnsafeBufferPointer { m in
-                out.withUnsafeMutableBufferPointer { r in
-                    castor_rig_select_subject(m.baseAddress, UInt32(source.width), UInt32(source.height),
-                                              UInt64(candidateID), r.baseAddress, r.count, &found)
+            let status = rustRigStatus(.subjectCandidates) {
+                source.values.withUnsafeBufferPointer { m in
+                    out.withUnsafeMutableBufferPointer { r in
+                        castor_rig_select_subject(m.baseAddress, m.count, UInt32(source.width), UInt32(source.height),
+                                                  UInt64(candidateID), r.baseAddress, r.count, &found)
+                    }
                 }
             }
             if status == 0 { RustCoreActivity.recordRust(.subjectCandidates); return found != 0 ? FloatPlane(width: source.width, height: source.height, values: out) : nil }
+            RustCoreActivity.recordFallback(.subjectCandidates)
         }
         #endif
         let components = detect(in: source, backend: .swift)
@@ -203,16 +213,19 @@ public extension SubjectCandidates {
         #if CASTOR_RUST_CORE
         if backend.runsRust(.subjectCandidates) {
             var out = [Float](repeating: 0, count: extraction.values.count)
-            let status = extraction.values.withUnsafeBufferPointer { e in
-                selectedAnalysis.values.withUnsafeBufferPointer { s in
-                    out.withUnsafeMutableBufferPointer { r in
-                        castor_rig_supported_extraction_mask(e.baseAddress, UInt32(extraction.width), UInt32(extraction.height),
-                                                             s.baseAddress, UInt32(selectedAnalysis.width),
-                                                             UInt32(selectedAnalysis.height), r.baseAddress, r.count)
+            let status = rustRigStatus(.subjectCandidates) {
+                extraction.values.withUnsafeBufferPointer { e in
+                    selectedAnalysis.values.withUnsafeBufferPointer { s in
+                        out.withUnsafeMutableBufferPointer { r in
+                            castor_rig_supported_extraction_mask(e.baseAddress, e.count, UInt32(extraction.width), UInt32(extraction.height),
+                                                                 s.baseAddress, s.count, UInt32(selectedAnalysis.width),
+                                                                 UInt32(selectedAnalysis.height), r.baseAddress, r.count)
+                        }
                     }
                 }
             }
             if status == 0 { RustCoreActivity.recordRust(.subjectCandidates); return FloatPlane(width: extraction.width, height: extraction.height, values: out) }
+            RustCoreActivity.recordFallback(.subjectCandidates)
         }
         #endif
         guard extraction.width > 0, extraction.height > 0,

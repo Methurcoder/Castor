@@ -126,11 +126,13 @@ public enum AnimeLandmarkLayout {
             var rects = [Double](repeating: 0, count: 16)
             var confidence: Float = 0
             var found: UInt8 = 0
-            let status = bbox.withUnsafeBufferPointer { b in
-                flat.withUnsafeBufferPointer { p in
-                    rects.withUnsafeMutableBufferPointer { r in
-                        castor_rig_landmark_layout(Double(width), Double(height), b.baseAddress, p.baseAddress,
-                                                   r.baseAddress, &confidence, &found)
+            let status = rustRigStatus(.landmarkLayout) {
+                bbox.withUnsafeBufferPointer { b in
+                    flat.withUnsafeBufferPointer { p in
+                        rects.withUnsafeMutableBufferPointer { r in
+                            castor_rig_landmark_layout(Double(width), Double(height), b.baseAddress, p.baseAddress,
+                                                       r.baseAddress, &confidence, &found)
+                        }
                     }
                 }
             }
@@ -150,6 +152,7 @@ public enum AnimeLandmarkLayout {
                     eyeRightLandmarks: Landmarks.eyeRight.map(point)
                 )
             }
+            RustCoreActivity.recordFallback(.landmarkLayout)
         }
         #endif
 

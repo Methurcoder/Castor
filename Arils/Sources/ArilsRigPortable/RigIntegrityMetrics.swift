@@ -86,15 +86,18 @@ public struct RigIntegrityMetrics: Codable, Equatable, Sendable {
         let reference = referenceVertices
             ?? Dictionary(uniqueKeysWithValues: rig.parts.map { ($0.id, $0.mesh.vertices) })
         #if CASTOR_RUST_CORE
-        if backend.runsRust(.integrity), let measured = RustIntegrity.measure(
-            rig: rig, evaluated: evaluatedVertices, reference: reference, alpha: alphaCoverageByPartID,
-            unknown: unknownCoverageByPartID, resolution: rasterResolution) {
-            RustCoreActivity.recordRust(.integrity)
-            var metrics = measured
-            metrics.nonFiniteVertexCount = evaluatedVertices.values.reduce(0) { count, vertices in
-                count + vertices.filter { !$0.x.isFinite || !$0.y.isFinite }.count
+        if backend.runsRust(.integrity) {
+            if let measured = RustIntegrity.measure(
+                rig: rig, evaluated: evaluatedVertices, reference: reference, alpha: alphaCoverageByPartID,
+                unknown: unknownCoverageByPartID, resolution: rasterResolution) {
+                RustCoreActivity.recordRust(.integrity)
+                var metrics = measured
+                metrics.nonFiniteVertexCount = evaluatedVertices.values.reduce(0) { count, vertices in
+                    count + vertices.filter { !$0.x.isFinite || !$0.y.isFinite }.count
+                }
+                return metrics
             }
-            return metrics
+            RustCoreActivity.recordFallback(.integrity)
         }
         #endif
         var metrics = RigIntegrityAnalyzer.measure(
@@ -459,8 +462,10 @@ enum RustIntegrity {
                         }
                         return raw.withUnsafeBufferPointer { r in
                             areas.withUnsafeMutableBufferPointer { a in
-                                castor_rig_integrity(r.baseAddress, r.count, Int64(rig.imageWidth), Int64(rig.imageHeight),
-                                                     Int64(resolution), &inversions, a.baseAddress)
+                                rustRigStatus(.integrity) {
+                                    castor_rig_integrity(r.baseAddress, r.count, Int64(rig.imageWidth), Int64(rig.imageHeight),
+                                                         Int64(resolution), &inversions, a.baseAddress)
+                                }
                             }
                         }
                     }

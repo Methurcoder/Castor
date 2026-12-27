@@ -77,11 +77,13 @@ public struct SilhouetteDepthEstimator: DepthEstimating {
         var result = DepthMap(width: frontMask.width, height: frontMask.height)
         guard frontMask.width > 0, frontMask.height > 0 else { return result }
         #if CASTOR_RUST_CORE
-        if backend.runsRust(.silhouetteDepth),
-           let values = RustDepth.estimate(strategy: 0, mask: frontMask, thickness: sideThickness,
-                                           defaultThickness: defaultThickness, ribbon: 0, plan: nil, source: nil) {
-            RustCoreActivity.recordRust(.silhouetteDepth)
-            return DepthMap(width: frontMask.width, height: frontMask.height, values: values)
+        if backend.runsRust(.silhouetteDepth) {
+            if let values = RustDepth.estimate(strategy: 0, mask: frontMask, thickness: sideThickness,
+                                               defaultThickness: defaultThickness, ribbon: 0, plan: nil, source: nil) {
+                RustCoreActivity.recordRust(.silhouetteDepth)
+                return DepthMap(width: frontMask.width, height: frontMask.height, values: values)
+            }
+            RustCoreActivity.recordFallback(.silhouetteDepth)
         }
         #endif
 
@@ -141,17 +143,20 @@ enum RustDepth {
         let rows = thickness.map { $0.rows.isEmpty ? [0] : $0.rows } ?? [0]
         let rowCount = thickness?.rows.count ?? 0
         let hasRows = thickness != nil
-        let status = mask.values.withUnsafeBufferPointer { m in
-            rects.withUnsafeBufferPointer { r in
-                pixels.withUnsafeBufferPointer { p in
-                    rows.withUnsafeBufferPointer { t in
-                        out.withUnsafeMutableBufferPointer { o in
-                            castor_rig_estimate_depth(strategy, m.baseAddress, UInt32(mask.width), UInt32(mask.height),
-                                                      hasRows ? t.baseAddress : nil, rowCount, defaultThickness, ribbon,
-                                                      plan == nil ? nil : r.baseAddress, p.baseAddress,
-                                                      source == nil ? 0 : p.count,
-                                                      UInt32(source?.width ?? 0), UInt32(source?.height ?? 0),
-                                                      o.baseAddress, o.count)
+        let module: CoreModule = strategy == 0 ? .silhouetteDepth : .ribbonDepth
+        let status = rustRigStatus(module) {
+            mask.values.withUnsafeBufferPointer { m in
+                rects.withUnsafeBufferPointer { r in
+                    pixels.withUnsafeBufferPointer { p in
+                        rows.withUnsafeBufferPointer { t in
+                            out.withUnsafeMutableBufferPointer { o in
+                                castor_rig_estimate_depth(strategy, m.baseAddress, m.count, UInt32(mask.width), UInt32(mask.height),
+                                                          hasRows ? t.baseAddress : nil, rowCount, defaultThickness, ribbon,
+                                                          plan == nil ? nil : r.baseAddress, p.baseAddress,
+                                                          source == nil ? 0 : p.count,
+                                                          UInt32(source?.width ?? 0), UInt32(source?.height ?? 0),
+                                                          o.baseAddress, o.count)
+                            }
                         }
                     }
                 }

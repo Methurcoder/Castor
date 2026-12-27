@@ -106,17 +106,20 @@ public enum QualityPairInspector {
         if backend.runsRust(.pairColor) {
             var histogram = [Float](repeating: 0, count: histogramBinCount)
             var masked: Float = 0
-            let values = mask.values.isEmpty ? [Float(0)] : mask.values
-            let status = bitmap.pixels.withUnsafeBufferPointer { p in
-                values.withUnsafeBufferPointer { m in
-                    histogram.withUnsafeMutableBufferPointer { h in
-                        castor_rig_quality_metrics(p.baseAddress, p.count, UInt32(bitmap.width), UInt32(bitmap.height),
-                                                   m.baseAddress, UInt32(mask.width), UInt32(mask.height),
-                                                   h.baseAddress, &masked)
+            let values = mask.values
+            let status = rustRigStatus(.pairColor) {
+                bitmap.pixels.withUnsafeBufferPointer { p in
+                    values.withUnsafeBufferPointer { m in
+                        histogram.withUnsafeMutableBufferPointer { h in
+                            castor_rig_quality_metrics(p.baseAddress, p.count, UInt32(bitmap.width), UInt32(bitmap.height),
+                                                       m.baseAddress, m.count, UInt32(mask.width), UInt32(mask.height),
+                                                       h.baseAddress, &masked)
+                        }
                     }
                 }
             }
             if status == 0 { RustCoreActivity.recordRust(.pairColor); return (histogram, masked) }
+            RustCoreActivity.recordFallback(.pairColor)
         }
         #endif
         var maskedPixelCount: Float = 0

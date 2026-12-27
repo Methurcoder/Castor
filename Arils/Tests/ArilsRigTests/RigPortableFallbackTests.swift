@@ -1,0 +1,357 @@
+#if CASTOR_RUST_CORE && DEBUG
+import CoreGraphics
+import Foundation
+import Testing
+import ArilsCore
+import ArilsPlayer
+@testable import ArilsRigPortable
+
+private func fixtureBitmap(width: Int = 24, height: Int = 24) -> Bitmap {
+    var bitmap = Bitmap(width: width, height: height)
+    for y in 0..<height {
+        for x in 0..<width {
+            let fx = Float(x) / Float(max(1, width - 1))
+            let fy = Float(y) / Float(max(1, height - 1))
+            let dx = fx - 0.5, dy = fy - 0.45
+            let alpha: Float = dx * dx + dy * dy < 0.18 ? 1 : 0.35
+            bitmap.setRGBA(x: x, y: y, SIMD4((0.2 + fx * 0.7) * alpha, (0.3 + fy * 0.5) * alpha,
+                                            (0.8 - fx * 0.3) * alpha, alpha))
+        }
+    }
+    return bitmap
+}
+
+private func flatBackgroundBitmap(width: Int = 32, height: Int = 32) -> Bitmap {
+    var bitmap = Bitmap(width: width, height: height)
+    for y in 0..<height {
+        for x in 0..<width {
+            let dx = Float(x) - Float(width) * 0.5, dy = Float(y) - Float(height) * 0.55
+            let subject = dx * dx / 70 + dy * dy / 120 < 1
+            bitmap.setRGBA(x: x, y: y, subject ? SIMD4(0.82, 0.35, 0.32, 1) : SIMD4(0.95, 0.95, 0.92, 1))
+        }
+    }
+    return bitmap
+}
+
+private func fixtureMask(width: Int = 24, height: Int = 24) -> FloatPlane {
+    var plane = FloatPlane(width: width, height: height)
+    for y in 0..<height {
+        for x in 0..<width {
+            let fx = Float(x) / Float(max(1, width - 1))
+            let fy = Float(y) / Float(max(1, height - 1))
+            let dx = fx - 0.5, dy = fy - 0.5
+            plane[x, y] = dx * dx / 0.09 + dy * dy / 0.13 < 1 ? 1 : 0
+        }
+    }
+    return plane
+}
+
+private func fixturePlan(width: Int = 24, height: Int = 24) -> PartPlan {
+    let w = CGFloat(width), h = CGFloat(height)
+    let head = CGRect(x: w * 0.2, y: h * 0.08, width: w * 0.6, height: h * 0.5)
+    let eyeLeft = CGRect(x: w * 0.28, y: h * 0.24, width: w * 0.16, height: h * 0.12)
+    let eyeRight = CGRect(x: w * 0.56, y: h * 0.24, width: w * 0.16, height: h * 0.12)
+    let mouth = CGRect(x: w * 0.42, y: h * 0.42, width: w * 0.16, height: h * 0.08)
+    func lids(_ rect: CGRect) -> [CGPoint] {
+        [CGPoint(x: rect.minX + rect.width * 0.2, y: rect.minY + rect.height * 0.4),
+         CGPoint(x: rect.midX, y: rect.minY + rect.height * 0.25),
+         CGPoint(x: rect.maxX - rect.width * 0.2, y: rect.minY + rect.height * 0.4),
+         CGPoint(x: rect.minX + rect.width * 0.2, y: rect.maxY - rect.height * 0.35),
+         CGPoint(x: rect.midX, y: rect.maxY - rect.height * 0.25),
+         CGPoint(x: rect.maxX - rect.width * 0.2, y: rect.maxY - rect.height * 0.35)]
+    }
+    return PartPlan(imageWidth: width, imageHeight: height,
+                    subjectRect: CGRect(x: 1, y: 1, width: w - 2, height: h - 2),
+                    headRect: head, eyeLeftRect: eyeLeft, eyeRightRect: eyeRight, mouthRect: mouth,
+                    collarHeight: h * 0.15,
+                    eyeLeftLandmarks: lids(eyeLeft), eyeRightLandmarks: lids(eyeRight))
+}
+
+private func fixtureLayout(width: Int = 24, height: Int = 24) -> FaceLayout {
+    let plan = fixturePlan(width: width, height: height)
+    return FaceLayout(headRect: plan.headRect, eyeLeftRect: plan.eyeLeftRect, eyeRightRect: plan.eyeRightRect,
+                      mouthRect: plan.mouthRect, confidence: 0.8,
+                      eyeLeftLandmarks: plan.eyeLeftLandmarks, eyeRightLandmarks: plan.eyeRightLandmarks)
+}
+
+private func fixtureContext(_ bitmap: Bitmap) -> AnalysisContext {
+    AnalysisContext(bitmap: bitmap, analysisMaxDimension: max(bitmap.width, bitmap.height))!
+}
+
+private func capture(_ module: CoreModule, _ body: () -> Void) -> (rust: Int, fallback: Int) {
+    RustCoreActivity.beginThreadCapture()
+    body()
+    let counts = RustCoreActivity.threadCounts(module)
+    RustCoreActivity.endThreadCapture()
+    return counts
+}
+
+private func layersEqual(_ a: ExtractedLayers, _ b: ExtractedLayers) -> Bool {
+    func same(_ x: Bitmap, _ y: Bitmap) -> Bool {
+        x.width == y.width && x.height == y.height && x.pixels == y.pixels
+    }
+    return same(a.body, b.body) && same(a.neckSeam, b.neckSeam) && same(a.head, b.head)
+        && same(a.eyeLeft, b.eyeLeft) && same(a.eyeRight, b.eyeRight) && same(a.mouth, b.mouth)
+        && same(a.mouthCavity, b.mouthCavity)
+}
+
+@Test func rustRigImageModulesRecordFallbackOnFailure() {
+    let base = fixtureBitmap()
+    let mask = fixtureMask()
+
+    RustRigTestHooks.failNext(.downscale)
+    var downscaled: Bitmap?
+    var counts = capture(.downscale) { downscaled = base.downscaled(maxDimension: 12, backend: .rust) }
+    #expect(counts.rust == 0 && counts.fallback == 1, "downscale: \(counts)")
+    let swiftDownscaled = base.downscaled(maxDimension: 12, backend: .swift)
+    #expect(downscaled?.width == swiftDownscaled.width && downscaled?.pixels == swiftDownscaled.pixels)
+
+    let flat = flatBackgroundBitmap()
+    let context = fixtureContext(flat)
+    let provider = BorderBackgroundSubjectMaskProvider(backend: .rust)
+    RustRigTestHooks.failNext(.subjectMask)
+    counts = capture(.subjectMask) { _ = provider.analysisMask(for: context) }
+    #expect(counts.rust == 0 && counts.fallback == 1, "subjectMask analysis: \(counts)")
+    let lowGuide = flat
+    let fullGuide = flatBackgroundBitmap(width: 48, height: 48)
+    let sourceMask = fixtureMask(width: 32, height: 32)
+    RustRigTestHooks.failNext(.subjectMask)
+    counts = capture(.subjectMask) {
+        _ = SubjectMaskResampling.guidedUpsampled(sourceMask, lowResolutionGuide: lowGuide,
+                                                  fullResolutionGuide: fullGuide, backend: .rust)
+    }
+    #expect(counts.rust == 0 && counts.fallback == 1, "subjectMask upsample: \(counts)")
+
+    RustRigTestHooks.failNext(.maskRefinement)
+    counts = capture(.maskRefinement) {
+        _ = SubjectMaskBoundaryRefinement.refine(mask, image: base, backend: .rust)
+    }
+    #expect(counts.rust == 0 && counts.fallback == 1, "maskRefinement: \(counts)")
+
+    var vision = mask
+    for i in vision.values.indices where i % 7 == 0 { vision.values[i] = 0 }
+    RustRigTestHooks.failNext(.maskFusion)
+    counts = capture(.maskFusion) { _ = SubjectMaskFusion.fuse(vision: vision, model: mask, backend: .rust) }
+    #expect(counts.rust == 0 && counts.fallback == 1, "maskFusion.fuse: \(counts)")
+    RustRigTestHooks.failNext(.maskFusion)
+    counts = capture(.maskFusion) { _ = SubjectMaskFusion.modelOnly(mask, backend: .rust) }
+    #expect(counts.rust == 0 && counts.fallback == 1, "maskFusion.modelOnly: \(counts)")
+
+    var candidatesMask = FloatPlane(width: 24, height: 24)
+    for y in 2..<10 { for x in 2..<10 { candidatesMask[x, y] = 1 } }
+    for y in 14..<22 { for x in 14..<22 { candidatesMask[x, y] = 1 } }
+    RustRigTestHooks.failNext(.subjectCandidates)
+    counts = capture(.subjectCandidates) { _ = SubjectCandidates.candidates(in: candidatesMask, backend: .rust) }
+    #expect(counts.rust == 0 && counts.fallback == 1, "subjectCandidates probe: \(counts)")
+    RustRigTestHooks.failNext(.subjectCandidates, after: 1)
+    var candidateResult: [RiggingSubjectCandidate] = []
+    counts = capture(.subjectCandidates) { candidateResult = SubjectCandidates.candidates(in: candidatesMask, backend: .rust) }
+    #expect(counts.rust == 0 && counts.fallback == 1, "subjectCandidates fill: \(counts)")
+    #expect(!candidateResult.isEmpty)
+    RustRigTestHooks.failNext(.subjectCandidates)
+    counts = capture(.subjectCandidates) {
+        _ = SubjectCandidates.mask(in: candidatesMask, selecting: candidateResult.first?.id ?? 0, backend: .rust)
+    }
+    #expect(counts.rust == 0 && counts.fallback == 1, "subjectCandidates select: \(counts)")
+    RustRigTestHooks.failNext(.subjectCandidates)
+    counts = capture(.subjectCandidates) {
+        _ = SubjectCandidates.extractionMask(candidatesMask, supportedBy: candidatesMask, backend: .rust)
+    }
+    #expect(counts.rust == 0 && counts.fallback == 1, "subjectCandidates extraction: \(counts)")
+
+    RustRigTestHooks.failNext(.partPlan)
+    var plan: PartPlan?
+    counts = capture(.partPlan) {
+        plan = PartPlanner.plan(layout: fixtureLayout(), subjectMask: mask, imageWidth: 24, imageHeight: 24, backend: .rust)
+    }
+    #expect(counts.rust == 0 && counts.fallback == 1, "partPlan: \(counts)")
+    #expect(plan == PartPlanner.plan(layout: fixtureLayout(), subjectMask: mask, imageWidth: 24, imageHeight: 24, backend: .swift))
+
+    RustRigTestHooks.failNext(.pairColor)
+    var colorStats: ([Float], Float)?
+    counts = capture(.pairColor) {
+        colorStats = QualityPairInspector.colorStatistics(bitmap: base, mask: mask, backend: .rust)
+    }
+    #expect(counts.rust == 0 && counts.fallback == 1, "pairColor: \(counts)")
+    let swiftStats = QualityPairInspector.colorStatistics(bitmap: base, mask: mask, backend: .swift)
+    #expect(colorStats?.0 == swiftStats.0 && colorStats?.1 == swiftStats.1)
+}
+
+@Test func rustRigFaceAndLandmarkModulesRecordFallbackOnFailure() async throws {
+    let context = fixtureContext(flatBackgroundBitmap())
+    let mask = fixtureMask(width: 32, height: 32)
+    let swiftLayout = await AnimeFaceEstimator(backend: .swift).estimateLayout(context: context, subjectMask: mask)
+    RustCoreActivity.beginThreadCapture()
+    RustRigTestHooks.failNext(.faceEstimate)
+    let failedLayout = await AnimeFaceEstimator(backend: .rust).estimateLayout(context: context, subjectMask: mask)
+    let faceCounts = RustCoreActivity.threadCounts(.faceEstimate)
+    RustCoreActivity.endThreadCapture()
+    #expect(faceCounts.rust == 0 && faceCounts.fallback == 1, "faceEstimate: \(faceCounts)")
+    #expect(failedLayout == swiftLayout)
+
+    let layout = fixtureLayout()
+    let detection = AnimeLandmarkLayout.Detection(
+        bbox: [layout.headRect.minX, layout.headRect.minY, layout.headRect.maxX, layout.headRect.maxY],
+        score: 0.9,
+        keypoints: (0..<28).map { k in
+            let rect = k < 11 ? layout.headRect : (k < 23 ? layout.eyeLeftRect : layout.mouthRect)
+            return [rect.midX, rect.midY, 0.95]
+        })
+    RustRigTestHooks.failNext(.landmarkLayout)
+    var landmark: FaceLayout?
+    let landmarkCounts = capture(.landmarkLayout) {
+        landmark = AnimeLandmarkLayout.layout(width: 24, height: 24, faces: [detection],
+                                              minimumDetectionScore: 0.3, backend: .rust)
+    }
+    #expect(landmarkCounts.rust == 0 && landmarkCounts.fallback == 1, "landmarkLayout: \(landmarkCounts)")
+    #expect(landmark != nil)
+
+    RustRigTestHooks.failNext(.faceReview)
+    var review: FaceLayoutReview?
+    let reviewCounts = capture(.faceReview) {
+        review = FaceLayoutReviewer.review(layout: layout, subjectMask: mask, imageWidth: 24, imageHeight: 24, backend: .rust)
+    }
+    #expect(reviewCounts.rust == 0 && reviewCounts.fallback == 1, "faceReview: \(reviewCounts)")
+    #expect(review != nil)
+}
+
+@Test func holeFillerFallsBackToSwiftWithoutMutatingOnRustFailure() {
+    let base = fixtureBitmap(width: 32, height: 32)
+    let region = CGRect(x: 4, y: 4, width: 22, height: 22)
+    let hole: (Int, Int) -> Bool = { x, y in
+        let dx = Float(x) - 10, dy = Float(y) - 9
+        return dx * dx + dy * dy <= 36
+    }
+    var swift = base
+    HoleFiller.fillHole(in: &swift, region: region, backend: .swift, hole: hole)
+    #expect(swift.pixels != base.pixels)
+    var rust = base
+    RustRigTestHooks.failNext(.holeFiller)
+    let counts = capture(.holeFiller) {
+        HoleFiller.fillHole(in: &rust, region: region, backend: .rust, hole: hole)
+    }
+    #expect(counts.rust == 0 && counts.fallback == 1, "holeFiller: \(counts)")
+    #expect(rust.pixels == swift.pixels, "Rust failure must leave the original untouched for the Swift redo")
+    #expect(rust.pixels != base.pixels)
+}
+
+@Test func layerFactoryMatchesSwiftWhenExtractionOrLayerReadFails() {
+    let source = fixtureBitmap(width: 32, height: 32)
+    let mask = fixtureMask(width: 32, height: 32)
+    let plan = fixturePlan(width: 32, height: 32)
+    let swift = LayerFactory.extract(source: source, subjectMask: mask, plan: plan, backend: .swift)
+    #expect(swift.head.width > 0 && swift.mouth.width > 0 && swift.body.width > 0)
+
+    RustRigTestHooks.failNext(.layers)
+    var fallback: ExtractedLayers?
+    var counts = capture(.layers) {
+        fallback = LayerFactory.extract(source: source, subjectMask: mask, plan: plan, backend: .rust)
+    }
+    #expect(counts.rust == 0 && counts.fallback == 1, "layers extract: \(counts)")
+    #expect(fallback != nil && layersEqual(fallback!, swift))
+    #expect(fallback?.head.width == swift.head.width && fallback?.mouthCavity.width == swift.mouthCavity.width)
+
+    RustRigTestHooks.failNextLayersGet()
+    var layerReadFallback: ExtractedLayers?
+    counts = capture(.layers) {
+        layerReadFallback = LayerFactory.extract(source: source, subjectMask: mask, plan: plan, backend: .rust)
+    }
+    #expect(counts.rust == 0 && counts.fallback == 1, "layers get: \(counts)")
+    #expect(layerReadFallback != nil && layersEqual(layerReadFallback!, swift))
+    #expect(layerReadFallback?.head.width == swift.head.width && layerReadFallback?.head.height == swift.head.height)
+
+    let swiftMask = LayerFactory.occlusionRepairMask(source: source, subjectMask: mask, plan: plan, backend: .swift)
+    RustRigTestHooks.failNext(.layers)
+    var repairMask: Bitmap?
+    counts = capture(.layers) {
+        repairMask = LayerFactory.occlusionRepairMask(source: source, subjectMask: mask, plan: plan, backend: .rust)
+    }
+    #expect(counts.rust == 0 && counts.fallback == 1, "layers repair mask: \(counts)")
+    #expect(repairMask?.width == swiftMask?.width && repairMask?.height == swiftMask?.height)
+    #expect(repairMask?.pixels == swiftMask?.pixels)
+
+    let mesh = DeformableMesh.grid(rect: plan.mouthRect, columns: 4, rows: 4)
+    let swiftKeys = LayerFactory.mouthWarpKeyforms(mesh: mesh, backend: .swift)
+    RustRigTestHooks.failNext(.mouthKeyforms)
+    var keys: [WarpKeyformKey] = []
+    counts = capture(.mouthKeyforms) {
+        keys = LayerFactory.mouthWarpKeyforms(mesh: mesh, backend: .rust)
+    }
+    #expect(counts.rust == 0 && counts.fallback == 1, "mouthKeyforms: \(counts)")
+    #expect(keys.count == swiftKeys.count)
+    for (a, b) in zip(keys, swiftKeys) {
+        #expect(a.parameterXValue == b.parameterXValue && a.parameterYValue == b.parameterYValue)
+        #expect(a.vertexOffsets.map(\.x.bitPattern) == b.vertexOffsets.map(\.x.bitPattern))
+        #expect(a.vertexOffsets.map(\.y.bitPattern) == b.vertexOffsets.map(\.y.bitPattern))
+    }
+}
+
+@Test func rustRigDepthAndBindingModulesRecordFallbackOnFailure() {
+    let mask = fixtureMask(width: 16, height: 16)
+    let source = fixtureBitmap(width: 32, height: 32)
+    let plan = fixturePlan(width: 32, height: 32)
+
+    let swiftDepth = SilhouetteDepthEstimator(defaultThickness: 0.4, backend: .swift)
+        .estimate(frontMask: mask, sideThickness: nil)
+    RustRigTestHooks.failNext(.silhouetteDepth)
+    var depth: DepthMap?
+    var counts = capture(.silhouetteDepth) {
+        depth = SilhouetteDepthEstimator(defaultThickness: 0.4, backend: .rust)
+            .estimate(frontMask: mask, sideThickness: nil)
+    }
+    #expect(counts.rust == 0 && counts.fallback == 1, "silhouetteDepth: \(counts)")
+    #expect(depth?.values.map(\.bitPattern) == swiftDepth.values.map(\.bitPattern))
+
+    let swiftRibbon = FaceAwareRibbonDepthEstimator(backend: .swift)
+        .estimate(frontMask: mask, sideThickness: nil, plan: plan, source: source)
+    RustRigTestHooks.failNext(.ribbonDepth)
+    var ribbon: DepthMap?
+    counts = capture(.ribbonDepth) {
+        ribbon = FaceAwareRibbonDepthEstimator(backend: .rust)
+            .estimate(frontMask: mask, sideThickness: nil, plan: plan, source: source)
+    }
+    #expect(counts.rust == 0 && counts.fallback == 1, "ribbonDepth estimate: \(counts)")
+    #expect(ribbon?.values.map(\.bitPattern) == swiftRibbon.values.map(\.bitPattern))
+
+    let swiftDiagnostics = FaceAwareRibbonDepthEstimator(backend: .swift)
+        .diagnostics(depth: swiftRibbon, frontMask: mask, plan: plan, source: source)
+    RustRigTestHooks.failNext(.ribbonDepth)
+    var diagnostics: QualityDepthDiagnostics?
+    counts = capture(.ribbonDepth) {
+        diagnostics = FaceAwareRibbonDepthEstimator(backend: .rust)
+            .diagnostics(depth: swiftRibbon, frontMask: mask, plan: plan, source: source)
+    }
+    #expect(counts.rust == 0 && counts.fallback == 1, "ribbonDepth diagnostics: \(counts)")
+    #expect(diagnostics?.boundaryDepth.bitPattern == swiftDiagnostics.boundaryDepth.bitPattern)
+    #expect(diagnostics?.fringeFaceSeparation.bitPattern == swiftDiagnostics.fringeFaceSeparation.bitPattern)
+    #expect(diagnostics?.fringeCoverage.bitPattern == swiftDiagnostics.fringeCoverage.bitPattern)
+
+    let depthMap = DepthMap(width: 16, height: 16, fill: 1)
+    RustRigTestHooks.failNext(.bindingDepth)
+    var rig: AvatarRig?
+    counts = capture(.bindingDepth) {
+        rig = BindingSynthesizer.makeDepthRig(plan: plan, depthMap: depthMap, backend: .rust)
+    }
+    #expect(counts.fallback == 1, "bindingDepth: \(counts)")
+    #expect(rig != nil && !(rig?.parts.isEmpty ?? true))
+    let swiftRig = BindingSynthesizer.makeDepthRig(plan: plan, depthMap: depthMap, backend: .swift)
+    #expect(rig?.parts.map(\.id) == swiftRig.parts.map(\.id))
+    #expect(rig?.parts.map { $0.mesh.depths.map(\.bitPattern) } == swiftRig.parts.map { $0.mesh.depths.map(\.bitPattern) })
+}
+
+@Test func rustRigIntegrityRecordsFallbackOnFailure() {
+    let plan = fixturePlan(width: 24, height: 24)
+    let rig = BindingSynthesizer.makeRig(plan: plan)
+    let evaluated = Dictionary(uniqueKeysWithValues: rig.parts.map { ($0.id, $0.mesh.vertices) })
+    let swift = RigIntegrityMetrics.measure(rig: rig, evaluatedVertices: evaluated,
+                                            rasterResolution: 64, backend: .swift)
+    RustRigTestHooks.failNext(.integrity)
+    var measured: RigIntegrityMetrics?
+    let counts = capture(.integrity) {
+        measured = RigIntegrityMetrics.measure(rig: rig, evaluatedVertices: evaluated,
+                                               rasterResolution: 64, backend: .rust)
+    }
+    #expect(counts.rust == 0 && counts.fallback == 1, "integrity: \(counts)")
+    #expect(measured == swift)
+}
+#endif

@@ -109,13 +109,16 @@ public struct Bitmap: Sendable {
         var result = Bitmap(width: newWidth, height: newHeight)
         #if CASTOR_RUST_CORE
         if backend.runsRust(.downscale) {
-            let status = pixels.withUnsafeBufferPointer { p in
-                result.pixels.withUnsafeMutableBufferPointer { o in
-                    castor_rig_area_downscale(p.baseAddress, p.count, UInt32(width), UInt32(height),
-                                              UInt32(newWidth), UInt32(newHeight), o.baseAddress, o.count)
+            let status = rustRigStatus(.downscale) {
+                pixels.withUnsafeBufferPointer { p in
+                    result.pixels.withUnsafeMutableBufferPointer { o in
+                        castor_rig_area_downscale(p.baseAddress, p.count, UInt32(width), UInt32(height),
+                                                  UInt32(newWidth), UInt32(newHeight), o.baseAddress, o.count)
+                    }
                 }
             }
             if status == 0 { RustCoreActivity.recordRust(.downscale); return result }
+            RustCoreActivity.recordFallback(.downscale)
         }
         #endif
         for y in 0..<newHeight {

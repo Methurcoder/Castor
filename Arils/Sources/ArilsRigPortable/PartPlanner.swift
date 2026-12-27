@@ -69,12 +69,14 @@ public enum PartPlanner {
                 rects.append(Double(rect.size.width)); rects.append(Double(rect.size.height))
             }
             var out = [Double](repeating: 0, count: 21)
-            let values = subjectMask.values.isEmpty ? [Float(0)] : subjectMask.values
-            let status = rects.withUnsafeBufferPointer { r in
-                values.withUnsafeBufferPointer { m in
-                    out.withUnsafeMutableBufferPointer { o in
-                        castor_rig_part_plan(r.baseAddress, m.baseAddress, UInt32(subjectMask.width), UInt32(subjectMask.height),
-                                             Int64(imageWidth), Int64(imageHeight), o.baseAddress)
+            let values = subjectMask.values
+            let status = rustRigStatus(.partPlan) {
+                rects.withUnsafeBufferPointer { r in
+                    values.withUnsafeBufferPointer { m in
+                        out.withUnsafeMutableBufferPointer { o in
+                            castor_rig_part_plan(r.baseAddress, m.baseAddress, m.count, UInt32(subjectMask.width), UInt32(subjectMask.height),
+                                                 Int64(imageWidth), Int64(imageHeight), o.baseAddress)
+                        }
                     }
                 }
             }
@@ -88,6 +90,7 @@ public enum PartPlanner {
                                 collarHeight: CGFloat(out[20]),
                                 eyeLeftLandmarks: layout.eyeLeftLandmarks, eyeRightLandmarks: layout.eyeRightLandmarks)
             }
+            RustCoreActivity.recordFallback(.partPlan)
         }
         #endif
         let imageRect = CGRect(x: 0, y: 0, width: imageWidth, height: imageHeight)

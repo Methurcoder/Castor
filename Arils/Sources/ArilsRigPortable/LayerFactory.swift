@@ -46,8 +46,10 @@ public enum LayerFactory {
             let count = mesh.vertices.count
             let flat: [Float] = mesh.vertices.flatMap { [$0.x, $0.y] } + [0]
             var out = [Float](repeating: 0, count: max(1, count * 10))
-            let status = flat.withUnsafeBufferPointer { v in
-                out.withUnsafeMutableBufferPointer { o in castor_rig_mouth_warp_offsets(v.baseAddress, count, o.baseAddress, o.count) }
+            let status = rustRigStatus(.mouthKeyforms) {
+                flat.withUnsafeBufferPointer { v in
+                    out.withUnsafeMutableBufferPointer { o in castor_rig_mouth_warp_offsets(v.baseAddress, count, o.baseAddress, o.count) }
+                }
             }
             if status == 0 {
                 RustCoreActivity.recordRust(.mouthKeyforms)
@@ -58,6 +60,7 @@ public enum LayerFactory {
                     })
                 }
             }
+            RustCoreActivity.recordFallback(.mouthKeyforms)
         }
         #endif
         let minX = mesh.vertices.map(\.x).min() ?? 0
@@ -134,18 +137,21 @@ public enum LayerFactory {
         if backend.runsRust(.layers) {
             var out = [UInt8](repeating: 0, count: source.width * source.height * 4)
             var found: UInt8 = 0
-            let status = withRustPlan(plan) { rawPlan in
-                source.pixels.withUnsafeBufferPointer { p in
-                    subjectMask.values.withUnsafeBufferPointer { m in
-                        out.withUnsafeMutableBufferPointer { o in
-                            castor_rig_occlusion_repair_mask(p.baseAddress, p.count, UInt32(source.width), UInt32(source.height),
-                                                             m.baseAddress, UInt32(subjectMask.width), UInt32(subjectMask.height),
-                                                             rawPlan, sharpenMaskEdges ? 1 : 0, o.baseAddress, o.count, &found)
+            let status = rustRigStatus(.layers) {
+                withRustPlan(plan) { rawPlan in
+                    source.pixels.withUnsafeBufferPointer { p in
+                        subjectMask.values.withUnsafeBufferPointer { m in
+                            out.withUnsafeMutableBufferPointer { o in
+                                castor_rig_occlusion_repair_mask(p.baseAddress, p.count, UInt32(source.width), UInt32(source.height),
+                                                                 m.baseAddress, m.count, UInt32(subjectMask.width), UInt32(subjectMask.height),
+                                                                 rawPlan, sharpenMaskEdges ? 1 : 0, o.baseAddress, o.count, &found)
+                            }
                         }
                     }
                 }
             }
             if status == 0 { RustCoreActivity.recordRust(.layers); return found != 0 ? Bitmap(width: source.width, height: source.height, pixels: out) : nil }
+            RustCoreActivity.recordFallback(.layers)
         }
         #endif
 
@@ -234,40 +240,54 @@ public enum LayerFactory {
         if backend.runsRust(.layers) {
             var handle: OpaquePointer?
             let inpaint = inpaintedSource?.pixels ?? [0]
-            let status = withRustPlan(plan) { rawPlan in
-                source.pixels.withUnsafeBufferPointer { p in
-                    subjectMask.values.withUnsafeBufferPointer { m in
-                        inpaint.withUnsafeBufferPointer { i in
-                            castor_rig_extract_layers(p.baseAddress, p.count, UInt32(source.width), UInt32(source.height),
-                                                      m.baseAddress, UInt32(subjectMask.width), UInt32(subjectMask.height),
-                                                      rawPlan, sharpenMaskEdges ? 1 : 0,
-                                                      inpaintedSource == nil ? nil : i.baseAddress,
-                                                      inpaintedSource == nil ? 0 : i.count,
-                                                      UInt32(inpaintedSource?.width ?? 0), UInt32(inpaintedSource?.height ?? 0),
-                                                      &handle)
+            let status = rustRigStatus(.layers) {
+                withRustPlan(plan) { rawPlan in
+                    source.pixels.withUnsafeBufferPointer { p in
+                        subjectMask.values.withUnsafeBufferPointer { m in
+                            inpaint.withUnsafeBufferPointer { i in
+                                castor_rig_extract_layers(p.baseAddress, p.count, UInt32(source.width), UInt32(source.height),
+                                                          m.baseAddress, m.count, UInt32(subjectMask.width), UInt32(subjectMask.height),
+                                                          rawPlan, sharpenMaskEdges ? 1 : 0,
+                                                          inpaintedSource == nil ? nil : i.baseAddress,
+                                                          inpaintedSource == nil ? 0 : i.count,
+                                                          UInt32(inpaintedSource?.width ?? 0), UInt32(inpaintedSource?.height ?? 0),
+                                                          &handle)
+                            }
                         }
                     }
                 }
             }
             if status == 0, let handle {
-                RustCoreActivity.recordRust(.layers)
                 defer { castor_rig_layers_destroy(handle) }
-                func layer(_ index: Int) -> Bitmap {
+                func layer(_ index: Int) -> Bitmap? {
                     var w: UInt32 = 0, h: UInt32 = 0
                     var bytes: UnsafePointer<UInt8>?
-                    guard castor_rig_layers_get(handle, index, &w, &h, &bytes) == 0 else { return Bitmap(width: 0, height: 0) }
-                    let count = Int(w) * Int(h) * 4
-                    let pixels = count == 0 || bytes == nil ? [] : Array(UnsafeBufferPointer(start: bytes, count: count))
+                    let getStatus = rustRigLayersGetStatus {
+                        castor_rig_layers_get(handle, index, &w, &h, &bytes)
+                    }
+                    guard getStatus == 0 else { return nil }
+                    let (pixelCount, overflow) = Int(w).multipliedReportingOverflow(by: Int(h))
+                    guard !overflow else { return nil }
+                    let (count, byteOverflow) = pixelCount.multipliedReportingOverflow(by: 4)
+                    guard !byteOverflow else { return nil }
+                    if count > 0, bytes == nil { return nil }
+                    let pixels = count == 0 ? [] : Array(UnsafeBufferPointer(start: bytes, count: count))
+                    guard pixels.count == count else { return nil }
                     return Bitmap(width: Int(w), height: Int(h), pixels: pixels)
                 }
                 // castor-rig (phase 0) still returns only the original six
                 // layers; the mouth interior and pupil split added on the
                 // Swift side are not implemented there yet (recorded as a
                 // base-side new feature in the migration parity table).
-                return ExtractedLayers(body: layer(0), neckSeam: layer(1), head: layer(2),
-                                       eyeLeft: layer(3), eyeRight: layer(4), mouth: layer(5),
-                                       mouthCavity: Bitmap(width: 0, height: 0))
+                if let body = layer(0), let neckSeam = layer(1), let head = layer(2),
+                   let eyeLeft = layer(3), let eyeRight = layer(4), let mouth = layer(5) {
+                    RustCoreActivity.recordRust(.layers)
+                    return ExtractedLayers(body: body, neckSeam: neckSeam, head: head,
+                                           eyeLeft: eyeLeft, eyeRight: eyeRight, mouth: mouth,
+                                           mouthCavity: Bitmap(width: 0, height: 0))
+                }
             }
+            RustCoreActivity.recordFallback(.layers)
         }
         #endif
         let width = source.width

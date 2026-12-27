@@ -42,13 +42,15 @@ public struct AnimeFaceEstimator: FaceLayoutEstimating {
         if backend.runsRust(.faceEstimate) {
             var rects = [Double](repeating: 0, count: 16)
             var confidence: Float = 0, found: UInt8 = 0
-            let values = subjectMask.values.isEmpty ? [Float(0)] : subjectMask.values
-            let status = bitmap.pixels.withUnsafeBufferPointer { p in
-                values.withUnsafeBufferPointer { m in
-                    rects.withUnsafeMutableBufferPointer { r in
-                        castor_rig_estimate_face(p.baseAddress, p.count, UInt32(bitmap.width), UInt32(bitmap.height),
-                                                 m.baseAddress, UInt32(subjectMask.width), UInt32(subjectMask.height),
-                                                 r.baseAddress, &confidence, &found)
+            let values = subjectMask.values
+            let status = rustRigStatus(.faceEstimate) {
+                bitmap.pixels.withUnsafeBufferPointer { p in
+                    values.withUnsafeBufferPointer { m in
+                        rects.withUnsafeMutableBufferPointer { r in
+                            castor_rig_estimate_face(p.baseAddress, p.count, UInt32(bitmap.width), UInt32(bitmap.height),
+                                                     m.baseAddress, m.count, UInt32(subjectMask.width), UInt32(subjectMask.height),
+                                                     r.baseAddress, &confidence, &found)
+                        }
                     }
                 }
             }
@@ -62,6 +64,7 @@ public struct AnimeFaceEstimator: FaceLayoutEstimating {
                                   confidence: confidence)
                     .scaled(x: context.scaleXToOriginal, y: context.scaleYToOriginal)
             }
+            RustCoreActivity.recordFallback(.faceEstimate)
         }
         #endif
         let width = bitmap.width

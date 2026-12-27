@@ -296,13 +296,15 @@ public enum BindingSynthesizer {
                 let flat: [Float] = part.mesh.vertices.flatMap { [$0.x, $0.y] } + [0]
                 var depths = [Float](repeating: 0, count: max(1, count))
                 let cap = capsHeadSurface ? headDepthCap : nil
-                let values = depthMap.values.isEmpty ? [Float(0)] : depthMap.values
-                let status = flat.withUnsafeBufferPointer { v in
-                    values.withUnsafeBufferPointer { d in
-                        depths.withUnsafeMutableBufferPointer { o in
-                            castor_rig_sampled_depths(v.baseAddress, count, Int64(plan.imageWidth), Int64(plan.imageHeight),
-                                                      d.baseAddress, UInt32(depthMap.width), UInt32(depthMap.height),
-                                                      depthScalePixels, cap ?? 0, cap == nil ? 0 : 1, o.baseAddress, o.count)
+                let values = depthMap.values
+                let status = rustRigStatus(.bindingDepth) {
+                    flat.withUnsafeBufferPointer { v in
+                        values.withUnsafeBufferPointer { d in
+                            depths.withUnsafeMutableBufferPointer { o in
+                                castor_rig_sampled_depths(v.baseAddress, count, Int64(plan.imageWidth), Int64(plan.imageHeight),
+                                                          d.baseAddress, d.count, UInt32(depthMap.width), UInt32(depthMap.height),
+                                                          depthScalePixels, cap ?? 0, cap == nil ? 0 : 1, o.baseAddress, o.count)
+                            }
                         }
                     }
                 }
@@ -313,6 +315,7 @@ public enum BindingSynthesizer {
                     rig.parts[index] = part
                     continue
                 }
+                RustCoreActivity.recordFallback(.bindingDepth)
             }
             #endif
             part.mesh.depths = part.mesh.vertices.map { vertex in

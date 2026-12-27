@@ -70,11 +70,14 @@ public enum SubjectMaskFusion {
             var out = [Float](repeating: 0, count: width * height)
             var agreement: Float = 0, found: UInt8 = 0
             var o = raw(options)
-            let status = vision.values.withUnsafeBufferPointer { v in
-                model.values.withUnsafeBufferPointer { m in
-                    out.withUnsafeMutableBufferPointer { r in
-                        castor_rig_fuse_masks(v.baseAddress, UInt32(width), UInt32(height), m.baseAddress,
-                                              UInt32(width), UInt32(height), &o, r.baseAddress, r.count, &agreement, &found)
+            let status = rustRigStatus(.maskFusion) {
+                vision.values.withUnsafeBufferPointer { v in
+                    model.values.withUnsafeBufferPointer { m in
+                        out.withUnsafeMutableBufferPointer { r in
+                            castor_rig_fuse_masks(v.baseAddress, v.count, UInt32(width), UInt32(height),
+                                                  m.baseAddress, m.count, UInt32(width), UInt32(height),
+                                                  &o, r.baseAddress, r.count, &agreement, &found)
+                        }
                     }
                 }
             }
@@ -82,6 +85,7 @@ public enum SubjectMaskFusion {
                 RustCoreActivity.recordRust(.maskFusion)
                 return found != 0 ? Result(mask: FloatPlane(width: width, height: height, values: out), agreement: agreement) : nil
             }
+            RustCoreActivity.recordFallback(.maskFusion)
         }
         #endif
         let count = width * height
@@ -213,13 +217,16 @@ public enum SubjectMaskFusion {
             var out = [Float](repeating: 0, count: model.values.count)
             var found: UInt8 = 0
             var o = raw(options)
-            let status = model.values.withUnsafeBufferPointer { m in
-                out.withUnsafeMutableBufferPointer { r in
-                    castor_rig_model_only_mask(m.baseAddress, UInt32(model.width), UInt32(model.height), &o,
-                                               r.baseAddress, r.count, &found)
+            let status = rustRigStatus(.maskFusion) {
+                model.values.withUnsafeBufferPointer { m in
+                    out.withUnsafeMutableBufferPointer { r in
+                        castor_rig_model_only_mask(m.baseAddress, m.count, UInt32(model.width), UInt32(model.height), &o,
+                                                   r.baseAddress, r.count, &found)
+                    }
                 }
             }
             if status == 0 { RustCoreActivity.recordRust(.maskFusion); return found != 0 ? FloatPlane(width: model.width, height: model.height, values: out) : nil }
+            RustCoreActivity.recordFallback(.maskFusion)
         }
         #endif
         let covered = model.values.reduce(0) { $0 + ($1 >= 0.5 ? 1 : 0) }

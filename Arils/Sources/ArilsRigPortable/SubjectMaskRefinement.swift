@@ -107,13 +107,15 @@ public enum SubjectMaskBoundaryRefinement {
             var out = [Float](repeating: 0, count: mask.values.count)
             var stats = [Float](repeating: 0, count: 4)
             var accepted: UInt8 = 0
-            let status = mask.values.withUnsafeBufferPointer { m in
-                image.pixels.withUnsafeBufferPointer { p in
-                    out.withUnsafeMutableBufferPointer { o in
-                        stats.withUnsafeMutableBufferPointer { st in
-                            castor_rig_refine_mask(m.baseAddress, UInt32(mask.width), UInt32(mask.height),
-                                                   p.baseAddress, p.count, UInt32(width), UInt32(height),
-                                                   &raw, o.baseAddress, o.count, st.baseAddress, &accepted)
+            let status = rustRigStatus(.maskRefinement) {
+                mask.values.withUnsafeBufferPointer { m in
+                    image.pixels.withUnsafeBufferPointer { p in
+                        out.withUnsafeMutableBufferPointer { o in
+                            stats.withUnsafeMutableBufferPointer { st in
+                                castor_rig_refine_mask(m.baseAddress, m.count, UInt32(mask.width), UInt32(mask.height),
+                                                       p.baseAddress, p.count, UInt32(width), UInt32(height),
+                                                       &raw, o.baseAddress, o.count, st.baseAddress, &accepted)
+                            }
                         }
                     }
                 }
@@ -124,6 +126,7 @@ public enum SubjectMaskBoundaryRefinement {
                               removedFraction: stats[0], edgeAlignmentBefore: stats[1], edgeAlignmentAfter: stats[2],
                               accepted: accepted != 0, tolerance: stats[3])
             }
+            RustCoreActivity.recordFallback(.maskRefinement)
         }
         #endif
         let count = width * height
