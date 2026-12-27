@@ -265,7 +265,6 @@ private func fallbackAlpha(_ id: String, _ uv: SIMD2<Float>) -> Float {
     #expect(CoreModule.rustByDefault.contains(.surfaceGrip))
     #expect(CoreModule.rustByDefault.contains(.surfacePatch))
     #expect(CoreModule.rustByDefault.contains(.surfaceMotion))
-    #expect(CoreModule.rustByDefault == [.gif, .spring, .sway, .deformation, .raster, .motion,
-                                         .surfaceGrip, .surfacePatch, .surfaceMotion])
+    #expect(CoreModule.rustByDefault == [.gif, .spring, .sway, .deformation, .raster, .motion, .surfaceGrip, .surfacePatch, .surfaceMotion, .archiveRead])
 }
 #endif
