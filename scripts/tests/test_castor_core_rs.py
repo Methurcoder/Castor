@@ -251,7 +251,7 @@ class RustCoreContractTests(unittest.TestCase):
         self.assertNotRegex(core, r"\bvar runsRust\b")
         match = re.search(r"public static let rustByDefault: Set<CoreModule> = \[(.*?)\]", core, re.S)
         self.assertIsNotNone(match)
-        self.assertEqual(re.findall(r"\.([A-Za-z0-9_]+)", match.group(1)), ['gif', 'spring', 'sway', 'deformation', 'raster', 'motion', 'surfaceGrip', 'surfacePatch', 'surfaceMotion', 'archiveRead'])
+        self.assertEqual(re.findall(r"\.([A-Za-z0-9_]+)", match.group(1)), ['gif', 'spring', 'sway', 'deformation', 'raster', 'motion', 'surfaceGrip', 'surfacePatch', 'surfaceMotion', 'archiveRead', 'savedPetRead'])
         self.assertIn('CASTOR_RUST_MODULES', core)
         self.assertIn("#if DEBUG || CASTOR_RUST_COMPARE", core)
         expected = {
@@ -388,8 +388,8 @@ class RustCoreContractTests(unittest.TestCase):
         core = (ROOT / "Arils/Sources/ArilsCore/Math/CoreBackend.swift").read_text()
         match = re.search(r"public static let rustByDefault: Set<CoreModule> = \[(.*?)\]", core, re.S)
         self.assertIsNotNone(match)
-        self.assertNotIn(".savedPetRead", match.group(1),
-                         "savedPetRead must stay default-off until enabled separately")
+        self.assertIn(".savedPetRead", match.group(1))
+        self.assertIn("public func runsRust", core)
         pet_source = (ROOT / "CastorDesktop/Sources/PetRuntime/PetSource.swift").read_text()
         self.assertIn("validatesEvasionStyle: false", pet_source)
         store = (ROOT / "Castor/Castor/Pet/PetCharacterStore.swift").read_text()
