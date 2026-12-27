@@ -2,7 +2,7 @@
 //! `SideHairRegion.followWeight` and `SideHairRegion.clearBacking`.
 
 use crate::depth::HeadProfile;
-use crate::image::{alloc_filled, alloc_with_capacity, dmax, dmin, smax, smin, Bitmap, FloatPlane, Rect, V4};
+use crate::image::{alloc_filled, alloc_with_capacity, smax, smin, Bitmap, FloatPlane, Rect, V4};
 use crate::layers::{Envelope, LayerPlan};
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
@@ -342,10 +342,4 @@ pub fn clear_backing(
             }
         }
     }
-}
-
-#[allow(dead_code)]
-fn _use_helpers() {
-    let _ = dmax(0.0, 0.0);
-    let _ = dmin(0.0, 0.0);
 }

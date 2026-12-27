@@ -90,7 +90,6 @@ pub fn split(eye_layer: &Bitmap, origin: (i64, i64), landmarks: &[(f64, f64)]) -
     let lash_luminance = smin(0.38, percentile(0.12) + 0.12);
     let mut lid = alloc_filled(total, false);
     let mut column_top = alloc_filled(width, -1i64);
-    let mut column_bottom = alloc_filled(width, -1i64);
     for x in 0..width {
         let mut top: Option<i64> = None;
         let mut bottom = -1i64;
@@ -104,7 +103,6 @@ pub fn split(eye_layer: &Bitmap, origin: (i64, i64), landmarks: &[(f64, f64)]) -
         }
         let Some(top) = top else { continue };
         column_top[x] = top;
-        column_bottom[x] = bottom;
         let span = bottom - top + 1;
         let top_cap = std::cmp::max(1i64, ((span as f32) * 0.25) as i64);
         let mut y = top;
