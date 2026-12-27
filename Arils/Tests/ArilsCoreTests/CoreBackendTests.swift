@@ -1,19 +1,18 @@
 import Testing
 @testable import ArilsCore
 
-/// Phase 0: linking the shared Rust core must not switch any module by itself.
-/// The switchboard only moves a module when `rustByDefault` (or an explicit
-/// backend / Debug-only module list) selects it.
-@Test func linkedCoreAloneRunsNoRust() {
-    #expect(CoreModule.rustByDefault.isEmpty)
+/// The automatic backend runs Rust only for the modules approved in
+/// `CoreModule.rustByDefault`; explicit backends and the Debug/COMPARE module
+/// list override it as documented.
+@Test func linkedCoreUsesApprovedDefaultModules() {
+    #expect(CoreModule.rustByDefault == [.gif])
     for module in CoreModule.allCases {
         #expect(!CoreBackend.swift.runsRust(module), "\(module)")
         let automatic = CoreModule.debugOverrides?.contains(module) ?? CoreModule.rustByDefault.contains(module)
         #expect(CoreBackend.automatic.runsRust(module) == automatic, "\(module)")
         #expect(CoreBackend.rust.runsRust(module), "\(module)")
     }
-    // In the normal state (no local override) every automatic module is Swift
-    // while rustByDefault is still empty.
+    // Without a local override, automatic follows the approved default list.
     if CoreModule.debugOverrides == nil {
         for module in CoreModule.allCases {
             #expect(CoreBackend.automatic.runsRust(module) == CoreModule.rustByDefault.contains(module), "\(module)")

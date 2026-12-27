@@ -199,11 +199,13 @@ class RustCoreContractTests(unittest.TestCase):
                 if "=" in stripped and not stripped.startswith("#"):
                     self.assertIn("path =", stripped, f"{cargo}: dependency {stripped!r} is not a workspace path dependency")
 
-    def test_core_switchboard_defaults_to_swift(self):
+    def test_core_switchboard_defaults_to_approved_modules(self):
         core = (ROOT / "Arils/Sources/ArilsCore/Math/CoreBackend.swift").read_text()
         self.assertIn("public func runsRust(_ module: CoreModule) -> Bool", core)
         self.assertNotRegex(core, r"\bvar runsRust\b")
-        self.assertRegex(core, r"public static let rustByDefault: Set<CoreModule> = \[\s*\]")
+        match = re.search(r"public static let rustByDefault: Set<CoreModule> = \[(.*?)\]", core, re.S)
+        self.assertIsNotNone(match)
+        self.assertEqual(re.findall(r"\.([A-Za-z0-9_]+)", match.group(1)), ["gif"])
         self.assertIn('CASTOR_RUST_MODULES', core)
         self.assertIn("#if DEBUG || CASTOR_RUST_COMPARE", core)
         expected = {
