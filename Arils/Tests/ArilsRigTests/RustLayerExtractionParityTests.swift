@@ -47,14 +47,28 @@ private func character(width: Int, height: Int) -> (Bitmap, FloatPlane, PartPlan
     return (image, mask, plan)
 }
 
-private func same(_ a: ExtractedLayers, _ b: ExtractedLayers) -> Bool {
-    let left: [Bitmap] = [a.body, a.neckSeam, a.head, a.eyeLeft, a.eyeRight, a.mouth]
-    let right: [Bitmap] = [b.body, b.neckSeam, b.head, b.eyeLeft, b.eyeRight, b.mouth]
-    for index in left.indices {
-        let x = left[index], y = right[index]
-        if x.width != y.width || x.height != y.height || x.pixels != y.pixels { return false }
+private func same(_ x: Bitmap, _ y: Bitmap) -> Bool {
+    x.width == y.width && x.height == y.height && x.pixels == y.pixels
+}
+
+private func same(_ x: PupilSplit?, _ y: PupilSplit?) -> Bool {
+    switch (x, y) {
+    case (nil, nil):
+        return true
+    case let (x?, y?):
+        return same(x.white, y.white) && same(x.iris, y.iris) && same(x.overlay, y.overlay)
+            && x.travel.x.bitPattern == y.travel.x.bitPattern
+            && x.travel.y.bitPattern == y.travel.y.bitPattern
+    default:
+        return false
     }
-    return true
+}
+
+private func same(_ a: ExtractedLayers, _ b: ExtractedLayers) -> Bool {
+    let left: [Bitmap] = [a.body, a.neckSeam, a.head, a.eyeLeft, a.eyeRight, a.mouth, a.mouthCavity]
+    let right: [Bitmap] = [b.body, b.neckSeam, b.head, b.eyeLeft, b.eyeRight, b.mouth, b.mouthCavity]
+    for index in left.indices where !same(left[index], right[index]) { return false }
+    return same(a.eyeLeftPupil, b.eyeLeftPupil) && same(a.eyeRightPupil, b.eyeRightPupil)
 }
 
 @Test func rustAndSwiftLayerExtractionMatch() {
@@ -79,15 +93,8 @@ private func same(_ a: ExtractedLayers, _ b: ExtractedLayers) -> Bool {
             #expect(ra != nil)
         }
     }
-    // Phase 0 parity: base 14d2755 replaced the inpainting-based body backing
-    // with SideHairRegion.subjectBlur and added mouthCavity and pupil-split
-    // outputs; castor-rig still has the older six layers (phase 3 catches up).
-    // One closure over all cases: when the last mismatch is fixed, Swift
-    // Testing reports this known issue as no longer recorded.
-    withKnownIssue("Rust castor-rig layer extraction is the 70e21fa version: old body backing and no mouth-cavity/pupil-split layers") {
-        for (a, b) in layerPairs {
-            #expect(same(a, b))
-        }
+    for (a, b) in layerPairs {
+        #expect(same(a, b))
     }
 }
 #endif

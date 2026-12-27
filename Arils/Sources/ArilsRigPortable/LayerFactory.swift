@@ -27,6 +27,20 @@ public struct ExtractedLayers: Sendable {
     public var eyeRightPupil: PupilSplit? = nil
 }
 
+#if CASTOR_RUST_CORE
+private enum RustLayerLookup {
+    case failed
+    case missing
+    case bitmap(Bitmap)
+}
+
+private enum RustPupilLookup {
+    case failed
+    case missing
+    case split(PupilSplit)
+}
+#endif
+
 /// Cuts the source image into part layers and repairs everything a moving part
 /// would reveal:
 /// - the body keeps a low-frequency collar and slim side underpaint where the
@@ -266,8 +280,11 @@ public enum LayerFactory {
                     eye_left_landmarks: l.baseAddress, eye_left_landmark_count: plan.eyeLeftLandmarks.count,
                     eye_right_landmarks: r.baseAddress, eye_right_landmark_count: plan.eyeRightLandmarks.count,
                     horizontal_opaque_depth: envelope.horizontalOpaqueDepth,
+                    vertical_opaque_depth: envelope.verticalOpaqueDepth,
                     horizontal_extent: envelope.horizontalExtent,
-                    vertical_extent: envelope.verticalExtent)
+                    vertical_extent: envelope.verticalExtent,
+                    eye_left_hidden: plan.eyeLeftHidden ? 1 : 0,
+                    eye_right_hidden: plan.eyeRightHidden ? 1 : 0)
                 return body(&raw)
             }
         }
@@ -305,32 +322,77 @@ public enum LayerFactory {
             }
             if status == 0, let handle {
                 defer { castor_rig_layers_destroy(handle) }
-                func layer(_ index: Int) -> Bitmap? {
+                func layer(_ index: Int) -> RustLayerLookup {
                     var w: UInt32 = 0, h: UInt32 = 0
+                    var present: UInt8 = 0
                     var bytes: UnsafePointer<UInt8>?
                     let getStatus = rustRigLayersGetStatus {
-                        castor_rig_layers_get(handle, index, &w, &h, &bytes)
+                        castor_rig_layers_get(handle, index, &w, &h, &bytes, &present)
                     }
-                    guard getStatus == 0 else { return nil }
+                    guard getStatus == 0 else { return .failed }
+                    guard present != 0 else { return .missing }
                     let (pixelCount, overflow) = Int(w).multipliedReportingOverflow(by: Int(h))
-                    guard !overflow else { return nil }
+                    guard !overflow else { return .failed }
                     let (count, byteOverflow) = pixelCount.multipliedReportingOverflow(by: 4)
-                    guard !byteOverflow else { return nil }
-                    if count > 0, bytes == nil { return nil }
+                    guard !byteOverflow else { return .failed }
+                    if count > 0, bytes == nil { return .failed }
                     let pixels = count == 0 ? [] : Array(UnsafeBufferPointer(start: bytes, count: count))
-                    guard pixels.count == count else { return nil }
-                    return Bitmap(width: Int(w), height: Int(h), pixels: pixels)
+                    guard pixels.count == count else { return .failed }
+                    return .bitmap(Bitmap(width: Int(w), height: Int(h), pixels: pixels))
                 }
-                // castor-rig (phase 0) still returns only the original six
-                // layers; the mouth interior and pupil split added on the
-                // Swift side are not implemented there yet (recorded as a
-                // base-side new feature in the migration parity table).
-                if let body = layer(0), let neckSeam = layer(1), let head = layer(2),
-                   let eyeLeft = layer(3), let eyeRight = layer(4), let mouth = layer(5) {
-                    RustCoreActivity.recordRust(.layers)
-                    return ExtractedLayers(body: body, neckSeam: neckSeam, head: head,
-                                           eyeLeft: eyeLeft, eyeRight: eyeRight, mouth: mouth,
-                                           mouthCavity: Bitmap(width: 0, height: 0))
+                func baseLayer(_ index: Int) -> Bitmap? {
+                    if case .bitmap(let bitmap) = layer(index) { return bitmap }
+                    return nil
+                }
+                func pupilLayer(right: Bool, whiteIndex: Int, irisIndex: Int, overlay: Bitmap) -> RustPupilLookup {
+                    switch (layer(whiteIndex), layer(irisIndex)) {
+                    case (.failed, _), (_, .failed):
+                        return .failed
+                    case (.missing, .missing):
+                        return .missing
+                    case (.bitmap(let white), .bitmap(let iris)):
+                        var present: UInt8 = 0
+                        var travel = [Float](repeating: 0, count: 2)
+                        let travelStatus = rustRigLayersGetStatus {
+                            travel.withUnsafeMutableBufferPointer { t in
+                                castor_rig_layers_pupil_travel(handle, right ? 1 : 0, &present, t.baseAddress)
+                            }
+                        }
+                        guard travelStatus == 0, present != 0 else { return .failed }
+                        return .split(PupilSplit(white: white, iris: iris, overlay: overlay,
+                                                 travel: SIMD2(travel[0], travel[1])))
+                    default:
+                        return .failed
+                    }
+                }
+                if let body = baseLayer(0), let neckSeam = baseLayer(1), let head = baseLayer(2),
+                   let eyeLeft = baseLayer(3), let eyeRight = baseLayer(4), let mouth = baseLayer(5),
+                   let mouthCavity = baseLayer(6) {
+                    var pupilOK = true
+                    var leftPupil: PupilSplit?
+                    var rightPupil: PupilSplit?
+                    let left = pupilLayer(right: false, whiteIndex: 7, irisIndex: 8, overlay: eyeLeft)
+                    let right = pupilLayer(right: true, whiteIndex: 9, irisIndex: 10, overlay: eyeRight)
+                    switch (left, right) {
+                    case (.failed, _), (_, .failed):
+                        pupilOK = false
+                    case (.missing, .missing):
+                        break
+                    case (.split(let split), .missing):
+                        leftPupil = split
+                    case (.missing, .split(let split)):
+                        rightPupil = split
+                    case (.split(let leftSplit), .split(let rightSplit)):
+                        leftPupil = leftSplit
+                        rightPupil = rightSplit
+                    }
+                    if pupilOK {
+                        RustCoreActivity.recordRust(.layers)
+                        return ExtractedLayers(body: body, neckSeam: neckSeam, head: head,
+                                               eyeLeft: eyeLeft, eyeRight: eyeRight, mouth: mouth,
+                                               mouthCavity: mouthCavity,
+                                               eyeLeftPupil: leftPupil, eyeRightPupil: rightPupil)
+                    }
                 }
             }
             RustCoreActivity.recordFallback(.layers)

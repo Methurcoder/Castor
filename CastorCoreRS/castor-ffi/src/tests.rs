@@ -158,8 +158,8 @@ fn minimal_rig_blob() -> Vec<u8> {
 // --------------------------------------------------------------- tests ---
 
 #[test]
-fn abi_version_is_five() {
-    assert_eq!(unsafe { castor_core_abi_version() }, 5);
+fn abi_version_is_six() {
+    assert_eq!(unsafe { castor_core_abi_version() }, 6);
 }
 
 #[test]
@@ -1404,8 +1404,11 @@ fn rig_ffi_limits_reject_malformed_and_oversized_inputs() {
             eye_right_landmarks: std::ptr::null(),
             eye_right_landmark_count: 0,
             horizontal_opaque_depth: 0.5,
+            vertical_opaque_depth: 0.5,
             horizontal_extent: 1.0,
             vertical_extent: 1.0,
+            eye_left_hidden: 0,
+            eye_right_hidden: 0,
         };
         assert_eq!(
             crate::rig::castor_rig_extract_layers(
@@ -1682,8 +1685,11 @@ fn rig_layer_handles_reject_bad_indices_and_stay_usable() {
             eye_right_landmarks: std::ptr::null(),
             eye_right_landmark_count: 0,
             horizontal_opaque_depth: 0.5,
+            vertical_opaque_depth: 0.5,
             horizontal_extent: 1.0,
             vertical_extent: 1.0,
+            eye_left_hidden: 0,
+            eye_right_hidden: 0,
         };
         let mut layers: *mut crate::rig::CastorLayers = std::ptr::null_mut();
         assert_eq!(
@@ -1697,16 +1703,41 @@ fn rig_layer_handles_reject_bad_indices_and_stay_usable() {
         let mut width = 77u32;
         let mut height = 88u32;
         let mut bytes = 0x10usize as *const u8;
+        let mut present = 9u8;
         assert_eq!(
-            crate::rig::castor_rig_layers_get(layers, 6, &mut width, &mut height, &mut bytes),
+            crate::rig::castor_rig_layers_get(layers, 11, &mut width, &mut height, &mut bytes, &mut present),
             CASTOR_INVALID_ARGUMENT
         );
-        assert_eq!((width, height, bytes as usize), (77, 88, 0x10));
+        assert_eq!((width, height, bytes as usize, present), (77, 88, 0x10, 9));
         assert_eq!(
-            crate::rig::castor_rig_layers_get(layers, 0, &mut width, &mut height, &mut bytes),
+            crate::rig::castor_rig_layers_get(layers, 0, &mut width, &mut height, &mut bytes, &mut present),
             CASTOR_OK
         );
-        assert!(width > 0 && height > 0 && !bytes.is_null());
+        assert!(width > 0 && height > 0 && !bytes.is_null() && present == 1);
+        assert_eq!(
+            crate::rig::castor_rig_layers_get(layers, 6, &mut width, &mut height, &mut bytes, &mut present),
+            CASTOR_OK
+        );
+        assert!(width >= 2 && height >= 2 && present == 1);
+        // No pupil split for this plain plan: layers 7..10 are missing, not
+        // zero-sized.
+        assert_eq!(
+            crate::rig::castor_rig_layers_get(layers, 7, &mut width, &mut height, &mut bytes, &mut present),
+            CASTOR_OK
+        );
+        assert_eq!((width, height, bytes.is_null(), present), (0, 0, true, 0));
+        let mut travel = [7f32; 2];
+        let mut travel_present = 9u8;
+        assert_eq!(
+            crate::rig::castor_rig_layers_pupil_travel(layers, 2, &mut travel_present, travel.as_mut_ptr()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(travel_present, 9);
+        assert_eq!(
+            crate::rig::castor_rig_layers_pupil_travel(layers, 0, &mut travel_present, travel.as_mut_ptr()),
+            CASTOR_OK
+        );
+        assert_eq!(travel_present, 0);
         crate::rig::castor_rig_layers_destroy(layers);
         crate::rig::castor_rig_layers_destroy(std::ptr::null_mut());
     }

@@ -111,11 +111,17 @@ typedef struct CastorLayerPlan {
     const double *eye_right_landmarks;
     size_t eye_right_landmark_count;
     float horizontal_opaque_depth;
+    float vertical_opaque_depth;
     float horizontal_extent;
     float vertical_extent;
+    uint8_t eye_left_hidden;
+    uint8_t eye_right_hidden;
 } CastorLayerPlan;
 
-/// The six extracted layers.
+/// Extracted layers: 0 body, 1 neck seam, 2 head, 3 left eye, 4 right eye,
+/// 5 mouth, 6 mouth cavity, 7 left pupil white, 8 left pupil iris,
+/// 9 right pupil white, 10 right pupil iris. Pupil layers are absent when no
+/// split was made; layers 3 and 4 hold the pupil overlay when a split exists.
 typedef struct CastorLayers CastorLayers;
 
 /// LayerFactory.extract; `inpainted` may be null.
@@ -125,10 +131,17 @@ int32_t castor_rig_extract_layers(const uint8_t *pixels, size_t pixel_length, ui
                                   const uint8_t *inpainted, size_t inpainted_length,
                                   uint32_t inpainted_width, uint32_t inpainted_height,
                                   CastorLayers **out_layers);
-/// Layer 0...5 (body, neck seam, head, left eye, right eye, mouth): size and
-/// borrowed RGBA8 bytes, valid until castor_rig_layers_destroy.
+/// Layer 0...10: size, borrowed RGBA8 bytes (valid until
+/// castor_rig_layers_destroy) and `out_present` (1 = layer exists, including a
+/// zero-sized bitmap; 0 = missing pupil layer). Invalid indices return
+/// CASTOR_INVALID_ARGUMENT without writing outputs. Missing layers write
+/// present=0 and zero width/height/null pointer.
 int32_t castor_rig_layers_get(const CastorLayers *layers, size_t index, uint32_t *out_width,
-                              uint32_t *out_height, const uint8_t **out_pixels);
+                              uint32_t *out_height, const uint8_t **out_pixels, uint8_t *out_present);
+/// Pupil travel for side 0 (left) or 1 (right): `out_present` is 1 and
+/// `out_travel` receives x, y source-pixel travel when the eye was split.
+int32_t castor_rig_layers_pupil_travel(const CastorLayers *layers, uint8_t right,
+                                       uint8_t *out_present, float *out_travel);
 void castor_rig_layers_destroy(CastorLayers *layers);
 /// LayerFactory.occlusionRepairMask; `out_found` is 0 for nil.
 int32_t castor_rig_occlusion_repair_mask(const uint8_t *pixels, size_t pixel_length, uint32_t width, uint32_t height,

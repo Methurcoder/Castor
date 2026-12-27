@@ -180,6 +180,32 @@ impl Bitmap {
         out
     }
 
+    /// `Bitmap.luminance`: un-premultiplied luminance in 0...1 (0 when transparent).
+    #[inline(always)]
+    pub fn luminance(&self, x: i64, y: i64) -> f32 {
+        let c = self.rgba(x, y);
+        if !(c[3] > 0.001) {
+            return 0.0;
+        }
+        (0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]) / c[3]
+    }
+
+    /// `Bitmap.saturation`: un-premultiplied HSV saturation in 0...1.
+    #[inline(always)]
+    pub fn saturation(&self, x: i64, y: i64) -> f32 {
+        let c = self.rgba(x, y);
+        if !(c[3] > 0.001) {
+            return 0.0;
+        }
+        let (r, g, b) = (c[0] / c[3], c[1] / c[3], c[2] / c[3]);
+        let max_c = smax(smax(r, g), b);
+        let min_c = smin(smin(r, g), b);
+        if !(max_c > 0.001) {
+            return 0.0;
+        }
+        (max_c - min_c) / max_c
+    }
+
     /// Straight RGB when alpha passes `threshold`.
     #[inline(always)]
     pub fn straight_rgb(&self, x: i64, y: i64, threshold: f32) -> Option<[f32; 3]> {

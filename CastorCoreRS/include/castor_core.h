@@ -10,7 +10,7 @@
 #include "castor_surface.h"
 #include "castor_format.h"
 
-#define CASTOR_CORE_ABI_VERSION 5
+#define CASTOR_CORE_ABI_VERSION 6
 
 #ifdef __cplusplus
 extern "C" {

@@ -692,8 +692,11 @@ pub struct CastorLayerPlan {
     pub eye_right_landmarks: *const f64,
     pub eye_right_landmark_count: usize,
     pub horizontal_opaque_depth: f32,
+    pub vertical_opaque_depth: f32,
     pub horizontal_extent: f32,
     pub vertical_extent: f32,
+    pub eye_left_hidden: u8,
+    pub eye_right_hidden: u8,
 }
 
 unsafe fn landmark_points(ptr: *const f64, count: usize) -> Result<Vec<(f64, f64)>, i32> {
@@ -714,30 +717,57 @@ unsafe fn landmark_points(ptr: *const f64, count: usize) -> Result<Vec<(f64, f64
     Ok(points)
 }
 
+pub const LAYER_COUNT: usize = 11;
+
 unsafe fn layer_plan(p: &CastorLayerPlan) -> Result<(LayerPlan, Envelope), i32> {
     let rect = |r: [f64; 4]| Rect { x: r[0], y: r[1], w: r[2], h: r[3] };
+    let _ = checked_dimensions(p.image_width, p.image_height)?;
+    let mut rects = [rect(p.subject), rect(p.head), rect(p.eye_left), rect(p.eye_right), rect(p.mouth)];
+    for r in rects.iter_mut() {
+        if !r.x.is_finite() || !r.y.is_finite() || !r.w.is_finite() || !r.h.is_finite() {
+            return Err(CASTOR_INVALID_ARGUMENT);
+        }
+    }
+    if !p.collar_height.is_finite()
+        || !p.horizontal_opaque_depth.is_finite()
+        || !p.vertical_opaque_depth.is_finite()
+        || !p.horizontal_extent.is_finite()
+        || !p.vertical_extent.is_finite()
+    {
+        return Err(CASTOR_INVALID_ARGUMENT);
+    }
     let eye_left_landmarks = landmark_points(p.eye_left_landmarks, p.eye_left_landmark_count)?;
     let eye_right_landmarks = landmark_points(p.eye_right_landmarks, p.eye_right_landmark_count)?;
     Ok((
         LayerPlan {
             image_width: p.image_width as usize,
             image_height: p.image_height as usize,
-            subject: rect(p.subject),
-            head: rect(p.head),
-            eye_left: rect(p.eye_left),
-            eye_right: rect(p.eye_right),
-            mouth: rect(p.mouth),
+            subject: rects[0],
+            head: rects[1],
+            eye_left: rects[2],
+            eye_right: rects[3],
+            mouth: rects[4],
             collar_height: p.collar_height,
             eye_left_landmarks,
             eye_right_landmarks,
+            eye_left_hidden: p.eye_left_hidden != 0,
+            eye_right_hidden: p.eye_right_hidden != 0,
         },
-        Envelope { horizontal_opaque_depth: p.horizontal_opaque_depth, horizontal_extent: p.horizontal_extent, vertical_extent: p.vertical_extent },
+        Envelope {
+            horizontal_opaque_depth: p.horizontal_opaque_depth,
+            vertical_opaque_depth: p.vertical_opaque_depth,
+            horizontal_extent: p.horizontal_extent,
+            vertical_extent: p.vertical_extent,
+        },
     ))
 }
 
-/// The six extracted layers (body, neck seam, head, left eye, right eye, mouth).
+/// Extracted layers: body, neck seam, head, left eye, right eye, mouth,
+/// mouth cavity, then optional left/right pupil white and iris layers.
 pub struct CastorLayers {
-    layers: [Bitmap; 6],
+    layers: [Bitmap; 7],
+    left_pupil: Option<layers::ExtractedPupil>,
+    right_pupil: Option<layers::ExtractedPupil>,
     poisoned: AtomicBool,
 }
 
@@ -799,8 +829,13 @@ crate::castor_ffi! {
             }
         };
         let e = layers::extract(&source, &m, &plan, sharpen_mask_edges != 0, inpainted.as_ref(), &envelope);
+        let layers::Extracted {
+            body, neck_seam, head, eye_left, eye_right, mouth, mouth_cavity, eye_left_pupil, eye_right_pupil,
+        } = e;
         *out_layers = Box::into_raw(Box::new(CastorLayers {
-            layers: [e.body, e.neck_seam, e.head, e.eye_left, e.eye_right, e.mouth],
+            layers: [body, neck_seam, head, eye_left, eye_right, mouth, mouth_cavity],
+            left_pupil: eye_left_pupil,
+            right_pupil: eye_right_pupil,
             poisoned: AtomicBool::new(false),
         }));
         CASTOR_OK
@@ -808,24 +843,70 @@ crate::castor_ffi! {
 }
 
 crate::castor_ffi! {
-    /// Layer `index` (0...5): size and a borrowed pointer to its RGBA8 bytes.
+    /// Layer `index` (0...10): size, a borrowed pointer to its RGBA8 bytes and
+    /// `out_present` (1 = bitmap exists, including zero-sized; 0 = absent
+    /// pupil layer, with width/height 0 and pixels null).
     fn castor_rig_layers_get(
         layers: *const CastorLayers,
         index: usize,
         out_width: *mut u32,
         out_height: *mut u32,
         out_pixels: *mut *const u8,
+        out_present: *mut u8,
     ) handle(layers) -> i32 {
-        if layers.is_null() || index >= 6 || out_width.is_null() || out_height.is_null() || out_pixels.is_null() {
+        if layers.is_null() || index >= LAYER_COUNT || out_width.is_null() || out_height.is_null()
+            || out_pixels.is_null() || out_present.is_null()
+        {
             return CASTOR_INVALID_ARGUMENT;
         }
-        let b = &(*layers).layers[index];
-        let width = b.width as u32;
-        let height = b.height as u32;
-        let pixels = b.pixels.as_ptr();
-        *out_width = width;
-        *out_height = height;
-        *out_pixels = pixels;
+        let layers = &*layers;
+        let found: Option<&Bitmap> = match index {
+            0..=6 => Some(&layers.layers[index]),
+            7 => layers.left_pupil.as_ref().map(|p| &p.white),
+            8 => layers.left_pupil.as_ref().map(|p| &p.iris),
+            9 => layers.right_pupil.as_ref().map(|p| &p.white),
+            10 => layers.right_pupil.as_ref().map(|p| &p.iris),
+            _ => None,
+        };
+        match found {
+            Some(b) => {
+                *out_width = b.width as u32;
+                *out_height = b.height as u32;
+                *out_pixels = b.pixels.as_ptr();
+                *out_present = 1;
+            }
+            None => {
+                *out_width = 0;
+                *out_height = 0;
+                *out_pixels = std::ptr::null();
+                *out_present = 0;
+            }
+        }
+        CASTOR_OK
+    }
+}
+
+crate::castor_ffi! {
+    /// Pupil travel for side 0 (left) or 1 (right): `out_present` is 1 when a
+    /// split exists and `out_travel` receives x, y in source pixels.
+    fn castor_rig_layers_pupil_travel(
+        layers: *const CastorLayers,
+        right: u8,
+        out_present: *mut u8,
+        out_travel: *mut f32,
+    ) handle(layers) -> i32 {
+        if layers.is_null() || right > 1 || out_present.is_null() || out_travel.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let pupil = if right == 0 { &(*layers).left_pupil } else { &(*layers).right_pupil };
+        match pupil {
+            Some(p) => {
+                *out_present = 1;
+                let out = slice::from_raw_parts_mut(out_travel, 2);
+                out.copy_from_slice(&p.travel);
+            }
+            None => *out_present = 0,
+        }
         CASTOR_OK
     }
 }

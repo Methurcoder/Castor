@@ -5,6 +5,8 @@
 use crate::depth::{HeadProfile, Plan};
 use crate::hole_filler::{fill_hole, Region, Settings};
 use crate::image::{alloc_copy, alloc_filled, alloc_with_capacity, dmax, dmin, smax, smin, Bitmap, FloatPlane, Rect, V4};
+use crate::pupil::PupilSplit;
+use crate::side_hair;
 
 pub const HOLE_SETTINGS: Settings = Settings { working_max_dimension: 128, iterations: 170 };
 
@@ -42,13 +44,15 @@ pub struct LayerPlan {
     pub collar_height: f64,
     pub eye_left_landmarks: Vec<(f64, f64)>,
     pub eye_right_landmarks: Vec<(f64, f64)>,
+    pub eye_left_hidden: bool,
+    pub eye_right_hidden: bool,
 }
 
 impl LayerPlan {
-    fn depth_plan(&self) -> Plan {
+    pub(crate) fn depth_plan(&self) -> Plan {
         Plan { head: self.head, eye_left: self.eye_left, eye_right: self.eye_right, mouth: self.mouth }
     }
-    fn neck_y(&self) -> f64 {
+    pub(crate) fn neck_y(&self) -> f64 {
         self.head.max_y()
     }
     fn neck_seam_rect(&self) -> Rect {
@@ -62,6 +66,7 @@ impl LayerPlan {
 #[derive(Clone, Copy, Debug)]
 pub struct Envelope {
     pub horizontal_opaque_depth: f32,
+    pub vertical_opaque_depth: f32,
     pub horizontal_extent: f32,
     pub vertical_extent: f32,
 }
@@ -215,7 +220,7 @@ impl EyeShape {
     }
 }
 
-fn closed_catmull_rom(points: &[(f64, f64)], samples: usize) -> Vec<(f64, f64)> {
+pub(crate) fn closed_catmull_rom(points: &[(f64, f64)], samples: usize) -> Vec<(f64, f64)> {
     let count = points.len();
     let mut result = alloc_with_capacity(count.checked_mul(samples).expect("outline size overflow"));
     for i in 0..count {
@@ -261,6 +266,12 @@ pub fn fill_hole_in_rect(bitmap: &mut Bitmap, region: &Rect, hole: impl Fn(usize
 
 // ------------------------------------------------------------- extraction ---
 
+pub struct ExtractedPupil {
+    pub white: Bitmap,
+    pub iris: Bitmap,
+    pub travel: [f32; 2],
+}
+
 pub struct Extracted {
     pub body: Bitmap,
     pub neck_seam: Bitmap,
@@ -268,6 +279,9 @@ pub struct Extracted {
     pub eye_left: Bitmap,
     pub eye_right: Bitmap,
     pub mouth: Bitmap,
+    pub mouth_cavity: Bitmap,
+    pub eye_left_pupil: Option<ExtractedPupil>,
+    pub eye_right_pupil: Option<ExtractedPupil>,
 }
 
 fn mask_value(mask: &FloatPlane, width: usize, height: usize, sharpen: bool, x: i64, y: i64) -> f32 {
@@ -316,8 +330,16 @@ pub fn occlusion_repair_mask(source: &Bitmap, subject_mask: &FloatPlane, plan: &
     contains.then_some(out)
 }
 
-pub fn extract(source: &Bitmap, subject_mask: &FloatPlane, plan: &LayerPlan, sharpen: bool, inpainted: Option<&Bitmap>, envelope: &Envelope) -> Extracted {
+pub fn extract(
+    source: &Bitmap,
+    subject_mask: &FloatPlane,
+    plan: &LayerPlan,
+    sharpen: bool,
+    inpainted: Option<&Bitmap>,
+    envelope: &Envelope,
+) -> Extracted {
     let (width, height) = (source.width, source.height);
+    let (width_i, height_i) = (width as i64, height as i64);
     let mv = |x: i64, y: i64| mask_value(subject_mask, width, height, sharpen, x, y);
     let neck_y = plan.neck_y() as i64;
     let profile = HeadProfile::new(&plan.depth_plan());
@@ -328,8 +350,8 @@ pub fn extract(source: &Bitmap, subject_mask: &FloatPlane, plan: &LayerPlan, sha
     let averaged = |rect: Rect, fallback: V4| -> V4 {
         let min_x = 0i64.max(rect.min_x() as i64);
         let min_y = 0i64.max(rect.min_y() as i64);
-        let max_x = (width as i64).min(rect.max_x().ceil() as i64);
-        let max_y = (height as i64).min(rect.max_y().ceil() as i64);
+        let max_x = (width_i).min(rect.max_x().ceil() as i64);
+        let max_y = (height_i).min(rect.max_y().ceil() as i64);
         if !(min_x < max_x && min_y < max_y) {
             return fallback;
         }
@@ -356,7 +378,12 @@ pub fn extract(source: &Bitmap, subject_mask: &FloatPlane, plan: &LayerPlan, sha
     };
     let head = plan.head;
     let broad = averaged(
-        Rect { x: head.mid_x() - head.width() * 0.28, y: plan.neck_y() - plan.collar_height, w: head.width() * 0.56, h: plan.collar_height * 2.5 },
+        Rect {
+            x: head.mid_x() - head.width() * 0.28,
+            y: plan.neck_y() - plan.collar_height,
+            w: head.width() * 0.56,
+            h: plan.collar_height * 2.5,
+        },
         [0.5, 0.5, 0.5, 1.0],
     );
     let center = averaged(
@@ -377,16 +404,13 @@ pub fn extract(source: &Bitmap, subject_mask: &FloatPlane, plan: &LayerPlan, sha
         [c[0] / source_alpha * safe, c[1] / source_alpha * safe, c[2] / source_alpha * safe, safe]
     };
 
-    let mut diffused: Option<Bitmap> = None;
-    if inpainted.is_none() {
-        let reach = head.inset(-head.width() * 0.2, -plan.collar_height).intersection(&Rect { x: 0.0, y: 0.0, w: width as f64, h: height as f64 });
-        if !reach.is_null() && !reach.is_empty() {
-            let mut canvas = source.clone();
-            let rx = 0i64.max(reach.min_x() as i64);
-            let ry = 0i64.max(reach.min_y() as i64);
-            fill_hole_in_rect(&mut canvas, &reach, |x, y| profile.ownership((rx + x as i64) as f64, (ry + y as i64) as f64) > 0.01);
-            diffused = Some(canvas);
-        }
+    let mut diffused_backing: Option<Bitmap> = None;
+    let reach = head
+        .inset(-head.width() * 0.2, -plan.collar_height)
+        .intersection(&Rect { x: 0.0, y: 0.0, w: width as f64, h: height as f64 });
+    if !reach.is_null() && !reach.is_empty() {
+        let radius = std::cmp::max(4, (head.width() * 0.08) as i64);
+        diffused_backing = Some(side_hair::subject_blur(source, &reach, radius, &mv));
     }
 
     for y in 0..body.height as i64 {
@@ -405,34 +429,58 @@ pub fn extract(source: &Bitmap, subject_mask: &FloatPlane, plan: &LayerPlan, sha
             let original = body.rgba(x, y);
             let backing = smoothstep(0.01, 0.10, ownership);
             let (collar, side) = underpaint_weights(sx, sy, plan, envelope);
+            let interior_backing = |alpha: f32| -> V4 {
+                let t = ((sx as f64 - plan.head.min_x()) / dmax(1.0, plan.head.width())) as f32;
+                let palette = add4(
+                    left_palette,
+                    mul4(sub4(right_palette, left_palette), smin(smax(t, 0.0), 1.0)),
+                );
+                let color = match &diffused_backing {
+                    Some(b) => {
+                        let d = b.rgba(sx, sy);
+                        if d[3] > 0.05 { d } else { palette }
+                    }
+                    None => palette,
+                };
+                premultiplied(color, alpha)
+            };
             if !(collar > 0.001 || side > 0.001) {
-                body.set_rgba(x, y, mul4(original, 1.0 - backing));
+                let ib = interior_backing(original[3]);
+                body.set_rgba(x, y, add4(original, mul4(sub4(ib, original), backing)));
                 continue;
             }
-            let below_y = (height as i64 - 1).min(neck_y + 1);
+            let below_y = (height_i - 1).min(neck_y + 1);
             let below_mask = mv(sx, below_y);
             let collar_support = if below_mask > 0.3 { below_mask } else { mask };
             let repair_alpha = smax(collar * collar_support, side * mask);
             if !(repair_alpha > 0.01) {
-                body.set_rgba(x, y, mul4(original, 1.0 - backing));
+                let ib = interior_backing(original[3]);
+                body.set_rgba(x, y, add4(original, mul4(sub4(ib, original), backing)));
                 continue;
             }
-            let side_palette = if sx < head.mid_x() as i64 { left_palette } else { right_palette };
+            let side_palette = if sx < plan.head.mid_x() as i64 { left_palette } else { right_palette };
             let fallback_mix = collar / smax(0.001, collar + side);
             let fallback = add4(side_palette, mul4(sub4(center, side_palette), fallback_mix));
-            let generated = match (inpainted, &diffused) {
-                (Some(i), _) if i.width == width && i.height == height => Some(i.rgba(sx, sy)),
-                (Some(_), _) => None,
-                (None, Some(d)) => {
+            let from_diffused = || match &diffused_backing {
+                Some(d) => {
                     let c = d.rgba(sx, sy);
-                    (c[3] > 0.05).then_some(c)
+                    if c[3] > 0.05 { Some(c) } else { None }
                 }
-                (None, None) => None,
+                None => None,
+            };
+            let generated = match inpainted {
+                Some(i) if i.width == width && i.height == height => Some(i.rgba(sx, sy)),
+                _ => from_diffused(),
             };
             let repaired = premultiplied(generated.unwrap_or(fallback), repair_alpha);
-            body.set_rgba(x, y, add4(original, mul4(sub4(repaired, original), backing)));
+            let interior_share = (1.0 - repaired[3]) * (1.0 - smin(1.0, collar));
+            let ib = interior_backing(original[3]);
+            let backed = add4(repaired, mul4(ib, interior_share));
+            body.set_rgba(x, y, add4(original, mul4(sub4(backed, original), backing)));
         }
     }
+
+    side_hair::clear_backing(&mut body, (body_x, body_y), plan, &mv, true, None, envelope);
 
     let mut head_layer = source.cropped(&head);
     let head_x = 0i64.max(head.min_x() as i64);
@@ -512,8 +560,12 @@ pub fn extract(source: &Bitmap, subject_mask: &FloatPlane, plan: &LayerPlan, sha
         let oy = (context.min_y() as i64) as f64 + head_y as f64;
         fill_hole_in_rect(layer, &context, |x, y| shape.hole_contains(ox + x as f64 + 0.5, oy + y as f64 + 0.5));
     };
-    inpaint_eye(&mut head_layer, &plan.eye_left, &left_shape);
-    inpaint_eye(&mut head_layer, &plan.eye_right, &right_shape);
+    if !plan.eye_left_hidden {
+        inpaint_eye(&mut head_layer, &plan.eye_left, &left_shape);
+    }
+    if !plan.eye_right_hidden {
+        inpaint_eye(&mut head_layer, &plan.eye_right, &right_shape);
+    }
     inpaint_ellipse(&mut head_layer, &plan.mouth);
 
     let feature_layer = |rect: &Rect, feather: f32, shape: &Option<EyeShape>| -> Bitmap {
@@ -538,54 +590,79 @@ pub fn extract(source: &Bitmap, subject_mask: &FloatPlane, plan: &LayerPlan, sha
         layer
     };
 
-    let mouth = {
-        let mut layer = feature_layer(&plan.mouth, 0.2, &None);
-        if layer.width >= 4 && layer.height >= 4 {
-            let mut cavity = Bitmap::empty(layer.width, layer.height);
-            let cx = layer.width as f32 * 0.5;
-            let cy = layer.height as f32 * 0.64;
-            let rx = smax(2.0, layer.width as f32 * 0.34);
-            let ry = smax(2.0, layer.height as f32 * 0.27);
-            let dark: V4 = [0.10, 0.018, 0.035, 0.96];
-            for y in 0..cavity.height as i64 {
-                for x in 0..cavity.width as i64 {
-                    let dx = (x as f32 - cx) / rx;
-                    let dy = (y as f32 - cy) / ry;
-                    let d = dx * dx + dy * dy;
-                    if d >= 0.68 && d <= 1.0 {
-                        cavity.set_rgba(x, y, dark);
-                    }
+    let mouth_cavity_layer = || -> Bitmap {
+        let rect = crate::plan::mouth_cavity_rect(&plan.mouth);
+        let width = std::cmp::max(2, rect.width().ceil() as i64) as usize;
+        let height = std::cmp::max(2, rect.height().ceil() as i64) as usize;
+        let mut layer = Bitmap::empty(width, height);
+        let throat = [0.10f32, 0.02, 0.035];
+        let tongue = [0.52f32, 0.16, 0.18];
+        for y in 0..height {
+            for x in 0..width {
+                let dx = (x as f32 + 0.5) / width as f32 * 2.0 - 1.0;
+                let dy = (y as f32 + 0.5) / height as f32 * 2.0 - 1.0;
+                let distance = (dx * dx + dy * dy).sqrt();
+                let alpha = 0.96 * (1.0 - smoothstep(0.8, 1.0, distance));
+                if !(alpha > 0.0) {
+                    continue;
                 }
-            }
-            let whole = Rect { x: 0.0, y: 0.0, w: cavity.width as f64, h: cavity.height as f64 };
-            fill_hole_in_rect(&mut cavity, &whole, |x, y| {
-                let dx = (x as f32 - cx) / rx;
-                let dy = (y as f32 - cy) / ry;
-                dx * dx + dy * dy < 0.68
-            });
-            for y in 0..layer.height as i64 {
-                for x in 0..layer.width as i64 {
-                    let replacement = cavity.rgba(x, y);
-                    if !(replacement[3] > 0.01) {
-                        continue;
-                    }
-                    let dx = (x as f32 - cx) / rx;
-                    let dy = (y as f32 - cy) / ry;
-                    if dx * dx + dy * dy <= 1.0 && y as f32 >= cy - ry * 0.35 {
-                        layer.set_rgba(x, y, replacement);
-                    }
-                }
+                let tone_t = smoothstep(0.1, 0.9, dy);
+                let tone = [
+                    throat[0] + (tongue[0] - throat[0]) * tone_t,
+                    throat[1] + (tongue[1] - throat[1]) * tone_t,
+                    throat[2] + (tongue[2] - throat[2]) * tone_t,
+                ];
+                layer.set_rgba(x as i64, y as i64, [tone[0] * alpha, tone[1] * alpha, tone[2] * alpha, alpha]);
             }
         }
         layer
     };
+    let eye_layer = |rect: &Rect, shape: &Option<EyeShape>, hidden: bool| -> Bitmap {
+        let layer = feature_layer(rect, 0.16, shape);
+        if hidden { Bitmap::empty(layer.width, layer.height) } else { layer }
+    };
+    let mut eye_left = eye_layer(&plan.eye_left, &left_shape, plan.eye_left_hidden);
+    let mut eye_right = eye_layer(&plan.eye_right, &right_shape, plan.eye_right_hidden);
+
+    let pupil = |layer: &Bitmap, rect: &Rect, landmarks: &[(f64, f64)], has_shape: bool, hidden: bool| -> Option<Option<PupilSplit>> {
+        if hidden {
+            return Some(None);
+        }
+        if !has_shape {
+            return None;
+        }
+        let origin = (0i64.max(rect.min_x() as i64), 0i64.max(rect.min_y() as i64));
+        match crate::pupil::split(layer, origin, landmarks) {
+            Some(split) => Some(Some(split)),
+            None => None,
+        }
+    };
+    let left_result = pupil(&eye_left, &plan.eye_left, &plan.eye_left_landmarks, left_shape.is_some(), plan.eye_left_hidden);
+    let right_result = pupil(&eye_right, &plan.eye_right, &plan.eye_right_landmarks, right_shape.is_some(), plan.eye_right_hidden);
+    let mut eye_left_pupil: Option<ExtractedPupil> = None;
+    let mut eye_right_pupil: Option<ExtractedPupil> = None;
+    if let (Some(left), Some(right)) = (left_result, right_result) {
+        if left.is_some() || right.is_some() {
+            if let Some(split) = left {
+                eye_left = split.overlay;
+                eye_left_pupil = Some(ExtractedPupil { white: split.white, iris: split.iris, travel: split.travel });
+            }
+            if let Some(split) = right {
+                eye_right = split.overlay;
+                eye_right_pupil = Some(ExtractedPupil { white: split.white, iris: split.iris, travel: split.travel });
+            }
+        }
+    }
 
     Extracted {
         body,
         neck_seam,
         head: head_layer,
-        eye_left: feature_layer(&plan.eye_left, 0.16, &left_shape),
-        eye_right: feature_layer(&plan.eye_right, 0.16, &right_shape),
-        mouth,
+        eye_left,
+        eye_right,
+        mouth: feature_layer(&plan.mouth, 0.2, &None),
+        mouth_cavity: mouth_cavity_layer(),
+        eye_left_pupil,
+        eye_right_pupil,
     }
 }
