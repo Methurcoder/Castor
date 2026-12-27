@@ -157,7 +157,6 @@ enum RustDepth {
                 }
             }
         }
-        if status == 0 { RustCoreActivity.recordRust(.silhouetteDepth) }
         return status == 0 ? out : nil
     }
 }
