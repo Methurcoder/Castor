@@ -1,3 +1,4 @@
+import ArilsCore
 import Foundation
 
 /// Runs the exported feeling model on one line's token ids (`<s> … </s>`) and
@@ -131,24 +132,94 @@ public nonisolated struct FeelingModelFiles: Sendable {
     }
 
     /// The first folder holding a readable model description, or nil.
-    public static func locate(environment: [String: String] = ProcessInfo.processInfo.environment) -> FeelingModelFiles? {
-        for directory in searchDirectories(environment: environment) {
-            if let files = try? FeelingModelFiles(directory: directory) { return files }
+    public static func locate(environment: [String: String] = ProcessInfo.processInfo.environment,
+                              backend: CoreBackend = .automatic) -> FeelingModelFiles? {
+        locate(candidates: searchDirectories(environment: environment), backend: backend)
+    }
+
+    /// Location search over already-resolved candidate folders (environment
+    /// and receipt reading stay in Swift; Rust validates candidates).
+    static func locate(candidates: [URL], backend: CoreBackend = .automatic) -> FeelingModelFiles? {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.modelFiles) {
+            if rustPhase5ShouldFail(.modelFiles) {
+                RustCoreActivity.recordFallback(.modelFiles)
+            } else {
+                var offset = 0
+                while offset < candidates.count {
+                    let slice = Array(candidates[offset...])
+                    switch Phase5ModelFilesRust.locate(kind: 2, candidates: slice.map(\.path), runtime: 0) {
+                    case .found(let relative):
+                        let index = offset + relative
+                        if let files = try? FeelingModelFiles(directory: candidates[index], backend: .swift) {
+                            RustCoreActivity.recordRust(.modelFiles)
+                            return files
+                        }
+                        offset = index + 1
+                    case .none:
+                        RustCoreActivity.recordRust(.modelFiles)
+                        return nil
+                    case .kernelFailure:
+                        RustCoreActivity.recordFallback(.modelFiles)
+                        return locateSwift(candidates: candidates)
+                    }
+                }
+                RustCoreActivity.recordRust(.modelFiles)
+                return nil
+            }
+        }
+        #endif
+        return locateSwift(candidates: candidates)
+    }
+
+    private static func locateSwift(candidates: [URL]) -> FeelingModelFiles? {
+        for directory in candidates {
+            if let files = try? FeelingModelFiles(directory: directory, backend: .swift) { return files }
         }
         return nil
     }
 
-    public init(directory: URL) throws {
+    public init(directory: URL, backend: CoreBackend = .automatic) throws {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.modelFiles) {
+            if rustPhase5ShouldFail(.modelFiles) {
+                RustCoreActivity.recordFallback(.modelFiles)
+            } else {
+                switch Phase5ModelFilesRust.validate(kind: 2, directory: directory.path) {
+                case .valid:
+                    let loaded = try Self.loadComponents(directory)
+                    self.directory = directory
+                    self.feelings = loaded.feelings
+                    self.maxTokens = loaded.maxTokens
+                    self.tokenizer = loaded.tokenizer
+                    RustCoreActivity.recordRust(.modelFiles)
+                    return
+                case .invalid(let reason):
+                    throw FeelingTokenizer.LoadError.malformed(reason)
+                case .delegate:
+                    break
+                case .kernelFailure:
+                    RustCoreActivity.recordFallback(.modelFiles)
+                }
+            }
+        }
+        #endif
+        let loaded = try Self.loadComponents(directory)
+        self.directory = directory
+        self.feelings = loaded.feelings
+        self.maxTokens = loaded.maxTokens
+        self.tokenizer = loaded.tokenizer
+    }
+
+    static func loadComponents(_ directory: URL) throws -> (feelings: [OllamaSpeechEmotion], maxTokens: Int, tokenizer: FeelingTokenizer) {
         struct Description: Decodable { let feelings: [String]; let max_tokens: Int? }
         let description = try JSONDecoder().decode(Description.self, from: Data(contentsOf: directory.appendingPathComponent("feelings.json")))
         let feelings = description.feelings.compactMap(OllamaSpeechEmotion.init(rawValue:))
         guard feelings.count == description.feelings.count, !feelings.isEmpty else {
             throw FeelingTokenizer.LoadError.malformed("feelings.json names a feeling Castor does not know")
         }
-        self.directory = directory
-        self.feelings = feelings
-        maxTokens = description.max_tokens ?? 128
-        tokenizer = try FeelingTokenizer(tokenizerJSON: Data(contentsOf: directory.appendingPathComponent("tokenizer.json")))
+        let tokenizer = try FeelingTokenizer(tokenizerJSON: Data(contentsOf: directory.appendingPathComponent("tokenizer.json")))
+        return (feelings, description.max_tokens ?? 128, tokenizer)
     }
 
     public func url(_ name: String) -> URL { directory.appendingPathComponent(name) }

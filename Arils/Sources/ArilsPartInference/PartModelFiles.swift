@@ -1,3 +1,4 @@
+import ArilsCore
 import Foundation
 #if canImport(Darwin)
 import Darwin
@@ -20,7 +21,34 @@ public struct PartModelFiles: Sendable {
     public let directory: URL
     public let description: PartModelDescription
 
-    public init(directory: URL) throws {
+    public init(directory: URL, backend: CoreBackend = .automatic) throws {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.modelFiles) {
+            if rustPhase5ShouldFail(.modelFiles) {
+                RustCoreActivity.recordFallback(.modelFiles)
+            } else {
+                switch Phase5ModelFilesRust.validate(kind: 0, directory: directory.path) {
+                case .valid:
+                    let description = try Self.loadDescriptionSwift(directory)
+                    self.directory = directory
+                    self.description = description
+                    RustCoreActivity.recordRust(.modelFiles)
+                    return
+                case .invalid(let reason):
+                    throw PartModelDescription.DescriptionError.unsupported(reason)
+                case .delegate:
+                    break
+                case .kernelFailure:
+                    RustCoreActivity.recordFallback(.modelFiles)
+                }
+            }
+        }
+        #endif
+        self.directory = directory
+        self.description = try Self.loadDescriptionSwift(directory)
+    }
+
+    static func loadDescriptionSwift(_ directory: URL) throws -> PartModelDescription {
         let file = directory.appendingPathComponent(Self.descriptionFile)
         let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.intValue ?? 0
         guard size > 0, size <= 1_048_576 else {
@@ -28,8 +56,7 @@ public struct PartModelFiles: Sendable {
         }
         let description = try JSONDecoder().decode(PartModelDescription.self, from: Data(contentsOf: file))
         try description.validate()
-        self.directory = directory
-        self.description = description
+        return description
     }
 
     public func url(_ name: String) -> URL { directory.appendingPathComponent(name) }
@@ -83,9 +110,41 @@ public struct PartModelFiles: Sendable {
     /// The first folder with a readable description and the models for
     /// `runtime`, or nil.
     public static func locate(runtime: Runtime = .platformDefault,
-                              environment: [String: String] = ProcessInfo.processInfo.environment) -> PartModelFiles? {
-        for directory in searchDirectories(environment: environment) {
-            guard let files = try? PartModelFiles(directory: directory) else { continue }
+                              environment: [String: String] = ProcessInfo.processInfo.environment,
+                              backend: CoreBackend = .automatic) -> PartModelFiles? {
+        locate(candidates: searchDirectories(environment: environment), runtime: runtime, backend: backend)
+    }
+
+    static func locate(candidates: [URL], runtime: Runtime, backend: CoreBackend = .automatic) -> PartModelFiles? {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.modelFiles) {
+            if rustPhase5ShouldFail(.modelFiles) {
+                RustCoreActivity.recordFallback(.modelFiles)
+            } else {
+                let code: UInt8 = switch runtime { case .coreML: 0; case .onnx: 1 }
+                switch Phase5ModelFilesRust.locate(kind: 0, candidates: candidates.map(\.path), runtime: code) {
+                case .found(let index):
+                    if let files = try? PartModelFiles(directory: candidates[index], backend: .swift) {
+                        RustCoreActivity.recordRust(.modelFiles)
+                        return files
+                    }
+                    RustCoreActivity.recordRust(.modelFiles)
+                    return locateSwift(candidates: candidates, runtime: runtime)
+                case .none:
+                    RustCoreActivity.recordRust(.modelFiles)
+                    return nil
+                case .kernelFailure:
+                    RustCoreActivity.recordFallback(.modelFiles)
+                }
+            }
+        }
+        #endif
+        return locateSwift(candidates: candidates, runtime: runtime)
+    }
+
+    private static func locateSwift(candidates: [URL], runtime: Runtime) -> PartModelFiles? {
+        for directory in candidates {
+            guard let files = try? PartModelFiles(directory: directory, backend: .swift) else { continue }
             switch runtime {
             case .coreML: if files.hasCoreMLModels { return files }
             case .onnx: if files.onnxModels != nil { return files }

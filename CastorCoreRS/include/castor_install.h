@@ -210,6 +210,21 @@ int32_t castor_install_flow_retire(CastorInstallHandle *handle, uint8_t lock_hel
                                    const uint8_t *request, size_t request_length,
                                    uint8_t **out_blob, size_t *out_length);
 
+/* B-6 model files (ABI 24). Swift reads environment variables and passes
+   candidate folders. validate returns a CMDV v1 blob: magic/version + u8
+   outcome (0 valid, 1 invalid + u32 UTF-8 reason length + reason text, 2 let
+   Swift reproduce exact read/JSON-decoding errors). locate returns a CMLC v1
+   blob: magic/version + u8 found + (if found) u32 index into the candidate
+   array. kind: 0 parts.json, 1 depth.json, 2 feelings.json; runtime: 0 Core ML,
+   1 ONNX. Non-zero statuses are Rust-side kernel failures (Swift records one
+   fallback and uses its Swift implementation). */
+int32_t castor_install_models_validate(uint8_t kind, const uint8_t *directory,
+                                       size_t directory_length,
+                                       uint8_t **out_blob, size_t *out_length);
+int32_t castor_install_models_locate(uint8_t kind, const uint8_t *candidates,
+                                     size_t candidates_length, uint8_t runtime,
+                                     uint8_t **out_blob, size_t *out_length);
+
 #ifdef __cplusplus
 }
 #endif

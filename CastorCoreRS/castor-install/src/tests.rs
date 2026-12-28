@@ -2048,3 +2048,218 @@ fn layout_retire_flow_trashes_verified_versions_receipt_and_meta_only() {
     }
     std::fs::remove_dir_all(&base).unwrap();
 }
+
+// ----------------------------------------------------- B-6 model files ---
+
+use crate::models::{self, ModelOutcome};
+
+const VALID_PARTS: &str = r#"{
+  "format": 1, "name": "parts", "version": "1.0",
+  "canvasLongSide": 1024, "canvasMultiple": 64,
+  "body": {"model":"PartsBody.mlmodelc","onnx":"PartsBody.onnx","input":"image","output":"masks","height":256,"width":256,"tags":["head","face"],"cropThreshold":0.5},
+  "head": {"model":"PartsHead.mlmodelc","onnx":"PartsHead.onnx","input":"image","output":"masks","height":256,"width":256,"tags":["hair"]},
+  "refiner": {"model":"PartsRefiner.mlmodelc","onnx":"PartsRefiner.onnx","input":"image","output":"masks","tile":64,"overlap":8,"factor":1.5,"cull":0.1},
+  "drawOrder": ["head","face","hair"]
+}"#;
+
+const VALID_DEPTH: &str = r#"{
+  "format": 1, "name": "depth", "version": "1.0", "precision": "float32",
+  "model": "PartsDepth.mlmodelc", "onnx": "PartsDepth.onnx",
+  "input": "image", "output": "depth", "height": 256, "width": 256,
+  "inputTags": ["head","face","hair"], "depthTags": ["face","hair"],
+  "fixed": {"face": 0.5, "hair": 0.25}
+}"#;
+
+fn model_dir(label: &str, files: &[(&str, &[u8])]) -> std::path::PathBuf {
+    let dir = unique_temp_dir(label);
+    for (name, data) in files {
+        std::fs::write(dir.join(name), data).unwrap();
+    }
+    dir
+}
+
+fn parts_outcome(json: &str) -> ModelOutcome {
+    let dir = model_dir("parts-outcome", &[("parts.json", json.as_bytes())]);
+    let outcome = models::validate_parts_file(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    outcome
+}
+
+fn depth_outcome(json: &str) -> ModelOutcome {
+    let dir = model_dir("depth-outcome", &[("depth.json", json.as_bytes())]);
+    let outcome = models::validate_depth_file(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    outcome
+}
+
+fn feelings_outcome(json: &[u8]) -> ModelOutcome {
+    let dir = model_dir("feelings-outcome", &[("feelings.json", json)]);
+    let outcome = models::validate_feelings_file(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    outcome
+}
+
+#[test]
+fn model_files_parts_accepts_valid_and_refuses_every_malformed_shape() {
+    assert_eq!(parts_outcome(VALID_PARTS), ModelOutcome::Valid);
+    let with_unknown = VALID_PARTS.replace("\"format\": 1,", "\"format\": 1, \"extra\": [1,2,3],");
+    assert_eq!(parts_outcome(&with_unknown), ModelOutcome::Valid);
+    let with_null_precision = VALID_PARTS.replace("\"name\": \"parts\",", "\"name\": \"parts\", \"precision\": null,");
+    assert_eq!(parts_outcome(&with_null_precision), ModelOutcome::Valid);
+
+    // Missing, empty and oversized files.
+    let empty = model_dir("parts-empty", &[]);
+    assert_eq!(models::validate_parts_file(&empty).unwrap(), ModelOutcome::Invalid("missing or oversized".into()));
+    std::fs::write(empty.join("parts.json"), b"").unwrap();
+    assert_eq!(models::validate_parts_file(&empty).unwrap(), ModelOutcome::Invalid("missing or oversized".into()));
+    std::fs::write(empty.join("parts.json"), vec![b' '; 1_048_577]).unwrap();
+    assert_eq!(models::validate_parts_file(&empty).unwrap(), ModelOutcome::Invalid("missing or oversized".into()));
+    std::fs::remove_dir_all(&empty).unwrap();
+
+    // Decode/parse failures delegate to Swift's exact DecodingError.
+    for broken in ["{", "[]", "{\"format\":1}", &VALID_PARTS.replace("\"format\": 1", "\"format\": \"1\"")] {
+        assert_eq!(parts_outcome(broken), ModelOutcome::Delegate, "{broken}");
+    }
+    for (label, json, reason) in [
+        ("format 2", VALID_PARTS.replace("\"format\": 1", "\"format\": 2"), "format 2"),
+        ("canvas low", VALID_PARTS.replace("1024", "255"), "canvas size"),
+        ("canvas high", VALID_PARTS.replace("1024", "4097"), "canvas size"),
+        ("multiple low", VALID_PARTS.replace("\"canvasMultiple\": 64", "\"canvasMultiple\": 0"), "canvas size"),
+        ("multiple high", VALID_PARTS.replace("\"canvasMultiple\": 64", "\"canvasMultiple\": 257"), "canvas size"),
+        ("body height", VALID_PARTS.replace("\"height\":256", "\"height\":15"), "student size"),
+        ("head width", VALID_PARTS.replacen("\"width\":256", "\"width\":2049", 2).replacen("\"width\":256", "\"width\":2049", 1), "student size"),
+        ("empty tags", VALID_PARTS.replace("\"tags\":[\"hair\"]", "\"tags\":[]"), "student size"),
+        ("no head tag", VALID_PARTS.replace("\"tags\":[\"head\",\"face\"]", "\"tags\":[\"face\"]"), "no head part in the body pass"),
+        ("tile low", VALID_PARTS.replace("\"tile\":64", "\"tile\":15"), "refiner tiles"),
+        ("tile high", VALID_PARTS.replace("\"tile\":64", "\"tile\":1025"), "refiner tiles"),
+        ("overlap zero", VALID_PARTS.replace("\"overlap\":8", "\"overlap\":0"), "refiner tiles"),
+        ("overlap half", VALID_PARTS.replace("\"overlap\":8", "\"overlap\":32"), "refiner tiles"),
+        ("factor low", VALID_PARTS.replace("\"factor\":1.5", "\"factor\":0.9"), "refiner tiles"),
+        ("factor NaN literal", VALID_PARTS.replace("\"factor\":1.5", "\"factor\":NaN"), ""),
+        ("duplicate body tag", VALID_PARTS.replace("\"tags\":[\"head\",\"face\"]", "\"tags\":[\"head\",\"face\",\"face\"]"), "repeated part names"),
+        ("duplicate cross tag", VALID_PARTS.replace("\"tags\":[\"hair\"]", "\"tags\":[\"head\"]"), "repeated part names"),
+        ("draw order duplicate", VALID_PARTS.replace("\"drawOrder\": [\"head\",\"face\",\"hair\"]", "\"drawOrder\": [\"head\",\"head\"]"), "draw order"),
+        ("draw order unknown", VALID_PARTS.replace("\"drawOrder\": [\"head\",\"face\",\"hair\"]", "\"drawOrder\": [\"head\",\"unknown\"]"), "draw order"),
+        ("empty model name", VALID_PARTS.replace("PartsBody.mlmodelc", ""), "model file name"),
+        ("slash model name", VALID_PARTS.replace("PartsBody.mlmodelc", "dir/PartsBody.mlmodelc"), "model file name"),
+        ("backslash model name", VALID_PARTS.replace("PartsBody.onnx", "dir\\\\PartsBody.onnx"), "model file name"),
+        ("dotdot model name", VALID_PARTS.replace("PartsRefiner.mlmodelc", "../PartsRefiner.mlmodelc"), "model file name"),
+        ("colon model name", VALID_PARTS.replace("PartsRefiner.onnx", "c:PartsRefiner.onnx"), "model file name"),
+        ("fractional int", VALID_PARTS.replace("\"height\":256", "\"height\":256.5"), ""),
+        ("bool format", VALID_PARTS.replace("\"format\": 1", "\"format\": true"), ""),
+        ("missing name", VALID_PARTS.replace("\"name\": \"parts\",", ""), ""),
+        ("tags wrong type", VALID_PARTS.replace("\"tags\":[\"hair\"]", "\"tags\":\"hair\""), ""),
+    ] {
+        let outcome = parts_outcome(&json);
+        if reason.is_empty() {
+            assert_eq!(outcome, ModelOutcome::Delegate, "{label}");
+        } else {
+            assert_eq!(outcome, ModelOutcome::Invalid(reason.to_string()), "{label}");
+        }
+    }
+}
+
+#[test]
+fn model_files_depth_accepts_valid_and_refuses_every_malformed_shape() {
+    assert_eq!(depth_outcome(VALID_DEPTH), ModelOutcome::Valid);
+    assert_eq!(depth_outcome(&VALID_DEPTH.replace(",\n  \"fixed\": {\"face\": 0.5, \"hair\": 0.25}", "")), ModelOutcome::Valid);
+    assert_eq!(depth_outcome(&VALID_DEPTH.replace(",\n  \"fixed\": {\"face\": 0.5, \"hair\": 0.25}", ",\n  \"fixed\": null")), ModelOutcome::Valid);
+    assert_eq!(depth_outcome(&VALID_DEPTH.replace(",\n  \"fixed\": {\"face\": 0.5, \"hair\": 0.25}", ",\n  \"fixed\": {}")), ModelOutcome::Valid);
+    assert_eq!(depth_outcome(&VALID_DEPTH.replace("\"format\": 1,", "\"format\": 1, \"extra\": true,")), ModelOutcome::Valid);
+
+    let empty = model_dir("depth-empty", &[]);
+    assert_eq!(models::validate_depth_file(&empty).unwrap(), ModelOutcome::Invalid("depth.json missing or oversized".into()));
+    std::fs::write(empty.join("depth.json"), b"").unwrap();
+    assert_eq!(models::validate_depth_file(&empty).unwrap(), ModelOutcome::Invalid("depth.json missing or oversized".into()));
+    std::fs::write(empty.join("depth.json"), vec![b' '; 1_048_577]).unwrap();
+    assert_eq!(models::validate_depth_file(&empty).unwrap(), ModelOutcome::Invalid("depth.json missing or oversized".into()));
+    std::fs::remove_dir_all(&empty).unwrap();
+
+    for broken in ["{", "[]", &VALID_DEPTH.replace("\"height\": 256", "\"height\": \"256\"")] {
+        assert_eq!(depth_outcome(broken), ModelOutcome::Delegate, "{broken}");
+    }
+    for (label, json, reason) in [
+        ("format 2", VALID_DEPTH.replace("\"format\": 1", "\"format\": 2"), "depth format 2"),
+        ("height low", VALID_DEPTH.replace("\"height\": 256", "\"height\": 15"), "depth model shape"),
+        ("width high", VALID_DEPTH.replace("\"width\": 256", "\"width\": 2049"), "depth model shape"),
+        ("empty input tags", VALID_DEPTH.replace("\"inputTags\": [\"head\",\"face\",\"hair\"]", "\"inputTags\": []"), "depth model shape"),
+        ("empty depth tags", VALID_DEPTH.replace("\"depthTags\": [\"face\",\"hair\"]", "\"depthTags\": []"), "depth model shape"),
+        ("duplicate input tag", VALID_DEPTH.replace("\"inputTags\": [\"head\",\"face\",\"hair\"]", "\"inputTags\": [\"head\",\"head\"]"), "depth model shape"),
+        ("duplicate depth tag", VALID_DEPTH.replace("\"depthTags\": [\"face\",\"hair\"]", "\"depthTags\": [\"face\",\"face\"]"), "depth model shape"),
+        ("depth not subset", VALID_DEPTH.replace("\"depthTags\": [\"face\",\"hair\"]", "\"depthTags\": [\"face\",\"unknown\"]"), "depth model shape"),
+        ("empty model", VALID_DEPTH.replace("PartsDepth.mlmodelc", ""), "model file name"),
+        ("slash onnx", VALID_DEPTH.replace("PartsDepth.onnx", "sub/PartsDepth.onnx"), "model file name"),
+        ("dotdot model", VALID_DEPTH.replace("PartsDepth.mlmodelc", "a..b"), "model file name"),
+        ("colon onnx", VALID_DEPTH.replace("PartsDepth.onnx", "C:PartsDepth.onnx"), "model file name"),
+        ("fixed high", VALID_DEPTH.replace("\"face\": 0.5", "\"face\": 1.1"), "fixed depths"),
+        ("fixed low", VALID_DEPTH.replace("\"hair\": 0.25", "\"hair\": -0.1"), "fixed depths"),
+        ("fixed wrong type", VALID_DEPTH.replace("\"face\": 0.5", "\"face\": \"0.5\""), ""),
+        ("inputTags wrong type", VALID_DEPTH.replace("\"inputTags\": [\"head\",\"face\",\"hair\"]", "\"inputTags\": \"head\""), ""),
+        ("non-integral height", VALID_DEPTH.replace("\"height\": 256", "\"height\": 256.5"), ""),
+    ] {
+        let outcome = depth_outcome(&json);
+        if reason.is_empty() {
+            assert_eq!(outcome, ModelOutcome::Delegate, "{label}");
+        } else {
+            assert_eq!(outcome, ModelOutcome::Invalid(reason.to_string()), "{label}");
+        }
+    }
+}
+
+#[test]
+fn model_files_feelings_validate_rules_and_locate_order() {
+    assert_eq!(feelings_outcome(br#"{"feelings":["neutral","happy"]}"#), ModelOutcome::Valid);
+    assert_eq!(feelings_outcome(br#"{"feelings":["neutral"],"max_tokens":null}"#), ModelOutcome::Valid);
+    assert_eq!(feelings_outcome(br#"{"feelings":["neutral"],"max_tokens":-5,"extra":1}"#), ModelOutcome::Valid);
+    assert_eq!(feelings_outcome(br#"{"feelings":["happy","happy"]}"#), ModelOutcome::Valid);
+    for (json, outcome) in [
+        (&br#"{}"#[..], ModelOutcome::Delegate),
+        (&br#"{"feelings":[]}"#[..], ModelOutcome::Invalid("feelings.json names a feeling Castor does not know".into())),
+        (&br#"{"feelings":["grumpy"]}"#[..], ModelOutcome::Invalid("feelings.json names a feeling Castor does not know".into())),
+        (&br#"{"feelings":["happy","grumpy"]}"#[..], ModelOutcome::Invalid("feelings.json names a feeling Castor does not know".into())),
+        (&br#"{"feelings":["happy"]"#[..], ModelOutcome::Delegate),
+        (&br#"{"feelings":[1]}"#[..], ModelOutcome::Delegate),
+        (&br#"{"feelings":"happy"}"#[..], ModelOutcome::Delegate),
+        (&br#"{"feelings":["happy"],"max_tokens":"128"}"#[..], ModelOutcome::Delegate),
+        (&br#"{"feelings":["happy"],"max_tokens":1.5}"#[..], ModelOutcome::Delegate),
+        (&br#"{"feelings":["happy"],"max_tokens":true}"#[..], ModelOutcome::Delegate),
+        (b"" as &[u8], ModelOutcome::Delegate),
+        (&br#"{"feelings":["happy"],}"#[..], ModelOutcome::Valid),
+    ] {
+        assert_eq!(feelings_outcome(json), outcome, "{}", String::from_utf8_lossy(json));
+    }
+    // Locate skips missing/invalid descriptions and checks model files by runtime.
+    let base = unique_temp_dir("model-locate");
+    let first = base.join("first");
+    std::fs::create_dir_all(&first).unwrap();
+    let second = base.join("second");
+    std::fs::create_dir_all(&second).unwrap();
+    // Second has a valid parts description only for core ML (onnx files absent).
+    std::fs::write(second.join("parts.json"), VALID_PARTS).unwrap();
+    let third = base.join("third");
+    std::fs::create_dir_all(&third).unwrap();
+    std::fs::write(third.join("parts.json"), VALID_PARTS).unwrap();
+    for name in ["PartsBody.mlmodelc", "PartsHead.mlmodelc", "PartsRefiner.mlmodelc"] {
+        std::fs::create_dir_all(third.join(name)).unwrap();
+    }
+    let candidates = vec![first.clone(), second.clone(), third.clone()];
+    assert_eq!(models::locate_parts(&candidates, 0).unwrap(), Some(2));
+    // Add onnx files to second: it becomes the first ONNX match.
+    for name in ["PartsBody.onnx", "PartsHead.onnx", "PartsRefiner.onnx"] {
+        std::fs::write(second.join(name), b"onnx").unwrap();
+    }
+    assert_eq!(models::locate_parts(&candidates, 1).unwrap(), Some(1));
+    assert_eq!(models::locate_parts(&[first.clone()], 0).unwrap(), None);
+    // Depth locate checks the single model file for the runtime.
+    std::fs::write(second.join("depth.json"), VALID_DEPTH).unwrap();
+    std::fs::create_dir_all(second.join("PartsDepth.mlmodelc")).unwrap();
+    assert_eq!(models::locate_depth(&candidates, 0).unwrap(), Some(1));
+    assert_eq!(models::locate_depth(&candidates, 1).unwrap(), None);
+    std::fs::write(second.join("PartsDepth.onnx"), b"onnx").unwrap();
+    assert_eq!(models::locate_depth(&candidates, 1).unwrap(), Some(1));
+    // Feelings locate skips an invalid first folder and picks the next.
+    std::fs::write(first.join("feelings.json"), br#"{"feelings":["nope"]}"#).unwrap();
+    std::fs::write(second.join("feelings.json"), br#"{"feelings":["happy"]}"#).unwrap();
+    assert_eq!(models::locate_feelings(&candidates).unwrap(), Some(1));
+    std::fs::remove_dir_all(&base).unwrap();
+}

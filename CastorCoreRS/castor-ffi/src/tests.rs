@@ -194,7 +194,7 @@ fn minimal_rig_blob() -> Vec<u8> {
 
 #[test]
 fn abi_version_is_twenty() {
-    assert_eq!(unsafe { castor_core_abi_version() }, 23);
+    assert_eq!(unsafe { castor_core_abi_version() }, 24);
 }
 
 #[test]
@@ -6674,6 +6674,138 @@ fn phase5_install_b5_layout_ffi_links_selection_and_retire() {
         let broken = b"{}";
         assert_eq!(
             install::castor_install_layout_link(broken.as_ptr(), broken.len()),
+            CASTOR_INVALID_ARGUMENT
+        );
+    }
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn phase5_install_b6_model_files_ffi_validate_and_locate() {
+    let base = std::env::temp_dir().join(format!(
+        "castor-ffi-models-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    let good = base.join("good");
+    let bad = base.join("bad");
+    std::fs::create_dir_all(&good).unwrap();
+    std::fs::create_dir_all(&bad).unwrap();
+    let parts = r#"{
+      "format": 1, "name": "p", "version": "1",
+      "canvasLongSide": 1024, "canvasMultiple": 64,
+      "body": {"model":"Body.mlmodelc","onnx":"Body.onnx","input":"i","output":"o","height":256,"width":256,"tags":["head","face"]},
+      "head": {"model":"Head.mlmodelc","onnx":"Head.onnx","input":"i","output":"o","height":256,"width":256,"tags":["hair"]},
+      "refiner": {"model":"Refiner.mlmodelc","onnx":"Refiner.onnx","input":"i","output":"o","tile":64,"overlap":8,"factor":1.5,"cull":0.1},
+      "drawOrder": ["head","face","hair"]
+    }"#;
+    std::fs::write(good.join("parts.json"), parts).unwrap();
+    for name in ["Body.mlmodelc", "Head.mlmodelc", "Refiner.mlmodelc"] {
+        std::fs::create_dir_all(good.join(name)).unwrap();
+    }
+    let depth = r#"{
+      "format": 1, "name": "d", "version": "1", "model": "Depth.mlmodelc", "onnx": "Depth.onnx",
+      "input": "i", "output": "o", "height": 256, "width": 256,
+      "inputTags": ["head","face"], "depthTags": ["face"]
+    }"#;
+    std::fs::write(good.join("depth.json"), depth).unwrap();
+    std::fs::create_dir_all(good.join("Depth.mlmodelc")).unwrap();
+    std::fs::write(good.join("feelings.json"), br#"{"feelings":["neutral","happy"],"max_tokens":64}"#).unwrap();
+    std::fs::write(bad.join("parts.json"), parts.replace("\"format\": 1", "\"format\": 2")).unwrap();
+    std::fs::write(bad.join("feelings.json"), br#"{"feelings":["nope"]}"#).unwrap();
+    std::fs::write(bad.join("depth.json"), b"{").unwrap();
+    let good_text = good.to_string_lossy().into_owned();
+    let bad_text = bad.to_string_lossy().into_owned();
+    unsafe {
+        let mut blob: *mut u8 = std::ptr::null_mut();
+        let mut length = 0usize;
+        // Validate good parts -> CMDV valid.
+        assert_eq!(
+            install::castor_install_models_validate(0, good_text.as_ptr(), good_text.len(), &mut blob, &mut length),
+            CASTOR_OK
+        );
+        let bytes = std::slice::from_raw_parts(blob, length);
+        assert_eq!(&bytes[0..4], b"CMDV");
+        assert_eq!(bytes[8], 0);
+        install::castor_install_result_free(blob, length);
+        // Invalid parts carries the Swift reason text.
+        assert_eq!(
+            install::castor_install_models_validate(0, bad_text.as_ptr(), bad_text.len(), &mut blob, &mut length),
+            CASTOR_OK
+        );
+        let bytes = std::slice::from_raw_parts(blob, length);
+        assert_eq!(bytes[8], 1);
+        let reason_len = u32::from_le_bytes(bytes[9..13].try_into().unwrap()) as usize;
+        assert_eq!(&bytes[13..13 + reason_len], b"format 2");
+        install::castor_install_result_free(blob, length);
+        // Malformed depth JSON delegates.
+        assert_eq!(
+            install::castor_install_models_validate(1, bad_text.as_ptr(), bad_text.len(), &mut blob, &mut length),
+            CASTOR_OK
+        );
+        let bytes = std::slice::from_raw_parts(blob, length);
+        assert_eq!(bytes[8], 2);
+        install::castor_install_result_free(blob, length);
+        // Good depth and feelings validate.
+        assert_eq!(
+            install::castor_install_models_validate(1, good_text.as_ptr(), good_text.len(), &mut blob, &mut length),
+            CASTOR_OK
+        );
+        assert_eq!(std::slice::from_raw_parts(blob, length)[8], 0);
+        install::castor_install_result_free(blob, length);
+        assert_eq!(
+            install::castor_install_models_validate(2, good_text.as_ptr(), good_text.len(), &mut blob, &mut length),
+            CASTOR_OK
+        );
+        assert_eq!(std::slice::from_raw_parts(blob, length)[8], 0);
+        install::castor_install_result_free(blob, length);
+        assert_eq!(
+            install::castor_install_models_validate(2, bad_text.as_ptr(), bad_text.len(), &mut blob, &mut length),
+            CASTOR_OK
+        );
+        let bytes = std::slice::from_raw_parts(blob, length);
+        assert_eq!(bytes[8], 1);
+        install::castor_install_result_free(blob, length);
+        // Locate skips the invalid first candidate, then finds good.
+        let candidates = format!("[\"{}\",\"{}\"]", bad_text, good_text);
+        assert_eq!(
+            install::castor_install_models_locate(0, candidates.as_ptr(), candidates.len(), 0, &mut blob, &mut length),
+            CASTOR_OK
+        );
+        let bytes = std::slice::from_raw_parts(blob, length);
+        assert_eq!(&bytes[0..4], b"CMLC");
+        assert_eq!(bytes[8], 1);
+        assert_eq!(u32::from_le_bytes(bytes[9..13].try_into().unwrap()), 1);
+        install::castor_install_result_free(blob, length);
+        // ONNX runtime has no model files in good -> none.
+        assert_eq!(
+            install::castor_install_models_locate(0, candidates.as_ptr(), candidates.len(), 1, &mut blob, &mut length),
+            CASTOR_OK
+        );
+        let bytes = std::slice::from_raw_parts(blob, length);
+        assert_eq!(bytes[8], 0);
+        install::castor_install_result_free(blob, length);
+        // Feelings locate skips invalid feelings.
+        assert_eq!(
+            install::castor_install_models_locate(2, candidates.as_ptr(), candidates.len(), 0, &mut blob, &mut length),
+            CASTOR_OK
+        );
+        let bytes = std::slice::from_raw_parts(blob, length);
+        assert_eq!(bytes[8], 1);
+        assert_eq!(u32::from_le_bytes(bytes[9..13].try_into().unwrap()), 1);
+        install::castor_install_result_free(blob, length);
+        // Bad kind / candidates / null outputs are invalid arguments.
+        assert_eq!(
+            install::castor_install_models_validate(9, good_text.as_ptr(), good_text.len(), &mut blob, &mut length),
+            CASTOR_INVALID_ARGUMENT
+        );
+        let broken = b"{}";
+        assert_eq!(
+            install::castor_install_models_locate(0, broken.as_ptr(), broken.len(), 0, &mut blob, &mut length),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            install::castor_install_models_validate(0, good_text.as_ptr(), good_text.len(), std::ptr::null_mut(), &mut length),
             CASTOR_INVALID_ARGUMENT
         );
     }

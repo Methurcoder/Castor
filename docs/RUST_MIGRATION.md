@@ -62,7 +62,7 @@ OS 固有の薄いアダプタを残して、段階的に Rust へ移す。11/11
 | C の窓口 | `CastorCoreRS/castor-ffi` だけが静的ライブラリ（`castor_core`）。全部の C 関数をここに置き、アプリに Rust の標準ライブラリが1つだけ入るようにする |
 | C の取り決め（ヘッダー） | `CastorCoreRS/include/*.h`（`castor_core.h` がまとめ）。`scripts/build-castor-core-rs.py` が `Arils/Sources/CCastorCore/` へ写す |
 | SwiftPM の C ターゲット | `Arils` パッケージの `CCastorCore`。`CASTOR_RUST_CORE=1` のとき（または静的ライブラリが置いてあり `CASTOR_RUST_CORE` 未設定のとき）存在し、`CASTOR_RUST_CORE=0` で外せる。`CastorDesktop` は Arils の product として使う。Xcode（Mac アプリ）は変数を設定しないので、置いてある静的ライブラリをリンクする |
-| 切り替え | `ArilsCore` の `CoreBackend`（`.automatic` / `.swift` / `.rust`）と `CoreModule`。`.automatic` は `CoreModule.rustByDefault` に入っているモジュールだけ Rust（フェーズ4で6件足して40件、うち Rust 既定は全40件。フェーズ5で19件を足し、全59件。A-1〜A-9 と B-1〜B-5 を追加して既定は54件、B-6・C の5件は既定オフのまま）。`.swift` は常に Swift、`.rust` は常に Rust。Debug と `-DCASTOR_RUST_COMPARE` の Release だけ `CASTOR_RUST_MODULES` で既定を置き換えられる（空文字なら全部オフ）。通常の Release とアプリは環境を読まない |
+| 切り替え | `ArilsCore` の `CoreBackend`（`.automatic` / `.swift` / `.rust`）と `CoreModule`。`.automatic` は `CoreModule.rustByDefault` に入っているモジュールだけ Rust（フェーズ4で6件足して40件、うち Rust 既定は全40件。フェーズ5で19件を足し、全59件。A-1〜A-9 と B-1〜B-6 を追加して既定は55件、C の4件は既定オフのまま）。`.swift` は常に Swift、`.rust` は常に Rust。Debug と `-DCASTOR_RUST_COMPARE` の Release だけ `CASTOR_RUST_MODULES` で既定を置き換えられる（空文字なら全部オフ）。通常の Release とアプリは環境を読まない |
 | Swift の包み | 今の Swift ファイルの中。Rust がエラーを返したら Swift 版へ切り替えて続け、状態を持つもの（モーション、描画）は切り替えをログに残す |
 | Rust 単体のテスト | 各 crate の `tests` と `castor-ffi` の `#[cfg(test)]`。Swift 版で作った正解データ（golden）と比べる |
 | 同じ出力のテスト | 各 Swift テストターゲットの中。`#if CASTOR_RUST_CORE` のときだけ動く。不一致は `withKnownIssue` で理由を付けて残す |
@@ -1427,6 +1427,52 @@ Swift は URLSession 相当のダウンロード、展開コールバック、st
   `Phase5InstallLayoutTests` 5 件（リンク交換・削除・占有・未選択・記録不正、legacy の規則、
   selectedRoot、引っ越しと空フォルダー掃除、Trash エラーの伝播、活動回数と Debug フック）が
   Debug `=1` で成功。静的検査 32 passed。
+
+### フェーズ5 B-6 modelFiles（2026-12-29）
+
+モデルの場所探しと説明ファイルの読み取り・検証を `castor-install/src/models.rs` と
+`Arils/Sources/ArilsCore/Phase5ModelFilesRust.swift` へ移した。環境変数と候補フォルダーの一覧は
+Swift が作り（`searchDirectories` は従来どおり）、Rust は渡された候補だけを読む。
+
+- **C ABI**: `castor_install_models_validate` と `_locate` を追加し、ABI を **23 から 24** に
+  上げた。`validate` は `kind`（0 parts.json、1 depth.json、2 feelings.json）と 1 つの候補フォルダーを受け、
+  `CMDV` v1 を返す（u8 結果: 0 有効、1 無効 + u32 長 + Swift と同じ理由文、2 は Swift に任せる）。
+  `locate` は候補の JSON 配列と runtime（0 Core ML、1 ONNX）を受け、`CMLC` v1（u8 見つけた +
+  u32 候補番号）を返す。状態 0 以外は Rust 側の失敗で、Swift は 1 回 `recordFallback` して
+  Swift 実装を使う。
+- **検証範囲**: `PartModelDescription.validate()` と同じ（format 1、canvas 256〜4096 / multiple 1〜256、
+  student 16〜2048 と空でない tags、body に `head`、tile 16〜1024 / overlap 1 以上かつ
+  `2*overlap < tile`、factor 1 以上の有限、cull 有限、重複なし、drawOrder、モデル名に空・`/`・`\`・
+  `..`・`:` なし）。`PartDepthDescription.validate()` と同じ（format 1、16〜2048、入力・深度タグが
+  空でなく重複なし・深度タグは入力の部分集合、モデル名、fixed は有限かつ 0〜1）。
+  `feelings.json` は `feelings` が空でなく全て既知の9感情、`max_tokens` は省略・null・整数。
+  説明ファイルは 1 MiB まで（超える・0 バイト・無しは Swift と同じ `missing or oversized`）。
+  読み取り失敗や JSON デコードの違いは Swift に返して元のエラーをそのまま出させる（fallback 0）。
+  タグの重複・部分集合の比較は文字列の完全一致で行う（Swift の Set は正準等価も同じとみなすが、
+  既存のモデル定義のタグは ASCII）。
+- **探し方**: `PartModelFiles` / `PartDepthFiles` は候補を順に見て、説明が有効で runtime のモデル
+  ファイル（`.mlmodelc` はフォルダー、`.onnx` はファイル）が全部ある最初のフォルダーを返す。
+  `FeelingModelFiles` は feelings.json が有効な最初の候補を Rust が選び、Swift が tokenizer.json を
+  読み込む（読めなければ次の候補へ）。候補の順番・receipt の読み方・環境変数の読み方は
+  `14d2755` のまま。`backend: CoreBackend = .automatic` を `PartModelFiles.init` / `locate`、
+  `PartDepthFiles.init` / `locate`、`FeelingModelFiles.init` / `locate` に足した。成功・該当なしは
+  `recordRust(.modelFiles)`、Rust の kernel 失敗だけ `recordFallback` 1 回。Debug では
+  `RustPhase5TestHooks.failNext(.modelFiles)` が 1 回失敗させる。
+
+#### B-6 の確認結果
+
+- 道具（`phase5_compare.py install`）は `modelFiles` を呼ばないため、比較による確認はできない
+  （指示書の「道具が見ていないもの」のとおり）。代わりに専用テストを追加した。
+- テスト: Rust `castor-install` 30 passed（`model_files_parts_accepts_valid_and_refuses_every_malformed_shape`
+  は 28 形状、`model_files_depth_accepts_valid_and_refuses_every_malformed_shape` は 15 形状、
+  `model_files_feelings_validate_rules_and_locate_order` は 12 形状を含む）・`castor-ffi` 59 passed。
+  Swift `ArilsPartInferenceTests/Phase5ModelFilesTests` 5 件（parts は 28 形状、depth は 16 形状の
+  Swift/Rust 比較、locate の順序と runtime、活動回数と Debug フック）と
+  `CastorCoreTests/Phase5ModelFilesTests` 4 件（feelings 17 形状、記録の相互読み、tokenizer の
+  読み込みと locate の読み飛ばし、活動回数と Debug フック）が Debug `=1` で成功。静的検査 32 passed。
+- わざと入れた間違い: 一時コピーの `models.rs` で `overlap*2 < tile` の判定を `overlap*2 > tile` に
+  緩めたところ、専用 Rust テストが「overlap half」で Valid と Invalid("refiner tiles") の不一致として
+  検出した（道具は modelFiles を見ないため、専用テストでの検出）。確認後に一時コピーを削除した。
 
 ### 未確認・注意
 

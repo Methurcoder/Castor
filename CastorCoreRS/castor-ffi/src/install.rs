@@ -20,6 +20,7 @@ use castor_install::install_flow::{self, Action, InstallFlow, PruneFlow};
 use castor_install::layout::{self, LayoutError, RetireAction, RetireState};
 use castor_install::limits::{self, InstallError, KernelError};
 use castor_install::lock::InstallLockHeld;
+use castor_install::models::{self, ModelOutcome};
 use castor_install::package;
 use castor_install::version;
 use castor_install::zip;
@@ -709,6 +710,118 @@ crate::castor_ffi! {
             Err(_) => return CASTOR_INTERNAL_ERROR,
         }
         write_raw_blob(action, out_blob, out_length)
+    }
+}
+
+fn model_outcome_blob(outcome: ModelOutcome) -> Result<Vec<u8>, KernelError> {
+    let mut body: Vec<u8> = Vec::new();
+    match outcome {
+        ModelOutcome::Valid => body.push(0),
+        ModelOutcome::Invalid(reason) => {
+            body.push(1);
+            let length = u32::try_from(reason.len()).map_err(|_| KernelError::Limit("model reason"))?;
+            body.try_reserve(4usize.checked_add(reason.len()).ok_or(KernelError::Allocation)?)
+                .map_err(|_| KernelError::Allocation)?;
+            body.extend_from_slice(&length.to_le_bytes());
+            body.extend_from_slice(reason.as_bytes());
+        }
+        ModelOutcome::Delegate => body.push(2),
+    }
+    blob_with_magic(b"CMDV", &body)
+}
+
+fn model_location_blob(index: Option<usize>) -> Result<Vec<u8>, KernelError> {
+    let mut body: Vec<u8> = Vec::new();
+    match index {
+        Some(index) => {
+            body.push(1);
+            let index = u32::try_from(index).map_err(|_| KernelError::Limit("model index"))?;
+            body.extend_from_slice(&index.to_le_bytes());
+        }
+        None => body.push(0),
+    }
+    blob_with_magic(b"CMLC", &body)
+}
+
+crate::castor_ffi! {
+    /// Validates a model description file without reading the caller's real
+    /// profile paths itself: `kind` 0 = parts.json, 1 = depth.json, 2 =
+    /// feelings.json, `directory` is one candidate folder supplied by Swift.
+    /// Returns a `CMDV` v1 blob: magic/version + u8 outcome (0 valid, 1 invalid
+    /// + u32 UTF-8 reason length + message, 2 delegate to Swift for exact read
+    /// or JSON decoding errors). Kernel failures return a non-zero status.
+    fn castor_install_models_validate(
+        kind: u8,
+        directory: *const u8,
+        directory_length: usize,
+        out_blob: *mut *mut u8,
+        out_length: *mut usize,
+    ) -> i32 {
+        if out_blob.is_null() || out_length.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let bytes = match unsafe { input_bytes(directory, directory_length) } {
+            Ok(bytes) => bytes,
+            Err(error) => return kernel_status(error),
+        };
+        let dir = match path_from_utf8(bytes) {
+            Ok(path) => path,
+            Err(error) => return kernel_status(error),
+        };
+        let outcome = match kind {
+            0 => models::validate_parts_file(&dir),
+            1 => models::validate_depth_file(&dir),
+            2 => models::validate_feelings_file(&dir),
+            _ => return CASTOR_INVALID_ARGUMENT,
+        };
+        match outcome.and_then(model_outcome_blob) {
+            Ok(blob) => write_blob(blob, out_blob, out_length),
+            Err(error) => kernel_status(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// Locates the first candidate folder with a valid description and model
+    /// files (`kind` 0 parts, 1 depth, 2 feelings; `runtime` 0 Core ML, 1 ONNX
+    /// for parts/depth). `candidates` is a JSON array of folder paths from
+    /// Swift's environment/receipt search. Returns a `CMLC` v1 blob:
+    /// magic/version + u8 found + (if found) u32 candidate index.
+    fn castor_install_models_locate(
+        kind: u8,
+        candidates: *const u8,
+        candidates_length: usize,
+        runtime: u8,
+        out_blob: *mut *mut u8,
+        out_length: *mut usize,
+    ) -> i32 {
+        if out_blob.is_null() || out_length.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let bytes = match unsafe { input_bytes(candidates, candidates_length) } {
+            Ok(bytes) => bytes,
+            Err(error) => return kernel_status(error),
+        };
+        let parsed = match models::parse_candidates_json(bytes) {
+            Ok(paths) => paths,
+            Err(error) => return kernel_status(error),
+        };
+        let result = match kind {
+            0 => models::locate_parts(&parsed, runtime),
+            1 => models::locate_depth(&parsed, runtime),
+            2 => {
+                if runtime > 1 {
+                    Err(KernelError::InvalidArgument)
+                } else {
+                    models::locate_feelings(&parsed)
+                }
+            }
+            _ => Err(KernelError::InvalidArgument),
+        };
+        match result.and_then(model_location_blob) {
+            Ok(blob) => write_blob(blob, out_blob, out_length),
+            Err(error) => kernel_status(error),
+        }
     }
 }
 
