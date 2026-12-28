@@ -20,12 +20,12 @@ final class CreationWindow {
     static var isOpen: Bool { current != nil }
 
     private static let lock = NSLock()
-    private static var queue: [(token: UUID, work: () -> Void)] = []
+    private static var queue: [(token: Foundation.UUID, work: () -> Void)] = []
     private static var draining = false
 
     /// Identifies this window instance; queued work from a closed window must
     /// not be delivered to the next one.
-    private let token = UUID()
+    private let token = Foundation.UUID()
     private var language: SettingsDisplayLanguage
     private let onCreated: (PetAsset) -> Void
     private let onSettings: () -> SettingsDisplayLanguage?
@@ -96,7 +96,7 @@ final class CreationWindow {
         url.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? url.path
     }
 
-    private static func enqueue(_ token: UUID, _ work: @escaping () -> Void) {
+    private static func enqueue(_ token: Foundation.UUID, _ work: @escaping () -> Void) {
         lock.lock(); queue.append((token, work)); lock.unlock()
     }
 
