@@ -77,6 +77,13 @@ crate::castor_ffi! {
 }
 
 crate::castor_ffi! {
+    fn castor_test_panic_on_install_flow(handle: *mut install::CastorInstallHandle) handle(handle) -> i32 {
+        let _ = handle;
+        panic!("install flow handle panic");
+    }
+}
+
+crate::castor_ffi! {
     fn castor_test_infer_work_status(work: *const infer::CastorInferWork) handle(work) -> i32 {
         let _ = work;
         crate::CASTOR_OK
@@ -187,7 +194,7 @@ fn minimal_rig_blob() -> Vec<u8> {
 
 #[test]
 fn abi_version_is_twenty() {
-    assert_eq!(unsafe { castor_core_abi_version() }, 20);
+    assert_eq!(unsafe { castor_core_abi_version() }, 21);
 }
 
 #[test]
@@ -6358,4 +6365,93 @@ fn phase5_install_b2_ffi_zip_extract_statuses_and_cleanup() {
         CASTOR_INVALID_ARGUMENT
     );
     std::fs::remove_dir_all(&base).unwrap();
+}
+
+
+#[test]
+fn phase5_install_b3_flow_handle_lock_status_and_poison() {
+    unsafe {
+        let mut handle: *mut install::CastorInstallHandle = std::ptr::null_mut();
+        assert_eq!(install::castor_install_handle_create(std::ptr::null_mut()), CASTOR_INVALID_ARGUMENT);
+        assert_eq!(install::castor_install_handle_create(&mut handle), CASTOR_OK);
+        assert!(!handle.is_null());
+
+        let request = b"{}";
+        let mut blob: *mut u8 = std::ptr::null_mut();
+        let mut length = 0usize;
+        // The OS lock flag must be 1 (Swift's castor_install_lock held).
+        assert_eq!(
+            install::castor_install_flow_install(handle, 0, request.as_ptr(), request.len(), &mut blob, &mut length),
+            CASTOR_INVALID_STATE
+        );
+        assert!(blob.is_null() && length == 0);
+        // Malformed request is a kernel argument failure, outputs untouched.
+        assert_eq!(
+            install::castor_install_flow_install(handle, 1, request.as_ptr(), request.len(), &mut blob, &mut length),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(blob.is_null() && length == 0);
+        // Null outputs are rejected before anything runs.
+        assert_eq!(
+            install::castor_install_flow_install(handle, 1, request.as_ptr(), request.len(), std::ptr::null_mut(), &mut length),
+            CASTOR_INVALID_ARGUMENT
+        );
+        // Resume without an active session reports invalid state.
+        assert_eq!(
+            install::castor_install_flow_resume(handle, 1, 0, &mut blob, &mut length),
+            CASTOR_INVALID_STATE
+        );
+        // A panic poisons the handle; destroy still frees it.
+        assert_eq!(castor_test_panic_on_install_flow(handle), CASTOR_INTERNAL_ERROR);
+        assert_eq!(
+            install::castor_install_flow_install(handle, 1, request.as_ptr(), request.len(), &mut blob, &mut length),
+            CASTOR_INTERNAL_ERROR
+        );
+        assert_eq!(install::castor_install_flow_resume(handle, 0, 0, &mut blob, &mut length), CASTOR_INTERNAL_ERROR);
+        install::castor_install_handle_free(handle);
+
+        // A real start reaches the first action as a CACT v1 blob.
+        assert_eq!(install::castor_install_handle_create(&mut handle), CASTOR_OK);
+        let base = std::env::temp_dir().join(format!("castor-ffi-flow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let root_text = base.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+        let asset = "Castor-v1-windows_x86_64.zip";
+        let url = format!("https://github.com/Methurcoder/Castor/releases/download/v1/{asset}");
+        let request = format!(
+            "{{\"root\":\"{}\",\"platform\":\"windows_x86_64\",\"component\":0,\"repair\":false,\"manifest_version\":\"v1\",\"package\":{{\"asset\":\"{}\",\"sha256\":\"{}\",\"bytes\":100,\"url\":null,\"inventory\":null,\"patch\":null}},\"release\":{{\"tag_name\":\"v1\",\"draft\":false,\"prerelease\":false,\"assets\":[{{\"name\":\"{}\",\"url\":\"{}\",\"size\":100}}]}},\"resolved_url\":\"{}\"}}",
+            root_text,
+            asset,
+            "0".repeat(64),
+            asset,
+            url,
+            url
+        )
+        .into_bytes();
+        assert_eq!(
+            install::castor_install_flow_install(handle, 1, request.as_ptr(), request.len(), &mut blob, &mut length),
+            CASTOR_OK
+        );
+        assert!(!blob.is_null() && length > 9);
+        let action = std::slice::from_raw_parts(blob, length);
+        assert_eq!(&action[0..4], b"CACT");
+        assert_eq!(action[8], 9); // Download the full archive
+        install::castor_install_result_free(blob, length);
+        // Resume with lock flag 0 is refused while the session is active.
+        let mut next: *mut u8 = std::ptr::null_mut();
+        let mut next_length = 0usize;
+        assert_eq!(
+            install::castor_install_flow_resume(handle, 0, 0, &mut next, &mut next_length),
+            CASTOR_INVALID_STATE
+        );
+        // Dropping the handle removes the stage created by the flow.
+        install::castor_install_handle_free(handle);
+        let leftovers: Vec<_> = std::fs::read_dir(&base)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(".castor-stage-"))
+            .collect();
+        assert!(leftovers.is_empty());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 }

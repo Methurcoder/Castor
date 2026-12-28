@@ -110,6 +110,61 @@ int32_t castor_install_zip_extract(const uint8_t *archive_path,
                                    const uint8_t *destination_path,
                                    size_t destination_path_length);
 
+/* Install-flow session API (ABI 21). One handle carries one active install
+   or prune session; it uses the same poison rule as other core handles
+   (a panic poisons the handle and frees its stage cleanup guard on destroy).
+   Swift holds castor_install_lock across every mutating call and passes
+   lock_held = 1. Actions are CACT v1 blobs:
+
+     magic "CACT" | u32 version (1) | u8 tag | payload
+
+   Tags (1..15): DoneInstall (u32 len + record JSON), DoneCount (u64),
+   DoneVoid, DoneSelected (u8 present + u32 len + JSON), DoneBool (u8),
+   Error (u8 kind), Cancelled, CheckCancellation, Download (u32 url len + url
+   + u32 path len + path), Extract (archive + destination paths), Stamp
+   (path), Progress (u8 code + i64 received + i64 total), ValidateZip (path +
+   platform + u8 component), Trash (path), Delegate. Error kinds: 0
+   invalidManifest, 1 integrity, 2 missingApp, 3 existing, 4 busy, 5
+   ZIPError.invalid, 6 callback error, 7 notSelected, 8 occupied. Progress
+   codes: 0 downloading, 1 verifying, 2 extracting, 3 reusing, 4 finishing,
+   5 fetch complete (Swift reports downloading(total) then verifying).
+
+   Swift resumes a flow with an event: 0 ok, 1 caller cancellation
+   (CancellationError / Task cancelled), 2 URLError.cancelled, 3
+   InstallError.downloadFailed(0), 4 other downloadFailed status, 5 other
+   URLError, 6 other callback error, 7 ZIP validation refused. */
+int32_t castor_install_handle_create(CastorInstallHandle **out_handle);
+
+/// Frees an install-flow handle even when poisoned. Dropping an active
+/// install session removes its stage folder (partial work).
+void castor_install_handle_free(CastorInstallHandle *handle);
+
+/// Starts DesktopInstaller.install from one JSON request. Returns 0 and an
+/// action blob, or a kernel status (1/2/3/4/5) on malformed input or a
+/// Rust-side failure (Swift records one fallback and restarts in Swift).
+int32_t castor_install_flow_install(CastorInstallHandle *handle, uint8_t lock_held,
+                                    const uint8_t *request, size_t request_length,
+                                    uint8_t **out_blob, size_t *out_length);
+
+/// Starts DesktopInstaller.pruneOldVersions (lock held). Emits Trash actions
+/// and ends with DoneCount; a malformed record may return a Delegate action.
+int32_t castor_install_flow_prune(CastorInstallHandle *handle, uint8_t lock_held,
+                                  const uint8_t *root, size_t root_length,
+                                  uint8_t **out_blob, size_t *out_length);
+
+/// Resumes the active install or prune flow with Swift's event code.
+int32_t castor_install_flow_resume(CastorInstallHandle *handle, uint8_t lock_held,
+                                   uint32_t event, uint8_t **out_blob,
+                                   size_t *out_length);
+
+/// Runs DesktopInstaller.uninstall (lock held). Returns a DoneVoid/Error
+/// action blob, or CASTOR_INSTALL_DELEGATE when Swift must run its own
+/// implementation to reproduce a record read/decode error without counting a
+/// fallback.
+int32_t castor_install_flow_uninstall(CastorInstallHandle *handle, uint8_t lock_held,
+                                      const uint8_t *root, size_t root_length,
+                                      uint8_t **out_blob, size_t *out_length);
+
 #ifdef __cplusplus
 }
 #endif

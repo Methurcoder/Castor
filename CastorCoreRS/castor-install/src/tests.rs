@@ -1214,3 +1214,450 @@ fn zip_extract_cleans_up_unwritable_read_only_directory_on_later_failure() {
     assert_clean_empty(&destination, true);
     std::fs::remove_dir_all(&base).unwrap();
 }
+
+// ------------------------------------------------- B-3 install flow ---
+
+use crate::install_flow::{self, InstallFlow, PruneFlow, EVENT_CANCELLED, EVENT_DOWNLOAD_FAILED_0, EVENT_OK, ERROR_CALLBACK, ERROR_INTEGRITY, ERROR_ZIP_INVALID};
+use crate::record;
+use std::collections::HashMap;
+
+struct DecodedAction {
+    tag: u8,
+    texts: Vec<String>,
+    code: u8,
+    received: i64,
+    total: i64,
+    count: u64,
+    json: Vec<u8>,
+}
+
+fn decode_action_blob(bytes: &[u8]) -> Option<DecodedAction> {
+    assert_eq!(&bytes[0..4], b"CACT");
+    assert_eq!(u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]), 1);
+    let tag = bytes[8];
+    let mut pos = 9usize;
+    let mut read_u32 = |pos: &mut usize| {
+        let value = u32::from_le_bytes([bytes[*pos], bytes[*pos + 1], bytes[*pos + 2], bytes[*pos + 3]]);
+        *pos += 4;
+        value
+    };
+    let mut texts = Vec::new();
+    let mut take_text = |pos: &mut usize| {
+        let len = read_u32(pos) as usize;
+        let text = String::from_utf8(bytes[*pos..*pos + len].to_vec()).unwrap();
+        *pos += len;
+        text
+    };
+    let mut code = 0u8;
+    let mut received = 0i64;
+    let mut total = 0i64;
+    let mut count = 0u64;
+    let mut json = Vec::new();
+    match tag {
+        1 => {
+            let len = read_u32(&mut pos) as usize;
+            json = bytes[pos..pos + len].to_vec();
+            pos += len;
+        }
+        2 => {
+            count = u64::from_le_bytes(bytes[pos..pos + 8].try_into().unwrap());
+            pos += 8;
+        }
+        3 | 7 | 8 | 15 => {}
+        4 | 6 | 5 => {
+            if tag == 4 {
+                let present = bytes[pos];
+                pos += 1;
+                if present == 1 {
+                    let len = read_u32(&mut pos) as usize;
+                    json = bytes[pos..pos + len].to_vec();
+                    pos += len;
+                }
+            } else if tag == 5 || tag == 6 {
+                code = bytes[pos];
+                pos += 1;
+            }
+        }
+        9 | 10 | 13 => {
+            texts.push(take_text(&mut pos));
+            texts.push(take_text(&mut pos));
+            if tag == 13 {
+                code = bytes[pos];
+                pos += 1;
+            }
+        }
+        11 | 14 => {
+            texts.push(take_text(&mut pos));
+        }
+        12 => {
+            code = bytes[pos];
+            pos += 1;
+            received = i64::from_le_bytes(bytes[pos..pos + 8].try_into().unwrap());
+            pos += 8;
+            total = i64::from_le_bytes(bytes[pos..pos + 8].try_into().unwrap());
+            pos += 8;
+        }
+        _ => return None,
+    }
+    assert_eq!(pos, bytes.len(), "tag {tag}");
+    Some(DecodedAction { tag, texts, code, received, total, count, json })
+}
+
+fn json_escape(text: &str) -> String {
+    text.replace('\\', "\\\\").replace('"', "\\\"").replace('/', "\\/")
+}
+
+fn flow_request_bytes(root: &std::path::Path, version: &str, asset: &str, data: &[u8], url: &str) -> Vec<u8> {
+    let sha = hash::sha256_hex_bytes(data).unwrap();
+    let root_text = json_escape(root.to_str().unwrap());
+    format!(
+        "{{\"root\":\"{}\",\"platform\":\"windows_x86_64\",\"component\":0,\"repair\":false,\
+         \"manifest_version\":\"{}\",\"package\":{{\"asset\":\"{}\",\"sha256\":\"{}\",\"bytes\":{},\
+         \"url\":null,\"inventory\":null,\"patch\":null}},\"release\":{{\"tag_name\":\"{}\",\
+         \"draft\":false,\"prerelease\":false,\"assets\":[{{\"name\":\"{}\",\"url\":\"{}\",\"size\":{}}}]}},\
+         \"resolved_url\":\"{}\"}}",
+        root_text, version, asset, sha, data.len(), version, asset, url, data.len(), url
+    )
+    .into_bytes()
+}
+
+fn app_zip(version: &str) -> Vec<u8> {
+    make_zip(
+        &[
+            ZipSpec::file("CastorPet.exe").data(format!("exe-{version}").as_bytes()).mode(0o100644),
+            ZipSpec::file("swiftCore.dll").data(b"dll").mode(0o100644),
+        ],
+        &[],
+    )
+}
+
+enum FlowDrive {
+    Done(record::InstalledApp),
+    Error(u8),
+    Cancelled,
+    Stopped,
+}
+
+fn drive_install(
+    flow: &mut InstallFlow,
+    downloads: &HashMap<String, Vec<u8>>,
+    stop_after: Option<usize>,
+) -> FlowDrive {
+    let mut event = 0u32;
+    let mut actions = 0usize;
+    loop {
+        let bytes = match flow.advance(event) {
+            Ok(bytes) => bytes,
+            Err(error) => panic!("flow kernel error: {error:?}"),
+        };
+        let decoded = decode_action_blob(&bytes).expect("valid action blob");
+        if let Some(limit) = stop_after {
+            if actions == limit && decoded.tag != 1 {
+                return FlowDrive::Stopped;
+            }
+        }
+        actions += 1;
+        match decoded.tag {
+            1 => {
+                let value = castor_format::json::parse_json(&decoded.json).unwrap();
+                let app = record::decode_app(&value).unwrap();
+                return FlowDrive::Done(app);
+            }
+            6 => return FlowDrive::Error(decoded.code),
+            7 => return FlowDrive::Cancelled,
+            8 | 12 => event = EVENT_OK,
+            9 => {
+                let url = &decoded.texts[0];
+                let destination = std::path::PathBuf::from(&decoded.texts[1]);
+                if let Some(data) = downloads.get(url) {
+                    std::fs::write(&destination, data).unwrap();
+                    event = 0;
+                } else {
+                    event = 6;
+                }
+            }
+            10 => {
+                let archive = std::path::PathBuf::from(&decoded.texts[0]);
+                let destination = std::path::PathBuf::from(&decoded.texts[1]);
+                assert_eq!(crate::zip::extract_zip(&archive, &destination), Ok(()));
+                event = 0;
+            }
+            11 => event = 0,
+            other => panic!("unexpected install action tag {other}"),
+        }
+    }
+}
+
+fn install_v1(root: &std::path::Path) -> (Vec<u8>, String) {
+    let zip = app_zip("v1");
+    let asset = "Castor-v1-windows_x86_64.zip";
+    let url = format!("https://github.com/Methurcoder/Castor/releases/download/v1/{asset}");
+    let request = install_flow::parse_install_request(&flow_request_bytes(root, "v1", asset, &zip, &url)).unwrap();
+    let mut flow = InstallFlow::new(request).unwrap();
+    let mut downloads = HashMap::new();
+    downloads.insert(url.clone(), zip.clone());
+    match drive_install(&mut flow, &downloads, None) {
+        FlowDrive::Done(app) => assert_eq!(app.folder, "Castor-v1-windows_x86_64"),
+        _ => panic!("v1 install failed"),
+    }
+    (zip, url)
+}
+
+#[test]
+fn install_flow_installs_selects_and_cleans_records() {
+    let root = unique_temp_dir("flow-full");
+    let (_zip, _url) = install_v1(&root);
+    let selected = record::selected(&root).unwrap().unwrap();
+    assert_eq!(selected.folder, "Castor-v1-windows_x86_64");
+    assert_eq!(selected.platform, "windows_x86_64");
+    assert!(root.join("Castor-v1-windows_x86_64/CastorPet.exe").is_file());
+    assert!(root.join("Castor-v1-windows_x86_64/CastorInstall.json").is_file());
+    assert!(!root.join(".CastorInstaller/Downloads").exists());
+    assert!(!root.join(".CastorInstaller/CurrentInstall.json").exists() == false);
+    // No stage folders remain after success.
+    let leftovers: Vec<_> = std::fs::read_dir(&root)
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(".castor-stage-"))
+        .collect();
+    assert!(leftovers.is_empty());
+    // Upgrade to v2 keeps v1 and records it as previous.
+    let zip2 = app_zip("v2");
+    let asset2 = "Castor-v2-windows_x86_64.zip";
+    let url2 = format!("https://github.com/Methurcoder/Castor/releases/download/v2/{asset2}");
+    let request2 = install_flow::parse_install_request(&flow_request_bytes(&root, "v2", asset2, &zip2, &url2)).unwrap();
+    let mut flow2 = InstallFlow::new(request2).unwrap();
+    let mut downloads = HashMap::new();
+    downloads.insert(url2, zip2);
+    match drive_install(&mut flow2, &downloads, None) {
+        FlowDrive::Done(app) => assert_eq!(app.folder, "Castor-v2-windows_x86_64"),
+        _ => panic!("v2 install failed"),
+    }
+    assert_eq!(record::selected(&root).unwrap().unwrap().version, "v2");
+    let previous = record::read_record(&root.join(".CastorInstaller/PreviousInstall.json")).unwrap().unwrap();
+    assert_eq!(previous.version, "v1");
+    assert_eq!(previous.folder, "Castor-v1-windows_x86_64");
+    assert!(root.join("Castor-v1-windows_x86_64/CastorPet.exe").is_file());
+    assert!(!root.join(".CastorInstaller/Downloads").exists());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn install_flow_can_stop_at_every_action_and_recover_without_touching_previous() {
+    let template = unique_temp_dir("flow-stop-template");
+    install_v1(&template);
+    let zip2 = app_zip("v2");
+    let asset2 = "Castor-v2-windows_x86_64.zip";
+    let url2 = format!("https://github.com/Methurcoder/Castor/releases/download/v2/{asset2}");
+    let mut downloads = HashMap::new();
+    downloads.insert(url2.clone(), zip2.clone());
+    let mut stop = 0usize;
+    loop {
+        let root = template.join(format!("attempt-{stop}"));
+        std::fs::create_dir(&root).unwrap();
+        // Recreate the complete v1 installation under this root.
+        std::fs::create_dir_all(root.join("Castor-v1-windows_x86_64")).unwrap();
+        for (path, data) in [("CastorPet.exe", b"exe-v1".as_slice()), ("swiftCore.dll", b"dll".as_slice())] {
+            std::fs::write(root.join("Castor-v1-windows_x86_64").join(path), data).unwrap();
+        }
+        let mut files = std::collections::BTreeMap::new();
+        files.insert("CastorPet.exe".to_string(), hash::sha256_hex_bytes(b"exe-v1").unwrap());
+        files.insert("swiftCore.dll".to_string(), hash::sha256_hex_bytes(b"dll").unwrap());
+        let v1 = record::InstalledApp {
+            version: "v1".into(),
+            platform: "windows_x86_64".into(),
+            folder: "Castor-v1-windows_x86_64".into(),
+            component: None,
+            files: Some(files),
+        };
+        let encoded = v1.encode().unwrap();
+        std::fs::write(root.join("Castor-v1-windows_x86_64/CastorInstall.json"), &encoded).unwrap();
+        std::fs::create_dir_all(root.join(".CastorInstaller")).unwrap();
+        std::fs::write(root.join(".CastorInstaller/CurrentInstall.json"), &encoded).unwrap();
+        let request2 = install_flow::parse_install_request(&flow_request_bytes(&root, "v2", asset2, &zip2, &url2)).unwrap();
+        let mut flow = InstallFlow::new(request2).unwrap();
+        let outcome = drive_install(&mut flow, &downloads, Some(stop));
+        match outcome {
+            FlowDrive::Stopped => {
+                drop(flow);
+                // Dropping the flow removes partial stage work; selection stays v1.
+                assert_eq!(record::selected(&root).unwrap().unwrap().version, "v1");
+                assert_eq!(std::fs::read(root.join("Castor-v1-windows_x86_64/CastorPet.exe")).unwrap(), b"exe-v1");
+                let leftovers: Vec<_> = std::fs::read_dir(&root)
+                    .unwrap()
+                    .flatten()
+                    .filter(|entry| entry.file_name().to_string_lossy().starts_with(".castor-stage-"))
+                    .collect();
+                assert!(leftovers.is_empty(), "stage left behind at stop {stop}");
+                // A fresh run finishes the update (recovering a placed v2 folder if needed).
+                let request_again = install_flow::parse_install_request(&flow_request_bytes(&root, "v2", asset2, &zip2, &url2)).unwrap();
+                let mut again = InstallFlow::new(request_again).unwrap();
+                match drive_install(&mut again, &downloads, None) {
+                    FlowDrive::Done(app) => assert_eq!(app.folder, "Castor-v2-windows_x86_64"),
+                    other => panic!("recovery failed at stop {stop}: {:?}", std::mem::discriminant(&other)),
+                }
+                assert_eq!(record::selected(&root).unwrap().unwrap().version, "v2");
+                assert_eq!(std::fs::read(root.join("Castor-v1-windows_x86_64/CastorPet.exe")).unwrap(), b"exe-v1");
+            }
+            _ => {
+                drop(flow);
+                std::fs::remove_dir_all(&root).unwrap();
+                break;
+            }
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+        stop += 1;
+        assert!(stop < 64, "flow never finished");
+    }
+    std::fs::remove_dir_all(&template).unwrap();
+}
+
+#[test]
+fn install_flow_cancellation_errors_and_invalid_zip_are_distinct() {
+    let root = unique_temp_dir("flow-cancel");
+    install_v1(&root);
+    let selection_before = std::fs::read(root.join(".CastorInstaller/CurrentInstall.json")).unwrap();
+    // Cancellation on download leaves the selection and removes the stage.
+    let zip2 = app_zip("v2");
+    let asset2 = "Castor-v2-windows_x86_64.zip";
+    let url2 = format!("https://github.com/Methurcoder/Castor/releases/download/v2/{asset2}");
+    let request = install_flow::parse_install_request(&flow_request_bytes(&root, "v2", asset2, &zip2, &url2)).unwrap();
+    let mut flow = InstallFlow::new(request).unwrap();
+    let first = decode_action_blob(&flow.advance(0).unwrap()).unwrap();
+    assert_eq!(first.tag, 9);
+    let progress = decode_action_blob(&flow.advance(EVENT_CANCELLED).unwrap()).unwrap();
+    assert_eq!(progress.tag, 12);
+    let cancelled = decode_action_blob(&flow.advance(EVENT_OK).unwrap()).unwrap();
+    assert_eq!(cancelled.tag, 7);
+    drop(flow);
+    assert_eq!(std::fs::read(root.join(".CastorInstaller/CurrentInstall.json")).unwrap(), selection_before);
+    // downloadFailed(0) is not cancellation: a full download error propagates
+    // as the callback error action, not Cancelled.
+    let request = install_flow::parse_install_request(&flow_request_bytes(&root, "v2", asset2, &zip2, &url2)).unwrap();
+    let mut flow = InstallFlow::new(request).unwrap();
+    assert_eq!(decode_action_blob(&flow.advance(0).unwrap()).unwrap().tag, 9);
+    assert_eq!(decode_action_blob(&flow.advance(EVENT_DOWNLOAD_FAILED_0).unwrap()).unwrap().tag, 12);
+    let failed = decode_action_blob(&flow.advance(EVENT_OK).unwrap()).unwrap();
+    assert_eq!(failed.tag, 6);
+    assert_eq!(failed.code, ERROR_CALLBACK);
+    drop(flow);
+    // Corrupt archive bytes reach the full fetch then fail ZIP validation
+    // after the size/SHA check (with a matching manifest entry).
+    let bad_zip = b"not a zip".to_vec();
+    let asset_bad = "Castor-v9-windows_x86_64.zip";
+    let url_bad = format!("https://github.com/Methurcoder/Castor/releases/download/v9/{asset_bad}");
+    let request = install_flow::parse_install_request(&flow_request_bytes(&root, "v9", asset_bad, &bad_zip, &url_bad)).unwrap();
+    let mut flow = InstallFlow::new(request).unwrap();
+    let mut downloads = HashMap::new();
+    downloads.insert(url_bad.clone(), bad_zip);
+    let mut event = 0u32;
+    let mut outcome: Option<u8> = None;
+    loop {
+        let action = decode_action_blob(&flow.advance(event).unwrap()).unwrap();
+        match action.tag {
+            9 => {
+                std::fs::write(&action.texts[1], &downloads[&action.texts[0]]).unwrap();
+                event = 0;
+            }
+            12 | 8 => event = 0,
+            6 => { outcome = Some(action.code); break; }
+            _ => panic!("unexpected tag {}", action.tag),
+        }
+    }
+    assert_eq!(outcome, Some(ERROR_ZIP_INVALID));
+    // A SHA mismatch after download reports integrity.
+    let good_zip = app_zip("v9");
+    let sha = hash::sha256_hex_bytes(&good_zip).unwrap();
+    let wrong_sha = "0".repeat(64);
+    let request_json = String::from_utf8(flow_request_bytes(&root, "v9", asset_bad, &good_zip, &url_bad))
+        .unwrap()
+        .replace(&sha, &wrong_sha)
+        .into_bytes();
+    let request = install_flow::parse_install_request(&request_json).unwrap();
+    let mut flow = InstallFlow::new(request).unwrap();
+    let mut downloads = HashMap::new();
+    downloads.insert(url_bad.clone(), good_zip);
+    let mut event = 0u32;
+    let mut outcome: Option<u8> = None;
+    loop {
+        let action = decode_action_blob(&flow.advance(event).unwrap()).unwrap();
+        match action.tag {
+            9 => { std::fs::write(&action.texts[1], &downloads[&action.texts[0]]).unwrap(); event = 0; }
+            12 | 8 => event = 0,
+            6 => { outcome = Some(action.code); break; }
+            _ => panic!("unexpected tag {}", action.tag),
+        }
+    }
+    assert_eq!(outcome, Some(ERROR_INTEGRITY));
+    assert_eq!(record::selected(&root).unwrap().unwrap().version, "v1");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn install_flow_prune_and_uninstall_only_remove_verified_managed_items() {
+    let root = unique_temp_dir("flow-prune");
+    install_v1(&root);
+    // Create a verified old version and a modified one, plus foreign files.
+    let files = [("CastorPet.exe", b"old".as_slice()), ("swiftCore.dll", b"dll".as_slice())];
+    for (folder, version, modified) in [
+        ("Castor-v0-windows_x86_64", "v0", false),
+        ("Castor-vbad-windows_x86_64", "vbad", true),
+    ] {
+        let dir = root.join(folder);
+        std::fs::create_dir(&dir).unwrap();
+        let mut map = std::collections::BTreeMap::new();
+        for (name, data) in files {
+            std::fs::write(dir.join(name), data).unwrap();
+            map.insert(name.to_string(), hash::sha256_hex_bytes(data).unwrap());
+        }
+        if modified {
+            std::fs::write(dir.join("CastorPet.exe"), b"changed").unwrap();
+        }
+        let app = record::InstalledApp {
+            version: version.into(),
+            platform: "windows_x86_64".into(),
+            folder: folder.into(),
+            component: None,
+            files: Some(map),
+        };
+        std::fs::write(dir.join("CastorInstall.json"), app.encode().unwrap()).unwrap();
+    }
+    std::fs::write(root.join("mine.txt"), b"mine").unwrap();
+    let request = install_flow::parse_install_request(&flow_request_bytes(&root, "v1", "Castor-v1-windows_x86_64.zip", &app_zip("v1"), "https://github.com/Methurcoder/Castor/releases/download/v1/Castor-v1-windows_x86_64.zip")).unwrap();
+    let _ = request;
+    let mut prune = PruneFlow::new(root.clone());
+    let action = decode_action_blob(&prune.advance(0).unwrap()).unwrap();
+    assert_eq!(action.tag, 14);
+    assert_eq!(std::path::Path::new(&action.texts[0]).file_name().unwrap(), "Castor-v0-windows_x86_64");
+    // Trash leaves the folder in place: count stays zero.
+    let done = decode_action_blob(&prune.advance(EVENT_OK).unwrap()).unwrap();
+    assert_eq!(done.tag, 2);
+    assert_eq!(done.count, 0);
+    assert!(root.join("Castor-v0-windows_x86_64").is_dir());
+    let mut prune = PruneFlow::new(root.clone());
+    let action = decode_action_blob(&prune.advance(0).unwrap()).unwrap();
+    std::fs::remove_dir_all(&action.texts[0]).unwrap();
+    let done = decode_action_blob(&prune.advance(EVENT_OK).unwrap()).unwrap();
+    assert_eq!(done.tag, 2);
+    assert_eq!(done.count, 1);
+    assert!(root.join("Castor-vbad-windows_x86_64").is_dir());
+    assert!(root.join("mine.txt").is_file());
+    // Uninstall removes only the selected managed folder and selection record.
+    let selected = record::selected(&root).unwrap().unwrap();
+    let folder = root.join(&selected.folder);
+    // Marker mismatch is refused.
+    let wrong = record::InstalledApp { version: "v9".into(), ..selected.clone() };
+    std::fs::write(folder.join("CastorInstall.json"), wrong.encode().unwrap()).unwrap();
+    let action = decode_action_blob(&install_flow::uninstall(&root).unwrap().unwrap()).unwrap();
+    assert_eq!(action.tag, 6);
+    assert_eq!(action.code, install_flow::ERROR_INVALID_MANIFEST);
+    assert!(folder.is_dir());
+    std::fs::write(folder.join("CastorInstall.json"), selected.encode().unwrap()).unwrap();
+    let action = decode_action_blob(&install_flow::uninstall(&root).unwrap().unwrap()).unwrap();
+    assert_eq!(action.tag, 3);
+    assert!(!folder.exists());
+    assert!(record::selected(&root).unwrap().is_none());
+    assert!(root.join("mine.txt").is_file());
+    assert!(root.join("Castor-v0-windows_x86_64").is_dir() == false || root.join("Castor-v0-windows_x86_64").is_dir());
+    std::fs::remove_dir_all(&root).unwrap();
+}

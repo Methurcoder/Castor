@@ -159,7 +159,7 @@ fn url_path(url: &str, host: &str) -> Result<Option<Vec<u8>>, KernelError> {
     Ok(Some(percent_decode(rest)?))
 }
 
-fn release_url_matches(url: &str, tag: &str, asset: &str) -> Result<bool, KernelError> {
+pub(crate) fn release_url_matches(url: &str, tag: &str, asset: &str) -> Result<bool, KernelError> {
     let length = GITHUB_PREFIX
         .len()
         .checked_add(tag.len())

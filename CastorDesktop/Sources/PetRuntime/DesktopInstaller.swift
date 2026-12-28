@@ -1,6 +1,9 @@
 import ArilsCore
 import Foundation
 import CInstallLock
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -552,7 +555,209 @@ public enum DesktopInstaller {
     /// When the Release lists its files, only changed files are downloaded and
     /// unchanged ones are copied from the installed version; every file is
     /// checked against the list, and any difference falls back to the full ZIP.
+    enum RustInstallOutcome {
+        case success(DesktopInstalledApp)
+        case postSelectionSuccess(DesktopInstalledApp)
+        case needsSwiftRestart
+    }
+    private struct RustInstallKernelFailure: Error {}
+
     public static func install(root: URL, release: DesktopRelease, manifest: DesktopDownloadManifest, platform: String,
+                               repair: Bool=false,component:DesktopHelperComponent?=nil, extract: @Sendable (URL,URL) async throws -> Void,
+                               stamp: @Sendable (URL) throws -> Void,
+                               download: @Sendable (URL,URL) async throws -> Void = { try await DesktopInstaller.download($0,to:$1) },
+                               progress: (@Sendable (DesktopInstallProgress) -> Void)? = nil,
+                               backend: CoreBackend = .automatic) async throws -> DesktopInstalledApp {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.installFlow) {
+            if rustPhase5ShouldFail(.installFlow) {
+                RustCoreActivity.recordFallback(.installFlow)
+            } else {
+                switch try await installRustPath(root: root, release: release, manifest: manifest, platform: platform,
+                                                 repair: repair, component: component, extract: extract, stamp: stamp,
+                                                 download: download, progress: progress) {
+                case .success(let app):
+                    if rustPhase5ShouldFail(.installFlow) {
+                        RustCoreActivity.recordFallback(.installFlow)
+                    } else {
+                        RustCoreActivity.recordRust(.installFlow)
+                    }
+                    return app
+                case .postSelectionSuccess(let app):
+                    RustCoreActivity.recordFallback(.installFlow)
+                    return app
+                case .needsSwiftRestart:
+                    RustCoreActivity.recordFallback(.installFlow)
+                    return try await installSwift(root: root, release: release, manifest: manifest, platform: platform,
+                        repair: repair, component: component, extract: extract, stamp: stamp, download: download, progress: progress)
+                }
+            }
+        }
+        #endif
+        return try await installSwift(root: root, release: release, manifest: manifest, platform: platform,
+            repair: repair, component: component, extract: extract, stamp: stamp, download: download, progress: progress)
+    }
+
+    #if CASTOR_RUST_CORE
+    private static func installError(kind: UInt8, saved: Error?) -> Error {
+        switch kind {
+        case 0: return InstallError.invalidManifest
+        case 1: return InstallError.integrity
+        case 2: return InstallError.missingApp
+        case 3: return InstallError.existing
+        case 4: return InstallError.busy
+        case 5: return PackageZIP.ZIPError.invalid
+        case 6: return saved ?? CancellationError()
+        default: return InstallError.invalidManifest
+        }
+    }
+
+    private static func callbackEvent(_ error: Error) -> UInt32 {
+        if error is CancellationError { return 1 }
+        if let url = error as? URLError { return url.code == .cancelled ? 2 : 5 }
+        if let install = error as? InstallError, case let .downloadFailed(status) = install {
+            return status == 0 ? 3 : 4
+        }
+        return 6
+    }
+
+    private static func helperForCode(_ code: UInt8) -> DesktopHelperComponent? {
+        switch code {
+        case 1: return .neuralTTS
+        case 2: return .feelings
+        case 3: return .seeThrough
+        case 4: return .depth
+        default: return nil
+        }
+    }
+
+    private static func installRustPath(
+        root: URL, release: DesktopRelease, manifest: DesktopDownloadManifest, platform: String,
+        repair: Bool, component: DesktopHelperComponent?,
+        extract: @Sendable (URL,URL) async throws -> Void,
+        stamp: @Sendable (URL) throws -> Void,
+        download: @Sendable (URL,URL) async throws -> Void,
+        progress: (@Sendable (DesktopInstallProgress) -> Void)?
+    ) async throws -> RustInstallOutcome {
+        let(package,url)=try manifest.package(platform:platform,release:release,component:component)
+        try Task.checkCancellation()
+        let manager=FileManager.default
+        try manager.createDirectory(at:root,withIntermediateDirectories:true)
+        let lease=try lock(root:root);defer { lease.release() }
+        guard let handle = Phase5InstallRust.createFlowHandle() else { throw RustInstallKernelFailure() }
+        defer { castor_install_handle_free(handle) }
+        let requestData = try Phase5InstallRust.flowRequestData(root: root, platform: platform, component: component,
+            repair: repair, manifest: manifest, package: package, packageURL: url, release: release)
+        let selection = selectionFile(root: root)
+        let selectionBefore = try? Data(contentsOf: selection)
+        var savedCallbackError: Error?
+
+        func resume(_ event: UInt32) throws -> InstallFlowAction {
+            switch Phase5InstallRust.flowResume(handle: handle, event: event) {
+            case .action(let action): return action
+            case .kernelFailure: throw RustInstallKernelFailure()
+            }
+        }
+
+        do {
+            var action: InstallFlowAction
+            switch Phase5InstallRust.flowInstall(handle: handle, request: requestData) {
+            case .action(let first): action = first
+            case .kernelFailure: throw RustInstallKernelFailure()
+            }
+            while true {
+                switch action {
+                case .doneInstall(let app):
+                    return .success(app)
+                case .cancelled:
+                    throw CancellationError()
+                case .error(let kind):
+                    throw installError(kind: kind, saved: savedCallbackError)
+                case .checkCancellation:
+                    action = try resume(Task.isCancelled ? 1 : 0)
+                case let .download(urlText, destination):
+                    var event: UInt32 = 0
+                    savedCallbackError = nil
+                    do {
+                        guard let downloadURL = URL(string: urlText) else {
+                            throw URLError(.badURL)
+                        }
+                        try await download(downloadURL, URL(fileURLWithPath: destination))
+                        if Task.isCancelled { event = 1 }
+                    } catch {
+                        savedCallbackError = error
+                        event = callbackEvent(error)
+                    }
+                    action = try resume(event)
+                case let .extract(archive, destination):
+                    var event: UInt32 = 0
+                    savedCallbackError = nil
+                    do {
+                        try await extract(URL(fileURLWithPath: archive), URL(fileURLWithPath: destination))
+                        if Task.isCancelled { event = 1 }
+                    } catch {
+                        savedCallbackError = error
+                        event = callbackEvent(error)
+                    }
+                    action = try resume(event)
+                case .stamp(let path):
+                    var event: UInt32 = 0
+                    savedCallbackError = nil
+                    do {
+                        try stamp(URL(fileURLWithPath: path))
+                        if Task.isCancelled { event = 1 }
+                    } catch {
+                        savedCallbackError = error
+                        event = callbackEvent(error)
+                    }
+                    action = try resume(event)
+                case let .progress(code, received, total):
+                    switch code {
+                    case 0: progress?(.downloading(received: max(0, received), total: total))
+                    case 1: progress?(.verifying)
+                    case 2: progress?(.extracting)
+                    case 3: progress?(.reusing)
+                    case 4: progress?(.finishing)
+                    case 5:
+                        progress?(.downloading(received: total, total: total))
+                        progress?(.verifying)
+                    default: break
+                    }
+                    action = try resume(Task.isCancelled ? 1 : 0)
+                case let .validateZIP(archive, validationPlatform, code):
+                    var event: UInt32 = 0
+                    savedCallbackError = nil
+                    do {
+                        let data = try Data(contentsOf: URL(fileURLWithPath: archive), options: .mappedIfSafe)
+                        try PackageZIP.validateSwift(data, platform: validationPlatform, component: helperForCode(code))
+                    } catch is PackageZIP.ZIPError {
+                        event = 1
+                    } catch {
+                        savedCallbackError = error
+                        event = 6
+                    }
+                    action = try resume(event)
+                case .delegate:
+                    throw RustInstallKernelFailure()
+                case .doneCount, .doneVoid, .doneSelected, .doneBool, .trash:
+                    throw RustInstallKernelFailure()
+                }
+            }
+        } catch is RustInstallKernelFailure {
+            if Task.isCancelled { throw CancellationError() }
+            let selectionAfter = try? Data(contentsOf: selection)
+            if let selectionAfter, selectionAfter != selectionBefore,
+               let app = try? selected(root: root),
+               app.version == manifest.version, app.platform == platform, app.component == component,
+               isIntact(app, root: root) {
+                return .postSelectionSuccess(app)
+            }
+            return .needsSwiftRestart
+        }
+    }
+    #endif
+
+    private static func installSwift(root: URL, release: DesktopRelease, manifest: DesktopDownloadManifest, platform: String,
                                repair: Bool=false,component:DesktopHelperComponent?=nil, extract: @Sendable (URL,URL) async throws -> Void,
                                stamp: @Sendable (URL) throws -> Void,
                                download: @Sendable (URL,URL) async throws -> Void = { try await DesktopInstaller.download($0,to:$1) },
@@ -677,7 +882,79 @@ public enum DesktopInstaller {
     }
     /// Recycle only unchanged, inventoried managed versions. Unknown/modified
     /// folders, active selection and the previous selection remain untouched.
-    public static func pruneOldVersions(root:URL,trash:(URL)throws->Void) throws -> Int {
+    enum RustPruneOutcome {
+        case count(Int)
+        case delegate
+        case needsSwiftRestart
+    }
+
+    public static func pruneOldVersions(root:URL,trash:(URL)throws->Void,backend:CoreBackend = .automatic) throws -> Int {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.installFlow) {
+            if rustPhase5ShouldFail(.installFlow) {
+                RustCoreActivity.recordFallback(.installFlow)
+            } else {
+                switch try pruneOldVersionsRust(root: root, trash: trash) {
+                case .count(let count):
+                    RustCoreActivity.recordRust(.installFlow)
+                    return count
+                case .delegate:
+                    return try pruneOldVersionsSwift(root: root, trash: trash)
+                case .needsSwiftRestart:
+                    RustCoreActivity.recordFallback(.installFlow)
+                    return try pruneOldVersionsSwift(root: root, trash: trash)
+                }
+            }
+        }
+        #endif
+        return try pruneOldVersionsSwift(root: root, trash: trash)
+    }
+
+    #if CASTOR_RUST_CORE
+    private static func pruneOldVersionsRust(root:URL,trash:(URL)throws->Void) throws -> RustPruneOutcome {
+        let lease=try lock(root:root);defer {lease.release()}
+        guard let handle = Phase5InstallRust.createFlowHandle() else { throw RustInstallKernelFailure() }
+        defer { castor_install_handle_free(handle) }
+        var savedError: Error?
+        func resume(_ event: UInt32) throws -> InstallFlowAction {
+            switch Phase5InstallRust.flowResume(handle: handle, event: event) {
+            case .action(let action): return action
+            case .kernelFailure: throw RustInstallKernelFailure()
+            }
+        }
+        do {
+            var action: InstallFlowAction
+            switch Phase5InstallRust.flowPrune(handle: handle, rootPath: root.path) {
+            case .action(let first): action = first
+            case .kernelFailure: throw RustInstallKernelFailure()
+            }
+            while true {
+                switch action {
+                case .doneCount(let count):
+                    return .count(count)
+                case .error(let kind):
+                    throw installError(kind: kind, saved: savedError)
+                case .delegate:
+                    return .delegate
+                case .trash(let path):
+                    var event: UInt32 = 0
+                    savedError = nil
+                    do { try trash(URL(fileURLWithPath: path)) }
+                    catch { savedError = error; event = 6 }
+                    action = try resume(event)
+                case .cancelled:
+                    throw CancellationError()
+                default:
+                    throw RustInstallKernelFailure()
+                }
+            }
+        } catch is RustInstallKernelFailure {
+            return .needsSwiftRestart
+        }
+    }
+    #endif
+
+    private static func pruneOldVersionsSwift(root:URL,trash:(URL)throws->Void) throws -> Int {
         let lease=try lock(root:root);defer {lease.release()}
         guard let current=try selected(root:root) else {return 0}
         let previous=try readRecord(previousFile(root:root))
@@ -695,7 +972,57 @@ public enum DesktopInstaller {
         }
         return count
     }
-    public static func uninstall(root: URL) throws {
+    public static func uninstall(root: URL, backend: CoreBackend = .automatic) throws {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.installFlow) {
+            if rustPhase5ShouldFail(.installFlow) {
+                RustCoreActivity.recordFallback(.installFlow)
+            } else {
+                switch try uninstallRust(root: root) {
+                case .success:
+                    RustCoreActivity.recordRust(.installFlow)
+                    return
+                case .delegate:
+                    try uninstallSwift(root: root)
+                    return
+                case .needsSwiftRestart:
+                    RustCoreActivity.recordFallback(.installFlow)
+                    try uninstallSwift(root: root)
+                    return
+                }
+            }
+        }
+        #endif
+        try uninstallSwift(root: root)
+    }
+
+    #if CASTOR_RUST_CORE
+    private enum RustUninstallOutcome { case success, delegate, needsSwiftRestart }
+
+    private static func uninstallRust(root: URL) throws -> RustUninstallOutcome {
+        let lease=try lock(root:root);defer { lease.release() }
+        guard let handle = Phase5InstallRust.createFlowHandle() else { throw RustInstallKernelFailure() }
+        defer { castor_install_handle_free(handle) }
+        do {
+            switch Phase5InstallRust.flowUninstall(handle: handle, rootPath: root.path) {
+            case .action(let action):
+                switch action {
+                case .doneVoid: return .success
+                case .error(let kind): throw installError(kind: kind, saved: nil)
+                case .delegate: return .delegate
+                default: return .needsSwiftRestart
+                }
+            case .kernelFailure(let status):
+                if status == 6 { return .delegate }
+                throw RustInstallKernelFailure()
+            }
+        } catch is RustInstallKernelFailure {
+            return .needsSwiftRestart
+        }
+    }
+    #endif
+
+    private static func uninstallSwift(root: URL) throws {
         let lease=try lock(root:root);defer { lease.release() }
         guard let app=try selected(root:root) else { return }
         let folder=root.appendingPathComponent(app.folder,isDirectory:true)

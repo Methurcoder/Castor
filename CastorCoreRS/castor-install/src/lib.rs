@@ -7,11 +7,16 @@
 
 pub mod archive;
 pub mod hash;
+pub mod install_flow;
 pub mod limits;
 pub mod lock;
 pub mod package;
 pub mod version;
 pub mod zip;
+
+pub(crate) mod fsutil;
+pub(crate) mod json_support;
+pub mod record;
 
 #[cfg(test)]
 mod tests;

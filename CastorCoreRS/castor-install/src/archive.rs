@@ -512,3 +512,23 @@ pub fn validate_zip(
     )?;
     validate_allowed(&entries, platform, component)
 }
+
+/// Same validation as `validate_zip` but reads headers from the archive file
+/// without mapping or loading the whole ZIP into memory. Used by the install
+/// flow after a download completes.
+pub fn validate_zip_file(
+    archive: &std::path::Path,
+    platform: &str,
+    component_code: u32,
+) -> Result<(), KernelError> {
+    let platform = ZipPlatform::parse(platform).ok_or(KernelError::Invalid)?;
+    let component = HelperComponent::from_code(component_code).ok_or(KernelError::InvalidArgument)?;
+    let mut file = std::fs::File::open(archive).map_err(|_| KernelError::Invalid)?;
+    let size = file.metadata().map_err(|_| KernelError::Invalid)?.len();
+    let entries = scan_zip(
+        &mut file,
+        size,
+        matches!(platform, ZipPlatform::WindowsX86_64),
+    )?;
+    validate_allowed(&entries, platform, component)
+}

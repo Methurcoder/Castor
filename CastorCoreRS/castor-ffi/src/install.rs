@@ -12,10 +12,13 @@ use std::path::PathBuf;
 use std::ptr;
 use std::slice;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 use castor_install::archive;
 use castor_install::hash;
+use castor_install::install_flow::{self, InstallFlow, PruneFlow};
 use castor_install::limits::{self, InstallError, KernelError};
+use castor_install::lock::InstallLockHeld;
 use castor_install::package;
 use castor_install::version;
 use castor_install::zip;
@@ -33,14 +36,23 @@ const DISPLAY_MAGIC: &[u8; 4] = b"CVSN";
 
 /// Reusable install-flow state. The poison flag is set when an FFI call on
 /// this handle panics; afterwards only destruction is allowed.
+enum InstallSession {
+    Install(Box<InstallFlow>),
+    Prune(Box<PruneFlow>),
+}
+
 pub struct CastorInstallHandle {
     poisoned: AtomicBool,
+    session: Mutex<Option<InstallSession>>,
 }
 
 impl CastorInstallHandle {
     #[cfg(test)]
     pub(crate) fn new_for_test() -> Self {
-        Self { poisoned: AtomicBool::new(false) }
+        Self {
+            poisoned: AtomicBool::new(false),
+            session: Mutex::new(None),
+        }
     }
 }
 
@@ -344,6 +356,209 @@ crate::castor_ffi! {
         };
         match zip::extract_zip(&archive, &destination) {
             Ok(()) => CASTOR_OK,
+            Err(error) => kernel_status(error),
+        }
+    }
+}
+
+fn write_raw_blob(bytes: Vec<u8>, out_blob: *mut *mut u8, out_length: *mut usize) -> i32 {
+    if bytes.is_empty() {
+        return CASTOR_INTERNAL_ERROR;
+    }
+    let boxed = bytes.into_boxed_slice();
+    let length = boxed.len();
+    let pointer = Box::into_raw(boxed) as *mut u8;
+    unsafe {
+        *out_blob = pointer;
+        *out_length = length;
+    }
+    CASTOR_OK
+}
+
+fn lock_proof(lock_held: u8) -> Result<InstallLockHeld, i32> {
+    InstallLockHeld::from_swift_flag(lock_held).map_err(|error| status_for(error))
+}
+
+crate::castor_ffi! {
+    /// Creates one reusable install-flow handle. The handle carries the
+    /// active install/prune session and the poison flag; destroy it with
+    /// `castor_install_handle_free`, which also removes an interrupted stage.
+    fn castor_install_handle_create(out_handle: *mut *mut CastorInstallHandle) -> i32 {
+        if out_handle.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let boxed = Box::new(CastorInstallHandle {
+            poisoned: AtomicBool::new(false),
+            session: Mutex::new(None),
+        });
+        unsafe { *out_handle = Box::into_raw(boxed) };
+        CASTOR_OK
+    }
+}
+
+crate::castor_ffi! {
+    /// Frees an install-flow handle even when poisoned. An active install
+    /// session drops its stage cleanup guard, removing partial work.
+    fn castor_install_handle_free(handle: *mut CastorInstallHandle) -> () {
+        if handle.is_null() {
+            return;
+        }
+        drop(unsafe { Box::from_raw(handle) });
+    }
+}
+
+crate::castor_ffi! {
+    /// Starts `DesktopInstaller.install` from one JSON request (see
+    /// `castor_install::install_flow::parse_install_request`). Swift must hold
+    /// `castor_install_lock` (`lock_held == 1`). Returns 0 and a `CACT` v1
+    /// action blob, or a kernel status on invalid arguments/allocation.
+    fn castor_install_flow_install(
+        handle: *mut CastorInstallHandle,
+        lock_held: u8,
+        request: *const u8,
+        request_length: usize,
+        out_blob: *mut *mut u8,
+        out_length: *mut usize,
+    ) handle(handle) -> i32 {
+        if handle.is_null() || out_blob.is_null() || out_length.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        if let Err(status) = lock_proof(lock_held) {
+            return status;
+        }
+        let bytes = match unsafe { input_bytes(request, request_length) } {
+            Ok(bytes) => bytes,
+            Err(error) => return kernel_status(error),
+        };
+        let parsed = match install_flow::parse_install_request(bytes) {
+            Ok(request) => request,
+            Err(error) => return kernel_status(error),
+        };
+        let mut flow = match InstallFlow::new(parsed) {
+            Ok(flow) => Box::new(flow),
+            Err(error) => return kernel_status(error),
+        };
+        let action = match flow.advance(0) {
+            Ok(action) => action,
+            Err(error) => return kernel_status(error),
+        };
+        let handle_ref = unsafe { &*handle };
+        match handle_ref.session.lock() {
+            Ok(mut guard) => *guard = Some(InstallSession::Install(flow)),
+            Err(_) => return CASTOR_INTERNAL_ERROR,
+        }
+        write_raw_blob(action, out_blob, out_length)
+    }
+}
+
+crate::castor_ffi! {
+    /// Starts `DesktopInstaller.pruneOldVersions` (lock held by Swift). The
+    /// flow emits `Trash` actions for verified old folders and finishes with
+    /// the count of removed folders.
+    fn castor_install_flow_prune(
+        handle: *mut CastorInstallHandle,
+        lock_held: u8,
+        root: *const u8,
+        root_length: usize,
+        out_blob: *mut *mut u8,
+        out_length: *mut usize,
+    ) handle(handle) -> i32 {
+        if handle.is_null() || out_blob.is_null() || out_length.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        if let Err(status) = lock_proof(lock_held) {
+            return status;
+        }
+        let bytes = match unsafe { input_bytes(root, root_length) } {
+            Ok(bytes) => bytes,
+            Err(error) => return kernel_status(error),
+        };
+        let root = match path_from_utf8(bytes) {
+            Ok(path) => path,
+            Err(error) => return kernel_status(error),
+        };
+        let mut flow = Box::new(PruneFlow::new(root));
+        let action = match flow.advance(0) {
+            Ok(action) => action,
+            Err(error) => return kernel_status(error),
+        };
+        let handle_ref = unsafe { &*handle };
+        match handle_ref.session.lock() {
+            Ok(mut guard) => *guard = Some(InstallSession::Prune(flow)),
+            Err(_) => return CASTOR_INTERNAL_ERROR,
+        }
+        write_raw_blob(action, out_blob, out_length)
+    }
+}
+
+crate::castor_ffi! {
+    /// Resumes the active install or prune flow with Swift's event code
+    /// (0 ok, 1 caller cancellation, 2 URLError.cancelled, 3 downloadFailed(0),
+    /// 4 other downloadFailed, 5 other URLError, 6 other callback error, 7
+    /// ZIP validation refused). Returns the next `CACT` action blob.
+    fn castor_install_flow_resume(
+        handle: *mut CastorInstallHandle,
+        lock_held: u8,
+        event: u32,
+        out_blob: *mut *mut u8,
+        out_length: *mut usize,
+    ) handle(handle) -> i32 {
+        if handle.is_null() || out_blob.is_null() || out_length.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        if let Err(status) = lock_proof(lock_held) {
+            return status;
+        }
+        let handle_ref = unsafe { &*handle };
+        let mut guard = match handle_ref.session.lock() {
+            Ok(guard) => guard,
+            Err(_) => return CASTOR_INTERNAL_ERROR,
+        };
+        let action = match guard.as_mut() {
+            Some(InstallSession::Install(flow)) => flow.advance(event),
+            Some(InstallSession::Prune(flow)) => flow.advance(event),
+            None => return CASTOR_INVALID_STATE,
+        };
+        drop(guard);
+        match action {
+            Ok(bytes) => write_raw_blob(bytes, out_blob, out_length),
+            Err(error) => kernel_status(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// Starts `DesktopInstaller.uninstall` (lock held by Swift). Returns a
+    /// `CACT` blob (`DoneVoid` or an `Error` action), CASTOR_INSTALL_INVALID_STATE
+    /// when no selection exists is not used (DoneVoid is returned), and
+    /// CASTOR_INSTALL_DELEGATE when Swift must run its own implementation to
+    /// reproduce a decoding/read error without counting a fallback.
+    fn castor_install_flow_uninstall(
+        handle: *mut CastorInstallHandle,
+        lock_held: u8,
+        root: *const u8,
+        root_length: usize,
+        out_blob: *mut *mut u8,
+        out_length: *mut usize,
+    ) handle(handle) -> i32 {
+        if handle.is_null() || out_blob.is_null() || out_length.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let _ = handle;
+        if let Err(status) = lock_proof(lock_held) {
+            return status;
+        }
+        let bytes = match unsafe { input_bytes(root, root_length) } {
+            Ok(bytes) => bytes,
+            Err(error) => return kernel_status(error),
+        };
+        let root = match path_from_utf8(bytes) {
+            Ok(path) => path,
+            Err(error) => return kernel_status(error),
+        };
+        match install_flow::uninstall(&root) {
+            Ok(Some(action)) => write_raw_blob(action, out_blob, out_length),
+            Ok(None) => CASTOR_INSTALL_DELEGATE,
             Err(error) => kernel_status(error),
         }
     }

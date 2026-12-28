@@ -62,7 +62,7 @@ OS 固有の薄いアダプタを残して、段階的に Rust へ移す。11/11
 | C の窓口 | `CastorCoreRS/castor-ffi` だけが静的ライブラリ（`castor_core`）。全部の C 関数をここに置き、アプリに Rust の標準ライブラリが1つだけ入るようにする |
 | C の取り決め（ヘッダー） | `CastorCoreRS/include/*.h`（`castor_core.h` がまとめ）。`scripts/build-castor-core-rs.py` が `Arils/Sources/CCastorCore/` へ写す |
 | SwiftPM の C ターゲット | `Arils` パッケージの `CCastorCore`。`CASTOR_RUST_CORE=1` のとき（または静的ライブラリが置いてあり `CASTOR_RUST_CORE` 未設定のとき）存在し、`CASTOR_RUST_CORE=0` で外せる。`CastorDesktop` は Arils の product として使う。Xcode（Mac アプリ）は変数を設定しないので、置いてある静的ライブラリをリンクする |
-| 切り替え | `ArilsCore` の `CoreBackend`（`.automatic` / `.swift` / `.rust`）と `CoreModule`。`.automatic` は `CoreModule.rustByDefault` に入っているモジュールだけ Rust（フェーズ4で6件足して40件、うち Rust 既定は全40件。フェーズ5で19件を足し、全59件。A-1〜A-9 と B-1・B-2 を追加して既定は51件、B-3〜B-6・C の8件は既定オフのまま）。`.swift` は常に Swift、`.rust` は常に Rust。Debug と `-DCASTOR_RUST_COMPARE` の Release だけ `CASTOR_RUST_MODULES` で既定を置き換えられる（空文字なら全部オフ）。通常の Release とアプリは環境を読まない |
+| 切り替え | `ArilsCore` の `CoreBackend`（`.automatic` / `.swift` / `.rust`）と `CoreModule`。`.automatic` は `CoreModule.rustByDefault` に入っているモジュールだけ Rust（フェーズ4で6件足して40件、うち Rust 既定は全40件。フェーズ5で19件を足し、全59件。A-1〜A-9 と B-1〜B-3 を追加して既定は52件、B-4〜B-6・C の7件は既定オフのまま）。`.swift` は常に Swift、`.rust` は常に Rust。Debug と `-DCASTOR_RUST_COMPARE` の Release だけ `CASTOR_RUST_MODULES` で既定を置き換えられる（空文字なら全部オフ）。通常の Release とアプリは環境を読まない |
 | Swift の包み | 今の Swift ファイルの中。Rust がエラーを返したら Swift 版へ切り替えて続け、状態を持つもの（モーション、描画）は切り替えをログに残す |
 | Rust 単体のテスト | 各 crate の `tests` と `castor-ffi` の `#[cfg(test)]`。Swift 版で作った正解データ（golden）と比べる |
 | 同じ出力のテスト | 各 Swift テストターゲットの中。`#if CASTOR_RUST_CORE` のときだけ動く。不一致は `withKnownIssue` で理由を付けて残す |
@@ -1301,6 +1301,56 @@ A-5〜A-9 も A-1〜A-4 と同じく、Rust の失敗・panic・上限超過・�
   `--check-tool` でも再現する）。単独シードでは一致し、上の `SAME` は揺れのない実行のもの。`SAME` を
   再確認する前に `swift test -c release` を走らせると `.build/release/talk-compare` が
   `CASTOR_RUST_COMPARE` なしに作り直されるため、比較の前にフラグ付きで `talk-compare` を再ビルドする。
+
+### フェーズ5 B-3 installFlow（2026-12-29）
+
+`DesktopInstaller.install`・`pruneOldVersions`・`uninstall` を Rust の
+`castor-install/src/install_flow.rs`（`fsutil.rs`・`record.rs`・`json_support.rs` を含む）へ移した。
+Swift は URLSession 相当のダウンロード、展開コールバック、stamp、進捗通知、ごみ箱コールバック、
+取り消し確認だけを行い、Rust が次にすることを `CACT` v1 の行動 blob で答える。
+
+- **C ABI**: `castor_install_handle_create` / `_free`、`castor_install_flow_install` /
+  `_prune` / `_resume` / `_uninstall` を追加し、ABI を **20 から 21** に上げた。ハンドルは
+  poison 付きで、panic 後は destroy だけが動き、破棄時に中断したステージを片付ける。変更系は
+  `lock_held=1`（Swift が `castor_install_lock` を保持）を必須にし、0 は `CASTOR_INVALID_STATE`。
+- **流れ**: リクエストは JSON（ルート、プラットフォーム、コンポーネント、repair、版、パッケージ、
+  Release assets、解決済み URL）。Rust は stale stage/`.tmp-*` の掃除、選択の読み取り、
+  既存フォルダの確認、`files.json` のダウンロード・検証（サイズ・SHA-256・`UpdateInventory.validate`
+  と同じ範囲）、差分の組み立て（同じ内容のファイルは辞書順で最初の経路を再利用、足りない分だけ
+  patch ZIP を取得・検証・展開）、失敗時の全 ZIP フォールバック、展開後の実行ファイル確認、
+  指紋（SHA-256、最大 20,000 ファイル、シンボリックリンク拒否、`CastorInstall.json` とルートの
+  `.DS_Store` を除外）、権限適用と実行可能確認、`CastorInstall.json` 書き込み、best-effort flush、
+  一括 rename、`durableWrite`（一時ファイル + fsync + rename、親フォルダ flush）、
+  `PreviousInstall.json`/`CurrentInstall.json` 更新と旧 `CurrentInstall.json` の片付け、
+  `Downloads` の後片付けを行う。非 ASCII の ZIP 名は `ValidateZip` 行動で Swift の Unicode 検証を
+  呼ぶ（fallback 回数は数えない）。
+- **安全**: 新しい版が全部そろって検査を通るまで選択を変えない。移動前・移動後の取り消し確認
+  行動があり、移動後は選択せずに `CancellationError` を返して新フォルダを次回の復旧に残す。
+  ステージは drop ガードで必ず消し、選択の書き込みは `durableWrite` の順序を守る。削除は
+  検証済みの選択中フォルダ（uninstall）と記録付きで内容が一致する古い版だけ（prune。Trash が
+  残したフォルダは数えない）。ユーザーデータと Castor が作っていないファイルには触れない。
+- **失敗の区別**: Swift はダウンロード・展開・stamp の結果を別々の番号（呼び出し側取り消し、
+  `URLError.cancelled`、`downloadFailed(0)`、その他の `downloadFailed`、その他の `URLError`、
+  その他のエラー）で返す。`downloadFailed(0)` は取り消しではなく元のエラーとして伝わる。
+  取り消しは `CancellationError` をそのまま返し、fallback を数えない。破損 ZIP・マニフェスト不正・
+  `missingApp`・`existing`・`busy` は Swift と同じ型のエラーで fallback 0。Rust 側の kernel 失敗
+  （panic/上限/確保失敗/引数）は、選択がまだ変わっていなければ stage を片付けて fallback 1 回で
+  Swift の入口を最初からやり直し、選択が新しい完全な版に変わっていれば再実行せずにその版を返して
+  fallback 1 回だけ数える（後片付けは次回に回る）。Debug では
+  `RustPhase5TestHooks.failNext(.installFlow, after:)` の 0 回目が入口前、1 回目が選択後に対応する。
+
+#### B-3 の確認結果
+
+- `phase5_compare.py install --modules installFlow --seeds 400`（`-DCASTOR_PHASE5_EXTRACT` 付き、
+  4,036 結果）: `SAME`、`installFlow: rust 909, fallback 0`。
+- わざと入れた間違い: 一時コピーの `install_flow.rs` から `PreviousInstall.json` の書き込みを
+  外したところ、`--seeds 300` で 351/3,022 件の違い（install step 1〜6）として検出された。
+  確認後に一時コピーと差し替えたライブラリを削除し、元のライブラリへ戻した。
+- テスト: Rust `castor-install` 21 passed・`castor-ffi` 56 passed。Swift
+  `Phase5InstallFlowTests` 8 件（両バックエンドの導入・差分・修復・掃除・削除、patch 順序と
+  取り消しで全 ZIP を取らないこと、全行動での停止と復旧、Swift/Rust 記録の相互読み取り、
+  prune/uninstall の保護、`downloadFailed(0)` と取り消しの区別、Debug フックの前後 1 回ずつ、
+  タスク取り消し）が Debug `=1` で成功。静的検査 32 passed。
 
 ### 未確認・注意
 
