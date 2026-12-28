@@ -26,6 +26,7 @@ WORKSPACE_PACKAGES = {
     "castor-format",
     "castor-raster",
     "castor-rig",
+    "castor-infer",
     "castor-motion",
     "castor-player",
 }
@@ -146,11 +147,17 @@ class RustCoreContractTests(unittest.TestCase):
 
     def test_core_header_declares_abi_version(self):
         header = (RUST_HEADERS / "castor_core.h").read_text(encoding="utf-8")
-        self.assertIn("#define CASTOR_CORE_ABI_VERSION 10", header)
+        self.assertIn("#define CASTOR_CORE_ABI_VERSION 11", header)
+        self.assertIn('#include "castor_infer.h"', header)
         self.assertRegex(
             strip_rust_comments(header),
             r"\buint32_t\s+castor_core_abi_version\s*\(\s*void\s*\)\s*;",
         )
+        infer = (RUST_HEADERS / "castor_infer.h").read_text(encoding="utf-8")
+        for define in ("CASTOR_INFER_MAX_IMAGE_SIDE", "CASTOR_INFER_MAX_IMAGE_PIXELS",
+                       "CASTOR_INFER_MAX_MODEL_VALUES", "CASTOR_INFER_MAX_PARTS",
+                       "CASTOR_INFER_MAX_CANDIDATES", "CASTOR_INFER_MAX_TILES"):
+            self.assertIn(define, infer)
 
     def test_every_export_goes_through_the_ffi_macro(self):
         lib, macro_start, macro_end = macro_definition()

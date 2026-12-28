@@ -1,0 +1,13 @@
+[package]
+name = "castor-infer"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Inference preprocessing and postprocessing for Castor"
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+castor-rig = { path = "../castor-rig" }

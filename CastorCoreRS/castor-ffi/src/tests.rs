@@ -4,7 +4,7 @@
 //! are part of the release static library.
 
 use super::*;
-use crate::{format, gif, motion, player, raster, surface};
+use crate::{format, gif, infer, motion, player, raster, surface};
 
 // --------------------------------------------------- test-only probes ---
 
@@ -73,6 +73,20 @@ crate::castor_ffi! {
     fn castor_test_panic_on_layers(layers: *mut rig::CastorLayers) handle(layers) -> i32 {
         let _ = layers;
         panic!("test layers handle panic");
+    }
+}
+
+crate::castor_ffi! {
+    fn castor_test_infer_work_status(work: *const infer::CastorInferWork) handle(work) -> i32 {
+        let _ = work;
+        crate::CASTOR_OK
+    }
+}
+
+crate::castor_ffi! {
+    fn castor_test_panic_on_infer_work(work: *mut infer::CastorInferWork) handle(work) -> i32 {
+        let _ = work;
+        panic!("test infer work handle panic");
     }
 }
 
@@ -172,8 +186,8 @@ fn minimal_rig_blob() -> Vec<u8> {
 // --------------------------------------------------------------- tests ---
 
 #[test]
-fn abi_version_is_ten() {
-    assert_eq!(unsafe { castor_core_abi_version() }, 10);
+fn abi_version_is_eleven() {
+    assert_eq!(unsafe { castor_core_abi_version() }, 11);
 }
 
 #[test]
@@ -2349,4 +2363,45 @@ fn rig_pose_sweep_validates_and_keeps_outputs_until_success() {
     assert!(safety.iter().all(|v| v.is_finite()));
     assert!(dispositions.iter().all(|&d| d <= 2));
     assert!(nonfinite.iter().all(|&n| n == 0));
+}
+
+#[test]
+fn infer_image_check_enforces_shared_limits_and_keeps_output() {
+    unsafe {
+        let mut pixels = 77u64;
+        assert_eq!(infer::castor_infer_check_image(1024, 1024, &mut pixels), CASTOR_OK);
+        assert_eq!(pixels, 1024 * 1024);
+        assert_eq!(infer::castor_infer_check_image(65_535, 4096, &mut pixels), CASTOR_OK);
+        assert_eq!(pixels, 268_431_360);
+        assert_eq!(infer::castor_infer_check_image(0, 0, &mut pixels), CASTOR_OK);
+        assert_eq!(pixels, 0);
+        assert_eq!(infer::castor_infer_check_image(1024, 1024, std::ptr::null_mut()), CASTOR_OK);
+
+        pixels = 77;
+        for (width, height) in [(65_536u32, 1u32), (1, 65_536), (65_535, 4097), (20_000, 20_000)] {
+            assert_eq!(infer::castor_infer_check_image(width, height, &mut pixels), CASTOR_INVALID_ARGUMENT);
+            assert_eq!(pixels, 77, "{width}x{height}");
+        }
+        assert_eq!(
+            infer::castor_infer_check_image(u32::MAX, u32::MAX, &mut pixels),
+            CASTOR_INVALID_ARGUMENT
+        );
+    }
+}
+
+#[test]
+fn infer_work_handle_panics_poison_and_reject_later_calls() {
+    unsafe {
+        let mut work = Box::new(infer::CastorInferWork::new_for_test());
+        let pointer = &mut *work as *mut infer::CastorInferWork;
+        assert_eq!(castor_test_infer_work_status(pointer), CASTOR_OK);
+        assert_eq!(castor_test_panic_on_infer_work(pointer), CASTOR_INTERNAL_ERROR);
+        assert_eq!(castor_test_infer_work_status(pointer), CASTOR_INTERNAL_ERROR);
+        drop(work);
+        assert_eq!(infer::status_for(castor_infer::limits::LimitError::Allocation), CASTOR_INTERNAL_ERROR);
+        assert_eq!(
+            infer::status_for(castor_infer::limits::LimitError::InvalidArgument),
+            CASTOR_INVALID_ARGUMENT
+        );
+    }
 }

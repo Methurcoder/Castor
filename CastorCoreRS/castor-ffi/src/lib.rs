@@ -51,6 +51,7 @@ pub mod player;
 pub mod rig;
 pub mod surface;
 pub mod format;
+pub mod infer;
 
 pub const CASTOR_OK: i32 = 0;
 pub const CASTOR_INVALID_ARGUMENT: i32 = 1;
@@ -216,7 +217,7 @@ crate::castor_ffi! {
 crate::castor_ffi! {
     /// ABI revision implemented by this static library.
     fn castor_core_abi_version() -> u32 {
-        10
+        11
     }
 }
 

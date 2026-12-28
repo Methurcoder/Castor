@@ -9,8 +9,9 @@
 #include "castor_player.h"
 #include "castor_surface.h"
 #include "castor_format.h"
+#include "castor_infer.h"
 
-#define CASTOR_CORE_ABI_VERSION 10
+#define CASTOR_CORE_ABI_VERSION 11
 
 #ifdef __cplusplus
 extern "C" {

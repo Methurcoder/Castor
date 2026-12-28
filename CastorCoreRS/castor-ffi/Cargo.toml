@@ -17,3 +17,4 @@ castor-rig = { path = "../castor-rig" }
 castor-motion = { path = "../castor-motion" }
 castor-player = { path = "../castor-player" }
 castor-format = { path = "../castor-format" }
+castor-infer = { path = "../castor-infer" }

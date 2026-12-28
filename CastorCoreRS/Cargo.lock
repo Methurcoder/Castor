@@ -8,6 +8,7 @@ version = "0.2.0"
 dependencies = [
  "castor-format",
  "castor-gif",
+ "castor-infer",
  "castor-motion",
  "castor-player",
  "castor-raster",
@@ -25,6 +26,13 @@ dependencies = [
 [[package]]
 name = "castor-gif"
 version = "0.1.0"
+
+[[package]]
+name = "castor-infer"
+version = "0.1.0"
+dependencies = [
+ "castor-rig",
+]
 
 [[package]]
 name = "castor-motion"
