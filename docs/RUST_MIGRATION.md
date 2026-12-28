@@ -161,7 +161,7 @@ OS 固有の薄いアダプタを残して、段階的に Rust へ移す。11/11
 | `subjectCandidates` | 範囲不足 | `ArilsRigTests/RustMaskFusionParityTests` | 同上（フェーズ3） |
 | `downscale` | 範囲不足 | `ArilsRigTests/RustFaceReviewParityTests` | 同上（フェーズ3） |
 | `holeFiller` | 範囲不足 | `ArilsRigTests/RustHoleFillerParityTests` | 比較テストは一致（5ケース）。4条件は未確認（フェーズ3） |
-| `layers` | 不一致 | `ArilsRigTests/RustLayerExtractionParityTests`（known issue 6） | オンにすると10枚中10枚でキャラクターの作成が失敗する（大きさ0の口の中の絵を作るため）。`mouthCavity` と瞳孔分割も Rust に無い。フェーズ3準備で、抽出・層の取得のどちらが失敗しても抽出全体を Swift でやり直し、`recordFallback(.layers)` を1回記録するようにした |
+| `layers` | 一致（フェーズ3で解消） | `ArilsRigTests/RustLayerExtractionParityTests` | フェーズ3で `mouthCavity`・瞳孔分割・hidden eye・11層へ更新し、known issue 6件を解消。RigCompare 10,000シード、10枚/89出力/`rig_real` で一致、fallback 0 |
 | `mouthKeyforms` | 不一致 | `ArilsRigTests/RustPlanBindingParityTests.rustAndSwiftMouthKeyformsMatch`（known issue 6） | Rust は古い5ポーズの口。基準側は描かれた口を静止時に保つ形＋口内レイヤー |
 | `partPlan` | 不一致 | `ArilsRigTests/RustPlanBindingParityTests.rustAndSwiftPlanningMatches`（known issue 6） | 基準側で増えた頭頂への切り出し延長、口ボックスの縮小、hidden eye の引き継ぎが Rust に無い |
 | `silhouetteDepth` | 範囲不足 | `ArilsRigTests/RustDepthParityTests` | 比較テストは一致。4条件は未確認（フェーズ3） |
@@ -299,30 +299,29 @@ Mac アプリの大きさとビルド時間（Release、arm64、同じソース�
 | `savedPetRead` | 一致 | `PetRuntimeTests/RustSavedPetReadTests`, `Castor/RustSavedPetReadTests` | 2 JSON + 43 odd + 変異 | 専用テスト（79/51はJSON経路なし） | 専用テスト（JSON 読込） | 読込テストで 1 / 0 |
 | `lipSyncAnalyzer` | 範囲不足 | `ArilsMotionTests/RustLipSyncParityTests` | 未確認 | 未確認 | 未確認 | 未確認（Accelerate と `form` 最大 0.0000028 差、既定オンは未承認） |
 | `lipSyncTimeline` | 範囲不足 | `ArilsMotionTests/RustLipSyncParityTests` | 未確認 | 未確認 | 未確認 | 同上 |
-| `subjectMask` | 一致 | `ArilsRigTests/RustSubjectMaskParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
-| `maskRefinement` | 一致 | `ArilsRigTests/RustMaskRefinementParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
-| `maskFusion` | 一致 | `ArilsRigTests/RustMaskFusionParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
-| `subjectCandidates` | 一致 | `ArilsRigTests/RustMaskFusionParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
-| `downscale` | 一致 | `ArilsRigTests/RustFaceReviewParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
-| `holeFiller` | 一致 | `ArilsRigTests/RustHoleFillerParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
-| `layers` | 一致 | `ArilsRigTests/RustLayerExtractionParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
-| `mouthKeyforms` | 一致 | `ArilsRigTests/RustPlanBindingParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
-| `partPlan` | 一致 | `ArilsRigTests/RustPlanBindingParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
-| `silhouetteDepth` | 一致 | `ArilsRigTests/RustDepthParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
-| `ribbonDepth` | 一致 | `ArilsRigTests/RustDepthParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
-| `bindingDepth` | 一致 | `ArilsRigTests/RustPlanBindingParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
-| `integrity` | 一致 | `ArilsRigTests/RustIntegrityParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
-| `poseSweep` | 一致 | `ArilsRigTests/RustIntegrityParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
-| `faceEstimate` | 一致 | `ArilsRigTests/RustFaceEstimatorParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
-| `landmarkLayout` | 一致 | `ArilsRigTests/RustFaceReviewParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
-| `faceReview` | 一致 | `ArilsRigTests/RustFaceReviewParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
-| `pairColor` | 一致 | `ArilsRigTests/RustFaceReviewParityTests` | RigCompare 10k + 20回テスト | 10枚/89出力一致 | 動く場面・rig_real 42一致 | fallback 0 |
-| `matteCleanup` | 一致 | `RustPhase3CParityTests` / `RigPortableFallbackTests` | RigCompare 10k | 10枚/89出力一致 | 背景付き・rig_real 42一致 | fallback 0 |
-| `mascotFace` | 一致 | `RustPhase3CParityTests` | RigCompare 10k | 合成20回 | rig_real 42一致 | fallback 0 |
-| `followingHair` | 一致 | `RustPhase3CParityTests` | RigCompare 10k | 保存再読込テスト | 合成・再読込一致 | fallback 0 |
+| `subjectMask` | 一致 | `ArilsRigTests/RustSubjectMaskParityTests` | RigCompare 10,000 + 20回テスト | 0回（10枚の作成はモデル経路） | 89出力で15回・same | 89出力 15 / 0、`rig_real` 0 / 0 |
+| `maskRefinement` | 一致 | `ArilsRigTests/RustMaskRefinementParityTests` | RigCompare 10,000 + 20回テスト | 0回（経路外） | 0回（経路外） | 実画像経路は0回。RigCompare・パリティで一致、fallback 0 |
+| `maskFusion` | 一致 | `ArilsRigTests/RustMaskFusionParityTests` | RigCompare 10,000 + 20回テスト | 0回（モデル無しの89出力） | `rig_real` で10回 | `rig_real` 10 / 0（89出力は0回） |
+| `subjectCandidates` | 一致 | `ArilsRigTests/RustMaskFusionParityTests` | RigCompare 10,000 + 20回テスト | 0回（`rig_real`） | 89出力で15回・same | 89出力 15 / 0、`rig_real` 0 / 0 |
+| `downscale` | 一致 | `ArilsRigTests/RustFaceReviewParityTests` | RigCompare 10,000 + 20回テスト | 10枚の `.rig` 一致（`rig_real` 84回） | 89出力 same | 89出力 40 / 0、`rig_real` 84 / 0 |
+| `holeFiller` | 一致 | `ArilsRigTests/RustHoleFillerParityTests` | RigCompare 10,000 + 20回テスト | 10枚の `.rig` 一致（`rig_real` 134回） | 89出力 same | 89出力 50 / 0、`rig_real` 134 / 0 |
+| `layers` | 一致 | `ArilsRigTests/RustLayerExtractionParityTests` | RigCompare 10,000 + 20回テスト | 10枚の `.rig` 一致 | 89出力 same | 89出力 15 / 0、`rig_real` 42 / 0 |
+| `mouthKeyforms` | 一致 | `ArilsRigTests/RustPlanBindingParityTests` | RigCompare 10,000 + 20回テスト | 10枚の `.rig` 一致 | 89出力 same | 89出力 45 / 0、`rig_real` 126 / 0 |
+| `partPlan` | 一致 | `ArilsRigTests/RustPlanBindingParityTests` | RigCompare 10,000 + 20回テスト | 10枚の `.rig` 一致 | 89出力 same | 89出力 15 / 0、`rig_real` 42 / 0 |
+| `silhouetteDepth` | 一致 | `ArilsRigTests/RustDepthParityTests` | RigCompare 10,000 + 20回テスト | 0回（経路外） | 0回（経路外） | 実画像経路は0回。RigCompare・パリティで一致、fallback 0 |
+| `ribbonDepth` | 一致 | `ArilsRigTests/RustDepthParityTests` | RigCompare 10,000 + 20回テスト | 0回（経路外） | 0回（経路外） | 実画像経路は0回。RigCompare・パリティで一致、fallback 0 |
+| `bindingDepth` | 一致 | `ArilsRigTests/RustPlanBindingParityTests` | RigCompare 10,000 + 20回テスト | 0回（経路外） | 0回（経路外） | 実画像経路は0回。RigCompare・パリティで一致、fallback 0 |
+| `integrity` | 一致 | `ArilsRigTests/RustIntegrityParityTests` | RigCompare 10,000 + 20回テスト | A時点で10枚の `.rig` 一致 | A時点で89出力 same、C以降は `poseSweep` 内 | A時点 89出力 375 / 0・`rig_real` 1050 / 0。C以降は `poseSweep` に集約（単独カウンタ0） |
+| `poseSweep` | 一致 | `ArilsRigTests/RustIntegrityParityTests` | RigCompare 10,000（980件）+ 20回テスト | `rig_real` 42回 | 89出力 same | `rig_real` 42 / 0。`integrity` / `deformation` を内包 |
+| `faceEstimate` | 一致 | `ArilsRigTests/RustFaceEstimatorParityTests` | RigCompare 10,000 + 20回テスト | 10枚の `.rig` 一致（`rig_real` 84回） | 89出力 same | 89出力 14 / 0、`rig_real` 84 / 0 |
+| `landmarkLayout` | 一致 | `ArilsRigTests/RustFaceReviewParityTests` | RigCompare 10,000 + 20回テスト | 0回（89出力・`rig_real` の作成経路） | `rig_real` で80回 | `rig_real` 80 / 0（89出力は0回） |
+| `faceReview` | 一致 | `ArilsRigTests/RustFaceReviewParityTests` | RigCompare 10,000 + 20回テスト | 10枚の `.rig` 一致（`rig_real` 186回） | 89出力 same | 89出力 15 / 0、`rig_real` 186 / 0 |
+| `pairColor` | 一致 | `ArilsRigTests/RustFaceReviewParityTests` | RigCompare 10,000 + 20回テスト | 0回（経路外） | 0回（経路外） | 実画像経路は0回。RigCompare・パリティで一致、fallback 0 |
+| `matteCleanup` | 一致 | `RustPhase3CParityTests` / `RigPortableFallbackTests` | RigCompare 10,000 | 背景付き10枚で確認 | 背景付き・89出力 same | `rig_real` 20 / 0（背景付き10枚） |
+| `mascotFace` | 一致 | `RustPhase3CParityTests` | RigCompare 10,000 + 20回テスト | 通常の切り抜き対象外 | 合成20回で一致 | `rig_real` 84 / 0 |
+| `followingHair` | 一致 | `RustPhase3CParityTests` | RigCompare 10,000 | 0回（新規作成では未使用） | 保存再読込テストで一致 | `rig_real` 0回。専用テスト・RigCompare で一致、fallback 0 |
 
-残っている `withKnownIssue` は20件（`layers` 6、`mouthKeyforms` 6、`partPlan` 6、`landmarkLayout` 2）。
-motion の3テスト・7件は解消した。`lipSyncAnalyzer` / `lipSyncTimeline` は Mac の Accelerate 版との差が残るため既定オンにしていない。
+フェーズ3終了時点で `withKnownIssue` は0件（B で20件をすべて解消）。`lipSyncAnalyzer` / `lipSyncTimeline` は Mac の Accelerate 版との差が残るため既定オンにしていない。
 
 ### 比較と基準データの結果
 
@@ -609,14 +608,43 @@ RigCompare 500シード（10 cutouts）で対象行はすべて `different=0 / n
 
 Arils/CastorDesktop の Release 構成でも成功（Debug 専用 fallback テストを除く Arils 405、Desktop 140）。Xcode Release arm64 ビルド成功、strip 後に個人パスなし・`_castor_*` 105個。
 
-### 速さとメモリ（Release、nice、5回交互、負荷平均 10.33→10.50）
+### メモリ（Release、nice、3回の最小値、負荷平均 4.5〜5.0）
 
-| 画像 | `14d2755` 最速 | 今回最速 | 比 | ピーク RSS（最小） |
-|---|---:|---:|---:|---:|
-| 1024×1024 | 253.7 ms | 187.3 ms | 0.74× | 117,616 → 138,336 kB |
-| 4096×4096 | 2,094.4 ms | 1,666.2 ms | 0.80× | 1,565,600 → 1,596,448 kB（+2.0%） |
+`layers` の入力写しをやめた後の、切り抜き10枚のピーク RSS（`/usr/bin/time -l`）と最速時間。出力 `.arils` は全件で `14d2755` と同一 SHA-256。
 
-出力 `.arils` は各サイズで基準と同一 SHA-256。4096 のピークメモリ +2.0% は +5% 以内。1024 の RSS 増は既存 A/B の Rust バッファ由来（C 追加分は増加なし）。zero-use（実画像の経路で0回）: `maskRefinement`、`silhouetteDepth`、`ribbonDepth`、`bindingDepth`、`pairColor`、`followingHair` は専用テスト・RigCompare で検証。
+4096×4096（長い辺を4096へ拡大）:
+
+| 画像 | `14d2755` ms | 今回 ms | `14d2755` RSS kB | 今回 RSS kB | RSS 差 |
+|---|---:|---:|---:|---:|---:|
+| `00003` | 1,248.7 | 1,073.1 | 1,471,312 | 1,466,656 | -0.3% |
+| `00012` | 2,212.1 | 1,941.9 | 2,313,328 | 2,211,488 | -4.4% |
+| `00019` | 1,646.3 | 1,480.5 | 1,700,656 | 1,661,136 | -2.3% |
+| `00027` | 1,621.6 | 1,458.9 | 1,783,056 | 1,725,840 | -3.2% |
+| `00040` | 640.1 | 577.9 | 700,016 | 698,544 | -0.2% |
+| `00118` | 1,198.4 | 1,012.4 | 1,384,832 | 1,384,800 | -0.0% |
+| `00155` | 1,236.5 | 1,119.9 | 1,140,992 | 1,078,272 | -5.5% |
+| `00230` | 2,167.7 | 1,952.3 | 1,963,728 | 1,959,488 | -0.2% |
+| `00280` | 1,618.8 | 1,447.1 | 1,724,816 | 1,710,768 | -0.8% |
+| `00301` | 1,475.1 | 1,272.9 | 1,393,472 | 1,387,584 | -0.4% |
+
+10枚すべてで `14d2755` 比 +0% 以内（最小 -5.5%）。修正前は4〜5枚で +5% を超えていた。
+
+1024×1024:
+
+| 画像 | `14d2755` ms | 今回 ms | `14d2755` RSS kB | 今回 RSS kB | RSS 差 |
+|---|---:|---:|---:|---:|---:|
+| `00003` | 182.9 | 147.3 | 115,616 | 134,448 | +16.3% |
+| `00012` | 263.6 | 211.8 | 161,440 | 161,888 | +0.3% |
+| `00019` | 221.3 | 185.0 | 134,576 | 144,240 | +7.2% |
+| `00027` | 230.0 | 184.8 | 126,160 | 137,824 | +9.2% |
+| `00040` | 115.7 | 98.1 | 70,048 | 81,984 | +17.0% |
+| `00118` | 178.2 | 145.5 | 112,000 | 125,456 | +12.0% |
+| `00155` | 188.0 | 154.8 | 97,744 | 108,368 | +10.9% |
+| `00230` | 277.9 | 221.9 | 151,536 | 165,168 | +9.0% |
+| `00280` | 219.9 | 181.8 | 139,936 | 147,248 | +5.2% |
+| `00301` | 223.6 | 171.1 | 111,664 | 120,800 | +8.2% |
+
+1024 は既存 A/B/C の Rust バッファぶん増える（`layers` の写しをやめても変わらない）。zero-use（実画像の経路で0回）: `maskRefinement`、`silhouetteDepth`、`ribbonDepth`、`bindingDepth`、`pairColor`、`followingHair` は専用テスト・RigCompare で検証。
 
 ### 確認していないこと・注意
 
