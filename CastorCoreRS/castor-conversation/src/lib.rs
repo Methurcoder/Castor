@@ -16,6 +16,7 @@ pub mod feeling;
 pub mod limits;
 pub mod model_names;
 pub mod reply_parse;
+pub mod sentence_stream;
 pub mod text;
 mod text_tables;
 pub mod wave;

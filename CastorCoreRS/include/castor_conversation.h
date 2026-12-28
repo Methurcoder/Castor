@@ -27,10 +27,10 @@ enum {
     CASTOR_CONVERSATION_LIMIT = 5
 };
 
-/* Reusable state for conversation kernels. The feeling tokenizer is loaded
-   once into one handle. Every handle-based export uses the `castor_ffi!`
-   handle guard, so a panic poisons the handle and leaves only destruction
-   possible. */
+/* Reusable state for conversation kernels. A handle holds either a feeling
+   tokenizer or one streaming sentence extractor. Every handle-based export
+   uses the `castor_ffi!` handle guard, so a panic poisons the handle and
+   leaves only destruction possible. */
 typedef struct CastorConversationHandle CastorConversationHandle;
 
 /// Checks an ordinary text input length against the 4 MiB limit. Returns 0
@@ -84,6 +84,21 @@ int32_t castor_conversation_feeling_encode(CastorConversationHandle *handle,
 /* Agent routing result, magic "CAGT", version 1: u32 needs_external (0/1). */
 int32_t castor_conversation_agent_routing(const uint8_t *data, size_t data_length,
                                           uint8_t **out_blob, size_t *out_length);
+
+/* Sentence-stream state, created with initial pending UTF-8 text (at most
+   4 MiB) and freed with castor_conversation_handle_free. Append returns a
+   "CSST" blob, version 1: u32 sentence_count, u32 pending_length, then for
+   each sentence u32 byte_length + UTF-8 bytes, then pending_length pending
+   bytes. Flush returns a "CSFL" blob, version 1: u32 present (0/1), u32
+   byte_length, then the UTF-8 remainder when present. Both return
+   INVALID_STATE on a feeling-tokenizer handle. */
+int32_t castor_conversation_sentence_stream_create(const uint8_t *data, size_t data_length,
+                                                   CastorConversationHandle **out_handle);
+int32_t castor_conversation_sentence_stream_append(CastorConversationHandle *handle,
+                                                   const uint8_t *data, size_t data_length,
+                                                   uint8_t **out_blob, size_t *out_length);
+int32_t castor_conversation_sentence_stream_flush(CastorConversationHandle *handle,
+                                                  uint8_t **out_blob, size_t *out_length);
 
 /* Model reply result, magic "CRPY", version 1:
    u32 motion_state (0 idle, 1 thinking, 2 listening, 3 surprised),

@@ -5596,3 +5596,129 @@ fn conversation_reply_parse_blob_layout_and_errors() {
         CASTOR_INVALID_ARGUMENT
     );
 }
+
+#[test]
+fn conversation_sentence_stream_state_blobs_and_limits() {
+    let initial = b"Hi";
+    let mut handle: *mut conversation::CastorConversationHandle = std::ptr::null_mut();
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_sentence_stream_create(
+                initial.as_ptr(), initial.len(), &mut handle)
+        },
+        CASTOR_OK
+    );
+    assert!(!handle.is_null());
+
+    let delta = " there. Next".as_bytes();
+    let mut blob: *mut u8 = std::ptr::null_mut();
+    let mut length = 0usize;
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_sentence_stream_append(
+                handle, delta.as_ptr(), delta.len(), &mut blob, &mut length)
+        },
+        CASTOR_OK
+    );
+    let bytes = unsafe { std::slice::from_raw_parts(blob, length) };
+    assert_eq!(&bytes[0..4], b"CSST");
+    assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 1);
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 1);
+    let sentence_len = u32::from_le_bytes(bytes[16..20].try_into().unwrap()) as usize;
+    assert_eq!(&bytes[20..20 + sentence_len], b"Hi there.");
+    let pending_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    assert_eq!(length, 20 + sentence_len + pending_len);
+    assert_eq!(&bytes[20 + sentence_len..], b" Next");
+    unsafe { conversation::castor_conversation_result_free(blob, length) };
+
+    let mut flush_blob: *mut u8 = std::ptr::null_mut();
+    let mut flush_length = 0usize;
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_sentence_stream_flush(
+                handle, &mut flush_blob, &mut flush_length)
+        },
+        CASTOR_OK
+    );
+    let bytes = unsafe { std::slice::from_raw_parts(flush_blob, flush_length) };
+    assert_eq!(&bytes[0..4], b"CSFL");
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 1);
+    assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize, 4);
+    assert_eq!(&bytes[16..], b"Next");
+    unsafe { conversation::castor_conversation_result_free(flush_blob, flush_length) };
+
+    // Empty flush yields present=0 and just the 16-byte header.
+    let mut empty_blob: *mut u8 = std::ptr::null_mut();
+    let mut empty_length = 0usize;
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_sentence_stream_flush(
+                handle, &mut empty_blob, &mut empty_length)
+        },
+        CASTOR_OK
+    );
+    assert_eq!(empty_length, 16);
+    let bytes = unsafe { std::slice::from_raw_parts(empty_blob, empty_length) };
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 0);
+    assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 0);
+    unsafe { conversation::castor_conversation_result_free(empty_blob, empty_length) };
+
+    // Over-limit delta fails without touching outputs; UTF-8 errors are MALFORMED.
+    let huge = vec![b'a'; 4 * 1024 * 1024 + 1];
+    let mut untouched_blob = 0x1 as *mut u8;
+    let mut untouched_length = 999usize;
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_sentence_stream_append(
+                handle, huge.as_ptr(), huge.len(), &mut untouched_blob, &mut untouched_length)
+        },
+        conversation::CASTOR_CONVERSATION_LIMIT
+    );
+    let invalid = [0xFFu8];
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_sentence_stream_append(
+                handle, invalid.as_ptr(), invalid.len(), &mut untouched_blob, &mut untouched_length)
+        },
+        conversation::CASTOR_CONVERSATION_MALFORMED
+    );
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_sentence_stream_append(
+                std::ptr::null_mut(), delta.as_ptr(), delta.len(), &mut untouched_blob, &mut untouched_length)
+        },
+        CASTOR_INVALID_ARGUMENT
+    );
+    assert_eq!(untouched_blob as usize, 0x1);
+    assert_eq!(untouched_length, 999);
+
+    // A feeling-tokenizer handle is the wrong state for stream operations.
+    let feeling = conversation::CastorConversationHandle::new_for_test();
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_sentence_stream_append(
+                &feeling as *const _ as *mut _, delta.as_ptr(), delta.len(),
+                &mut untouched_blob, &mut untouched_length)
+        },
+        CASTOR_INVALID_STATE
+    );
+    assert!(feeling.sentence_stream.is_none());
+
+    // Poisoning rejects further calls but destruction still frees.
+    unsafe { (&*handle).poison() };
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_sentence_stream_append(
+                handle, delta.as_ptr(), delta.len(), &mut untouched_blob, &mut untouched_length)
+        },
+        CASTOR_INTERNAL_ERROR
+    );
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_sentence_stream_flush(
+                handle, &mut untouched_blob, &mut untouched_length)
+        },
+        CASTOR_INTERNAL_ERROR
+    );
+    unsafe { conversation::castor_conversation_handle_free(handle) };
+}

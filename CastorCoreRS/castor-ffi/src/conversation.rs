@@ -15,6 +15,7 @@ use castor_conversation::feeling::FeelingTokenizer;
 use castor_conversation::limits::{self, ConversationError};
 use castor_conversation::model_names::parameter_scale_text;
 use castor_conversation::reply_parse::{parse_reply, OllamaReply};
+use castor_conversation::sentence_stream::SentenceStream;
 use castor_conversation::wave::decode_wave;
 
 use crate::{FfiHandle, CASTOR_INTERNAL_ERROR, CASTOR_INVALID_ARGUMENT, CASTOR_INVALID_STATE, CASTOR_OK};
@@ -30,18 +31,20 @@ const TOKEN_RESULT_VERSION: u32 = 1;
 const ROUTING_RESULT_VERSION: u32 = 1;
 const PREFERENCES_RESULT_VERSION: u32 = 1;
 const REPLY_RESULT_VERSION: u32 = 1;
+const SENTENCE_STREAM_RESULT_VERSION: u32 = 1;
 
 /// Reusable conversation/settings state. The poison flag is set when an FFI
 /// call on this handle panics; afterwards only destruction is allowed.
 pub struct CastorConversationHandle {
     poisoned: AtomicBool,
     pub(crate) tokenizer: Option<FeelingTokenizer>,
+    pub(crate) sentence_stream: Option<SentenceStream>,
 }
 
 impl CastorConversationHandle {
     #[cfg(test)]
     pub(crate) fn new_for_test() -> Self {
-        Self { poisoned: AtomicBool::new(false), tokenizer: None }
+        Self { poisoned: AtomicBool::new(false), tokenizer: None, sentence_stream: None }
     }
 }
 
@@ -227,6 +230,55 @@ fn reply_blob(reply: &OllamaReply) -> Result<Vec<u8>, ConversationError> {
     Ok(bytes)
 }
 
+fn sentence_append_blob(
+    sentences: &[String],
+    pending: &str,
+) -> Result<Vec<u8>, ConversationError> {
+    let count = u32::try_from(sentences.len()).map_err(|_| ConversationError::Limit("sentences"))?;
+    let pending_length = u32::try_from(pending.len()).map_err(|_| ConversationError::Limit("pending"))?;
+    let mut payload = 16usize;
+    for sentence in sentences {
+        let _ = u32::try_from(sentence.len()).map_err(|_| ConversationError::Limit("sentence"))?;
+        payload = payload
+            .checked_add(4)
+            .and_then(|value| value.checked_add(sentence.len()))
+            .ok_or(ConversationError::InvalidArgument)?;
+    }
+    let total = payload
+        .checked_add(pending.len())
+        .ok_or(ConversationError::InvalidArgument)?;
+    let mut bytes = allocate_blob(total)?;
+    bytes.extend_from_slice(b"CSST");
+    bytes.extend_from_slice(&SENTENCE_STREAM_RESULT_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&count.to_le_bytes());
+    bytes.extend_from_slice(&pending_length.to_le_bytes());
+    for sentence in sentences {
+        let len = u32::try_from(sentence.len()).map_err(|_| ConversationError::Limit("sentence"))?;
+        bytes.extend_from_slice(&len.to_le_bytes());
+        bytes.extend_from_slice(sentence.as_bytes());
+    }
+    bytes.extend_from_slice(pending.as_bytes());
+    Ok(bytes)
+}
+
+fn sentence_flush_blob(remainder: Option<&str>) -> Result<Vec<u8>, ConversationError> {
+    let (present, text) = match remainder {
+        Some(text) => (1u32, text),
+        None => (0u32, ""),
+    };
+    let length = u32::try_from(text.len()).map_err(|_| ConversationError::Limit("remainder"))?;
+    let total = 16usize
+        .checked_add(text.len())
+        .ok_or(ConversationError::InvalidArgument)?;
+    let mut bytes = allocate_blob(total)?;
+    bytes.extend_from_slice(b"CSFL");
+    bytes.extend_from_slice(&SENTENCE_STREAM_RESULT_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&present.to_le_bytes());
+    bytes.extend_from_slice(&length.to_le_bytes());
+    bytes.extend_from_slice(text.as_bytes());
+    Ok(bytes)
+}
+
 crate::castor_ffi! {
     /// Checks an ordinary conversation/settings text input length against the
     /// 4 MiB limit. Returns 0 on success and 1 (invalid argument) if over.
@@ -322,6 +374,7 @@ crate::castor_ffi! {
                 let boxed = Box::new(CastorConversationHandle {
                     poisoned: AtomicBool::new(false),
                     tokenizer: Some(tokenizer),
+                    sentence_stream: None,
                 });
                 *out_handle = Box::into_raw(boxed);
                 *out_begin_id = begin_id;
@@ -494,6 +547,91 @@ crate::castor_ffi! {
         }
         let input = slice::from_raw_parts(data, data_length);
         let blob = match write_preferences(input).and_then(|json| preferences_blob(&json)) {
+            Ok(blob) => blob,
+            Err(error) => return kernel_status_for(error),
+        };
+        write_blob(blob, out_blob, out_length)
+    }
+}
+
+crate::castor_ffi! {
+    /// Creates a conversation handle holding one sentence-stream state
+    /// initialized with optional pending text (at most 4 MiB).
+    fn castor_conversation_sentence_stream_create(
+        data: *const u8,
+        data_length: usize,
+        out_handle: *mut *mut CastorConversationHandle,
+    ) -> i32 {
+        if data.is_null() || out_handle.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let initial = match utf8_input(data, data_length) {
+            Ok(text) => text,
+            Err(error) => return kernel_status_for(error),
+        };
+        match SentenceStream::new(initial) {
+            Ok(stream) => {
+                let boxed = Box::new(CastorConversationHandle {
+                    poisoned: AtomicBool::new(false),
+                    tokenizer: None,
+                    sentence_stream: Some(stream),
+                });
+                unsafe { *out_handle = Box::into_raw(boxed) };
+                CASTOR_OK
+            }
+            Err(error) => kernel_status_for(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// Appends one streamed UTF-8 delta (at most 4 MiB) to a sentence-stream
+    /// handle and returns a `CSST` blob with emitted sentences and the new
+    /// pending text.
+    fn castor_conversation_sentence_stream_append(
+        handle: *mut CastorConversationHandle,
+        data: *const u8,
+        data_length: usize,
+        out_blob: *mut *mut u8,
+        out_length: *mut usize,
+    ) handle(handle) -> i32 {
+        if handle.is_null() || data.is_null() || out_blob.is_null() || out_length.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let delta = match utf8_input(data, data_length) {
+            Ok(text) => text,
+            Err(error) => return kernel_status_for(error),
+        };
+        let stream = match unsafe { &mut *handle }.sentence_stream.as_mut() {
+            Some(stream) => stream,
+            None => return CASTOR_INVALID_STATE,
+        };
+        let blob = match stream.append(delta).and_then(|sentences| {
+            sentence_append_blob(&sentences, stream.pending())
+        }) {
+            Ok(blob) => blob,
+            Err(error) => return kernel_status_for(error),
+        };
+        write_blob(blob, out_blob, out_length)
+    }
+}
+
+crate::castor_ffi! {
+    /// Flushes the trailing incomplete text of a sentence-stream handle into a
+    /// `CSFL` blob (present flag, length, UTF-8 remainder).
+    fn castor_conversation_sentence_stream_flush(
+        handle: *mut CastorConversationHandle,
+        out_blob: *mut *mut u8,
+        out_length: *mut usize,
+    ) handle(handle) -> i32 {
+        if handle.is_null() || out_blob.is_null() || out_length.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let stream = match unsafe { &mut *handle }.sentence_stream.as_mut() {
+            Some(stream) => stream,
+            None => return CASTOR_INVALID_STATE,
+        };
+        let blob = match stream.flush().and_then(|remainder| sentence_flush_blob(remainder.as_deref())) {
             Ok(blob) => blob,
             Err(error) => return kernel_status_for(error),
         };
