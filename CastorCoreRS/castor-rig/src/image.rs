@@ -164,20 +164,7 @@ impl Bitmap {
 
     /// `cropped(to:)` with CGRect bounds.
     pub fn cropped(&self, r: &Rect) -> Bitmap {
-        let min_x = 0i64.max(r.min_x() as i64);
-        let min_y = 0i64.max(r.min_y() as i64);
-        let max_x = (self.width as i64).min(r.max_x().ceil() as i64);
-        let max_y = (self.height as i64).min(r.max_y().ceil() as i64);
-        if !(max_x > min_x && max_y > min_y) {
-            return Bitmap::empty(0, 0);
-        }
-        let (w, h) = ((max_x - min_x) as usize, (max_y - min_y) as usize);
-        let mut out = Bitmap::empty(w, h);
-        for y in 0..h {
-            let src = ((min_y as usize + y) * self.width + min_x as usize) * 4;
-            out.pixels[y * w * 4..(y + 1) * w * 4].copy_from_slice(&self.pixels[src..src + w * 4]);
-        }
-        out
+        crop_rgba(self.width, self.height, &self.pixels, r)
     }
 
     /// `Bitmap.luminance`: un-premultiplied luminance in 0...1 (0 when transparent).
@@ -215,6 +202,100 @@ impl Bitmap {
         }
         Some([p[0] / p[3], p[1] / p[3], p[2] / p[3]])
     }
+}
+
+fn crop_rgba(width: usize, height: usize, pixels: &[u8], r: &Rect) -> Bitmap {
+    let min_x = 0i64.max(r.min_x() as i64);
+    let min_y = 0i64.max(r.min_y() as i64);
+    let max_x = (width as i64).min(r.max_x().ceil() as i64);
+    let max_y = (height as i64).min(r.max_y().ceil() as i64);
+    if !(max_x > min_x && max_y > min_y) {
+        return Bitmap::empty(0, 0);
+    }
+    let (w, h) = ((max_x - min_x) as usize, (max_y - min_y) as usize);
+    let mut out = Bitmap::empty(w, h);
+    for y in 0..h {
+        let src = ((min_y as usize + y) * width + min_x as usize) * 4;
+        out.pixels[y * w * 4..(y + 1) * w * 4].copy_from_slice(&pixels[src..src + w * 4]);
+    }
+    out
+}
+
+/// Read-only view of a `Bitmap` owned by the caller. Used at the C ABI for
+/// inputs that are only read during the call, so large images and masks are
+/// not copied before extraction.
+#[derive(Clone, Copy)]
+pub struct BitmapRef<'a> {
+    pub width: usize,
+    pub height: usize,
+    pub pixels: &'a [u8],
+}
+
+impl BitmapRef<'_> {
+    #[inline(always)]
+    pub fn contains(&self, x: i64, y: i64) -> bool {
+        x >= 0 && (x as usize) < self.width && y >= 0 && (y as usize) < self.height
+    }
+
+    #[inline(always)]
+    pub fn rgba(&self, x: i64, y: i64) -> V4 {
+        if !self.contains(x, y) {
+            return [0.0; 4];
+        }
+        let i = (y as usize * self.width + x as usize) * 4;
+        [
+            self.pixels[i] as f32 / 255.0,
+            self.pixels[i + 1] as f32 / 255.0,
+            self.pixels[i + 2] as f32 / 255.0,
+            self.pixels[i + 3] as f32 / 255.0,
+        ]
+    }
+
+    pub fn cropped(&self, r: &Rect) -> Bitmap {
+        crop_rgba(self.width, self.height, self.pixels, r)
+    }
+}
+
+/// Common read-only pixel access for an owned `Bitmap` and a borrowed
+/// `BitmapRef`, so helpers such as `subject_blur` do not need an owned copy.
+pub trait BitmapRead {
+    fn width(&self) -> usize;
+    fn height(&self) -> usize;
+    fn pixels(&self) -> &[u8];
+
+    #[inline(always)]
+    fn rgba(&self, x: i64, y: i64) -> V4 {
+        let (w, h) = (self.width(), self.height());
+        if x < 0 || y < 0 || x as usize >= w || y as usize >= h {
+            return [0.0; 4];
+        }
+        let pixels = self.pixels();
+        let i = (y as usize * w + x as usize) * 4;
+        [
+            pixels[i] as f32 / 255.0,
+            pixels[i + 1] as f32 / 255.0,
+            pixels[i + 2] as f32 / 255.0,
+            pixels[i + 3] as f32 / 255.0,
+        ]
+    }
+}
+
+impl BitmapRead for Bitmap {
+    #[inline(always)]
+    fn width(&self) -> usize { self.width }
+    #[inline(always)]
+    fn height(&self) -> usize { self.height }
+    #[inline(always)]
+    fn pixels(&self) -> &[u8] { &self.pixels }
+}
+
+impl BitmapRead for BitmapRef<'_> {
+    #[inline(always)]
+    fn width(&self) -> usize { self.width }
+    #[inline(always)]
+    fn height(&self) -> usize { self.height }
+    #[inline(always)]
+    fn pixels(&self) -> &[u8] { self.pixels }
 }
 
 #[derive(Debug, PartialEq)]
@@ -290,6 +371,46 @@ impl FloatPlane {
             }
         }
         result
+    }
+}
+
+/// Read-only view of a `FloatPlane` owned by the caller.
+#[derive(Clone, Copy)]
+pub struct FloatPlaneRef<'a> {
+    pub width: usize,
+    pub height: usize,
+    pub values: &'a [f32],
+}
+
+impl FloatPlaneRef<'_> {
+    #[inline(always)]
+    pub fn get(&self, x: i64, y: i64) -> f32 {
+        if x < 0 || y < 0 || x as usize >= self.width || y as usize >= self.height {
+            return 0.0;
+        }
+        self.values[y as usize * self.width + x as usize]
+    }
+
+    /// `sample(u:v:)`: bilinear in normalized coordinates.
+    pub fn sample(&self, u: f32, v: f32) -> f32 {
+        if self.width == 0 || self.height == 0 {
+            return 0.0;
+        }
+        let w = self.width as i64;
+        let h = self.height as i64;
+        let x = smin(smax(u, 0.0), 1.0) * (w - 1) as f32;
+        let y = smin(smax(v, 0.0), 1.0) * (h - 1) as f32;
+        let x0 = x.floor() as i64;
+        let y0 = y.floor() as i64;
+        let fx = x - x0 as f32;
+        let fy = y - y0 as f32;
+        let x1 = (x0 + 1).min(w - 1);
+        let y1 = (y0 + 1).min(h - 1);
+        let top = self.get(x0, y0) + (self.get(x1, y0) - self.get(x0, y0)) * fx;
+        let bottom_left = self.get(x0, y1);
+        let bottom_right = self.get(x1, y1);
+        let bottom = bottom_left + (bottom_right - bottom_left) * fx;
+        top + (bottom - top) * fy
     }
 }
 

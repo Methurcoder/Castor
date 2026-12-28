@@ -4,7 +4,7 @@
 
 use crate::depth::{HeadProfile, Plan};
 use crate::hole_filler::{fill_hole, Region, Settings};
-use crate::image::{alloc_copy, alloc_filled, alloc_with_capacity, dmax, dmin, smax, smin, Bitmap, FloatPlane, Rect, V4};
+use crate::image::{alloc_copy, alloc_filled, alloc_with_capacity, dmax, dmin, smax, smin, Bitmap, BitmapRef, FloatPlaneRef, Rect, V4};
 use crate::pupil::PupilSplit;
 use crate::side_hair;
 
@@ -284,7 +284,7 @@ pub struct Extracted {
     pub eye_right_pupil: Option<ExtractedPupil>,
 }
 
-fn mask_value(mask: &FloatPlane, width: usize, height: usize, sharpen: bool, x: i64, y: i64) -> f32 {
+fn mask_value(mask: &FloatPlaneRef<'_>, width: usize, height: usize, sharpen: bool, x: i64, y: i64) -> f32 {
     if !(width > 1 && height > 1) {
         return 0.0;
     }
@@ -310,7 +310,7 @@ fn cap_alpha(bitmap: &mut Bitmap, x: i64, y: i64, mask: f32) {
     }
 }
 
-pub fn occlusion_repair_mask(source: &Bitmap, subject_mask: &FloatPlane, plan: &LayerPlan, sharpen: bool, envelope: &Envelope) -> Option<Bitmap> {
+pub fn occlusion_repair_mask(source: &BitmapRef<'_>, subject_mask: &FloatPlaneRef<'_>, plan: &LayerPlan, sharpen: bool, envelope: &Envelope) -> Option<Bitmap> {
     if !(source.width > 1 && source.height > 1) {
         return None;
     }
@@ -331,11 +331,11 @@ pub fn occlusion_repair_mask(source: &Bitmap, subject_mask: &FloatPlane, plan: &
 }
 
 pub fn extract(
-    source: &Bitmap,
-    subject_mask: &FloatPlane,
+    source: &BitmapRef<'_>,
+    subject_mask: &FloatPlaneRef<'_>,
     plan: &LayerPlan,
     sharpen: bool,
-    inpainted: Option<&Bitmap>,
+    inpainted: Option<&BitmapRef<'_>>,
     envelope: &Envelope,
 ) -> Extracted {
     let (width, height) = (source.width, source.height);

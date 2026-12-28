@@ -103,6 +103,49 @@ unsafe fn plane(values: *const f32, length: usize, width: u32, height: u32) -> R
     Ok(FloatPlane { width: width as usize, height: height as usize, values: copied })
 }
 
+/// Borrows the caller's RGBA8 bitmap for the duration of a call after the same
+/// dimension, length and pointer checks as `bitmap()`. The bytes are neither
+/// copied nor modified.
+unsafe fn bitmap_ref<'a>(pixels: *const u8, length: usize, width: u32, height: u32) -> Result<BitmapRef<'a>, i32> {
+    let count = checked_dimensions(width, height)?;
+    let bytes = count.checked_mul(4).ok_or(CASTOR_INVALID_ARGUMENT)?;
+    if length != bytes {
+        return Err(CASTOR_INVALID_ARGUMENT);
+    }
+    if count == 0 {
+        return Ok(BitmapRef { width: width as usize, height: height as usize, pixels: &[] });
+    }
+    if pixels.is_null() {
+        return Err(CASTOR_INVALID_ARGUMENT);
+    }
+    Ok(BitmapRef {
+        width: width as usize,
+        height: height as usize,
+        pixels: slice::from_raw_parts(pixels, bytes),
+    })
+}
+
+/// Borrows the caller's mask/depth plane for the duration of a call after the
+/// same dimension, exact-length and pointer checks as `plane()`. The values
+/// are neither copied nor modified.
+unsafe fn plane_ref<'a>(values: *const f32, length: usize, width: u32, height: u32) -> Result<FloatPlaneRef<'a>, i32> {
+    let count = checked_dimensions(width, height)?;
+    if length != count {
+        return Err(CASTOR_INVALID_ARGUMENT);
+    }
+    if count == 0 {
+        return Ok(FloatPlaneRef { width: width as usize, height: height as usize, values: &[] });
+    }
+    if values.is_null() {
+        return Err(CASTOR_INVALID_ARGUMENT);
+    }
+    Ok(FloatPlaneRef {
+        width: width as usize,
+        height: height as usize,
+        values: slice::from_raw_parts(values, count),
+    })
+}
+
 fn check_f32_output(out: *mut f32, capacity: usize, needed: usize) -> Result<(), i32> {
     if capacity < needed || (needed > 0 && out.is_null()) {
         return Err(CASTOR_INVALID_ARGUMENT);
@@ -184,7 +227,7 @@ crate::castor_ffi! {
     }
 }
 
-use castor_rig::image::{Bitmap, FloatPlane};
+use castor_rig::image::{Bitmap, BitmapRef, FloatPlane, FloatPlaneRef};
 use castor_rig::subject_mask;
 
 crate::castor_ffi! {
@@ -805,11 +848,11 @@ crate::castor_ffi! {
         if out_layers.is_null() {
             return CASTOR_INVALID_ARGUMENT;
         }
-        let source = match bitmap(pixels, pixel_length, width, height) {
+        let source = match bitmap_ref(pixels, pixel_length, width, height) {
             Ok(v) => v,
             Err(status) => return status,
         };
-        let m = match plane(mask, mask_length, mask_width, mask_height) {
+        let m = match plane_ref(mask, mask_length, mask_width, mask_height) {
             Ok(v) => v,
             Err(status) => return status,
         };
@@ -823,7 +866,7 @@ crate::castor_ffi! {
         let inpainted = if inpainted.is_null() {
             None
         } else {
-            match bitmap(inpainted, inpainted_length, inpainted_width, inpainted_height) {
+            match bitmap_ref(inpainted, inpainted_length, inpainted_width, inpainted_height) {
                 Ok(b) => Some(b),
                 Err(status) => return status,
             }
@@ -942,11 +985,11 @@ crate::castor_ffi! {
         if out_found.is_null() || out_length < byte_count || (byte_count > 0 && out_pixels.is_null()) {
             return CASTOR_INVALID_ARGUMENT;
         }
-        let source = match bitmap(pixels, pixel_length, width, height) {
+        let source = match bitmap_ref(pixels, pixel_length, width, height) {
             Ok(v) => v,
             Err(status) => return status,
         };
-        let m = match plane(mask, mask_length, mask_width, mask_height) {
+        let m = match plane_ref(mask, mask_length, mask_width, mask_height) {
             Ok(v) => v,
             Err(status) => return status,
         };

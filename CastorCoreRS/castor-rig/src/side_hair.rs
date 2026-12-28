@@ -3,7 +3,7 @@
 //! `HeadDisocclusionEnvelope.supported`.
 
 use crate::depth::HeadProfile;
-use crate::image::{alloc_filled, alloc_with_capacity, dmax, smax, smin, Bitmap, FloatPlane, Rect, V4};
+use crate::image::{alloc_copy, alloc_filled, alloc_with_capacity, dmax, smax, smin, Bitmap, BitmapRead, FloatPlane, Rect, V4};
 use crate::layers::{Envelope, LayerPlan};
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
@@ -64,24 +64,28 @@ fn box_pass(values: &[V4], width: usize, height: usize, radius: i64) -> Vec<V4> 
 }
 
 /// `SideHairRegion.subjectBlur`.
-pub fn subject_blur(
-    source: &Bitmap,
+pub fn subject_blur<S: BitmapRead + ?Sized>(
+    source: &S,
     region: &Rect,
     radius: i64,
     mask: impl Fn(i64, i64) -> f32,
 ) -> Bitmap {
-    let mut result = source.clone();
+    let mut result = Bitmap {
+        width: source.width(),
+        height: source.height(),
+        pixels: alloc_copy(source.pixels()),
+    };
     let min_x = 0i64.max(region.min_x() as i64);
-    let max_x = (source.width as i64).min(region.max_x().ceil() as i64);
+    let max_x = (source.width() as i64).min(region.max_x().ceil() as i64);
     let min_y = 0i64.max(region.min_y() as i64);
-    let max_y = (source.height as i64).min(region.max_y().ceil() as i64);
+    let max_y = (source.height() as i64).min(region.max_y().ceil() as i64);
     if !(max_x > min_x && max_y > min_y && radius > 0) {
         return result;
     }
     let x0 = 0i64.max(min_x - radius);
-    let x1 = (source.width as i64).min(max_x + radius);
+    let x1 = (source.width() as i64).min(max_x + radius);
     let y0 = 0i64.max(min_y - radius);
-    let y1 = (source.height as i64).min(max_y + radius);
+    let y1 = (source.height() as i64).min(max_y + radius);
     let width = (x1 - x0) as usize;
     let height = (y1 - y0) as usize;
     let mut weighted = alloc_filled(width * height, [0.0f32; 4]);
