@@ -1,6 +1,13 @@
 import ArilsCore
 import Foundation
 
+/// Internal marker thrown when a Rust inference kernel reports failure. The
+/// public entry point catches only this and restarts the whole call in Swift;
+/// model errors and shape errors propagate unchanged.
+enum RustInferFailure: Error {
+    case failed
+}
+
 #if DEBUG
 /// Test-only, thread-local one-shot failure switches for the inference
 /// modules. Each switch is consumed by the next Rust hand-off of that module

@@ -186,8 +186,8 @@ fn minimal_rig_blob() -> Vec<u8> {
 // --------------------------------------------------------------- tests ---
 
 #[test]
-fn abi_version_is_eleven() {
-    assert_eq!(unsafe { castor_core_abi_version() }, 11);
+fn abi_version_is_twelve() {
+    assert_eq!(unsafe { castor_core_abi_version() }, 12);
 }
 
 #[test]
@@ -2403,5 +2403,313 @@ fn infer_work_handle_panics_poison_and_reject_later_calls() {
             infer::status_for(castor_infer::limits::LimitError::InvalidArgument),
             CASTOR_INVALID_ARGUMENT
         );
+    }
+}
+
+#[test]
+fn infer_segmentation_downsample_matches_kernel_and_checks_limits() {
+    use castor_infer::segmentation;
+    unsafe {
+        let mut source = vec![0u8; 7 * 5 * 4];
+        let mut g: u32 = 0x1234_5678;
+        for byte in &mut source {
+            g = g.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *byte = (g >> 24) as u8;
+        }
+        let expected = segmentation::downsample(&source, 7, 5, 3, 2).unwrap();
+        let mut out = vec![9u8; 3 * 2 * 4];
+        assert_eq!(
+            infer::castor_infer_segmentation_downsample(
+                source.as_ptr(), source.len(), 7, 5, 3, 2, out.as_mut_ptr(), out.len(),
+            ),
+            CASTOR_OK
+        );
+        assert_eq!(out, expected);
+
+        let mut untouched = [7u8; 24];
+        assert_eq!(
+            infer::castor_infer_segmentation_downsample(
+                source.as_ptr(), source.len(), 7, 5, 3, 2, std::ptr::null_mut(), untouched.len(),
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_segmentation_downsample(
+                std::ptr::null(), source.len(), 7, 5, 3, 2, untouched.as_mut_ptr(), untouched.len(),
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_segmentation_downsample(
+                source.as_ptr(), source.len(), 7, 5, 3, 2, untouched.as_mut_ptr(), 23,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_segmentation_downsample(
+                source.as_ptr(), source.len() - 1, 7, 5, 3, 2, untouched.as_mut_ptr(), untouched.len(),
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_segmentation_downsample(
+                source.as_ptr(), source.len(), 7, 5, 0, 2, untouched.as_mut_ptr(), untouched.len(),
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_segmentation_downsample(
+                source.as_ptr(), source.len(), 65_536, 1, 3, 2, untouched.as_mut_ptr(), untouched.len(),
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_segmentation_downsample(
+                source.as_ptr(), source.len(), 7, 5, 65_535, 4097, untouched.as_mut_ptr(), untouched.len(),
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(untouched, [7u8; 24]);
+        // A larger output buffer writes only the needed prefix.
+        let mut larger = [9u8; 32];
+        assert_eq!(
+            infer::castor_infer_segmentation_downsample(
+                source.as_ptr(), source.len(), 7, 5, 3, 2, larger.as_mut_ptr(), larger.len(),
+            ),
+            CASTOR_OK
+        );
+        assert_eq!(&larger[..24], &expected[..]);
+        assert_eq!(&larger[24..], &[9u8; 8]);
+    }
+}
+
+#[test]
+fn infer_segmentation_handoff_runs_model_request_and_finish() {
+    use castor_infer::segmentation::{self, Letterbox};
+    unsafe fn name(ptr: *const u8) -> Option<String> {
+        if ptr.is_null() {
+            None
+        } else {
+            Some(std::ffi::CStr::from_ptr(ptr as *const std::os::raw::c_char).to_string_lossy().into_owned())
+        }
+    }
+    unsafe {
+        let mut work: *mut infer::CastorInferWork = std::ptr::null_mut();
+        assert_eq!(infer::castor_infer_work_create(std::ptr::null_mut()), CASTOR_INVALID_ARGUMENT);
+        assert_eq!(infer::castor_infer_work_create(&mut work), CASTOR_OK);
+        assert!(!work.is_null());
+
+        // Empty work has no request.
+        assert!(infer::castor_infer_work_request_model(work).is_null());
+        assert!(infer::castor_infer_work_request_input(work).is_null());
+        assert!(infer::castor_infer_work_request_output(work).is_null());
+        let mut dims = [77u32; 4];
+        let mut rank = 88u32;
+        assert_eq!(
+            infer::castor_infer_work_request_shape(work, dims.as_mut_ptr(), 4, &mut rank),
+            CASTOR_INVALID_STATE
+        );
+        assert_eq!(dims, [77u32; 4]);
+        assert_eq!(rank, 88);
+
+        // Invalid begin arguments leave the work empty.
+        assert_eq!(
+            infer::castor_infer_segmentation_begin(work, -1, 0, 4, 2, 5, 3),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_segmentation_begin(work, 0, 0, 0, 2, 5, 3),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_segmentation_begin(work, 1023, 0, 2, 2, 5, 3),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_segmentation_begin(work, 0, 0, 4, 2, 0, 3),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_segmentation_begin(work, 0, 0, 4, 2, 65_536, 3),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(infer::castor_infer_work_request_model(work).is_null());
+
+        // A small crop inside the 1024 square keeps the test fast.
+        assert_eq!(
+            infer::castor_infer_segmentation_begin(work, 2, 3, 4, 2, 5, 3),
+            CASTOR_OK
+        );
+        assert_eq!(
+            infer::castor_infer_segmentation_begin(work, 2, 3, 4, 2, 5, 3),
+            CASTOR_INVALID_STATE
+        );
+        assert_eq!(name(infer::castor_infer_work_request_model(work)).as_deref(), Some("AnimeSegmentation"));
+        assert_eq!(name(infer::castor_infer_work_request_input(work)).as_deref(), Some("image"));
+        assert_eq!(name(infer::castor_infer_work_request_output(work)).as_deref(), Some("probability"));
+        assert_eq!(
+            infer::castor_infer_work_request_shape(work, dims.as_mut_ptr(), 3, &mut rank),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(dims, [77u32; 4]);
+        assert_eq!(rank, 88);
+        assert_eq!(
+            infer::castor_infer_work_request_shape(work, dims.as_mut_ptr(), 4, &mut rank),
+            CASTOR_OK
+        );
+        assert_eq!(dims, [1, 3, 1024, 1024]);
+        assert_eq!(rank, 4);
+
+        let letterboxed: Vec<u8> = (0..4 * 2 * 4).map(|i| (i * 41 + 7) as u8).collect();
+        let mut input = vec![5.0f32; 3 * 1024 * 1024];
+        // Finish before the input is written is an invalid state.
+        let answer: Vec<f32> = (0..1024 * 1024).map(|i| ((i * 37) % 1024) as f32 / 1023.0).collect();
+        let mut out = vec![6.0f32; 5 * 3];
+        assert_eq!(
+            infer::castor_infer_segmentation_finish(
+                work, answer.as_ptr(), answer.len(), out.as_mut_ptr(), out.len(),
+            ),
+            CASTOR_INVALID_STATE
+        );
+        assert_eq!(out, [6.0f32; 15]);
+        assert_eq!(
+            infer::castor_infer_segmentation_write_input(
+                work, letterboxed.as_ptr(), letterboxed.len() - 1, input.as_mut_ptr(), input.len(),
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(input.iter().all(|&v| v == 5.0));
+        assert_eq!(
+            infer::castor_infer_segmentation_write_input(
+                work, letterboxed.as_ptr(), letterboxed.len(), input.as_mut_ptr(), input.len() - 1,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(input.iter().all(|&v| v == 5.0));
+        assert_eq!(
+            infer::castor_infer_segmentation_write_input(
+                work, letterboxed.as_ptr(), letterboxed.len(), input.as_mut_ptr(), input.len(),
+            ),
+            CASTOR_OK
+        );
+        // Padding stays zero and the crop lands at (left, top).
+        let plane = 1024usize * 1024;
+        for &(x, y) in &[(0usize, 0usize), (2, 2), (7, 2), (3, 1), (3, 4)] {
+            assert_eq!(input[y * 1024 + x], 0.0);
+            assert_eq!(input[plane + y * 1024 + x], 0.0);
+            assert_eq!(input[2 * plane + y * 1024 + x], 0.0);
+        }
+        for y in 0..2 {
+            for x in 0..4 {
+                let source = (y * 4 + x) * 4;
+                let target = (y + 2) * 1024 + (x + 3);
+                assert_eq!(input[target], letterboxed[source] as f32 / 255.0);
+                assert_eq!(input[plane + target], letterboxed[source + 1] as f32 / 255.0);
+                assert_eq!(input[2 * plane + target], letterboxed[source + 2] as f32 / 255.0);
+            }
+        }
+        // Wrong answer length and a non-finite answer keep the output intact.
+        assert_eq!(
+            infer::castor_infer_segmentation_finish(
+                work, answer.as_ptr(), answer.len() - 1, out.as_mut_ptr(), out.len(),
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(out, [6.0f32; 15]);
+        let mut bad = answer.clone();
+        bad[5000] = f32::NAN;
+        assert_eq!(
+            infer::castor_infer_segmentation_finish(
+                work, bad.as_ptr(), bad.len(), out.as_mut_ptr(), out.len(),
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(out, [6.0f32; 15]);
+
+        assert_eq!(
+            infer::castor_infer_segmentation_finish(
+                work, answer.as_ptr(), answer.len(), out.as_mut_ptr(), out.len(),
+            ),
+            CASTOR_OK
+        );
+        let box_ = Letterbox { top: 2, left: 3, height: 2, width: 4 };
+        let expected = segmentation::resize_crop(&answer, 1024, box_, 5, 3).unwrap();
+        assert_eq!(out, expected);
+
+        // Finished work rejects every further stage and frees cleanly.
+        assert_eq!(
+            infer::castor_infer_segmentation_finish(
+                work, answer.as_ptr(), answer.len(), out.as_mut_ptr(), out.len(),
+            ),
+            CASTOR_INVALID_STATE
+        );
+        assert_eq!(
+            infer::castor_infer_segmentation_write_input(
+                work, letterboxed.as_ptr(), letterboxed.len(), input.as_mut_ptr(), input.len(),
+            ),
+            CASTOR_INVALID_STATE
+        );
+        assert!(infer::castor_infer_work_request_model(work).is_null());
+        assert_eq!(
+            infer::castor_infer_work_request_shape(work, dims.as_mut_ptr(), 4, &mut rank),
+            CASTOR_INVALID_STATE
+        );
+        infer::castor_infer_work_destroy(work);
+    }
+}
+
+#[test]
+fn infer_segmentation_poisoned_work_rejects_and_destroy_frees() {
+    use castor_infer::segmentation;
+    unsafe {
+        let mut work: *mut infer::CastorInferWork = std::ptr::null_mut();
+        assert_eq!(infer::castor_infer_work_create(&mut work), CASTOR_OK);
+        assert_eq!(
+            infer::castor_infer_segmentation_begin(work, 0, 0, 2, 2, 3, 3),
+            CASTOR_OK
+        );
+        assert_eq!(castor_test_panic_on_infer_work(work), CASTOR_INTERNAL_ERROR);
+
+        assert!(infer::castor_infer_work_request_model(work).is_null());
+        assert!(infer::castor_infer_work_request_input(work).is_null());
+        assert!(infer::castor_infer_work_request_output(work).is_null());
+        let mut dims = [77u32; 4];
+        let mut rank = 88u32;
+        assert_eq!(
+            infer::castor_infer_work_request_shape(work, dims.as_mut_ptr(), 4, &mut rank),
+            CASTOR_INTERNAL_ERROR
+        );
+        let letterboxed = [1u8; 2 * 2 * 4];
+        let mut input = vec![5.0f32; 3 * 1024 * 1024];
+        assert_eq!(
+            infer::castor_infer_segmentation_write_input(
+                work, letterboxed.as_ptr(), letterboxed.len(), input.as_mut_ptr(), input.len(),
+            ),
+            CASTOR_INTERNAL_ERROR
+        );
+        assert_eq!(input[0], 5.0);
+        let answer = vec![0.5f32; 1024 * 1024];
+        let mut out = [6.0f32; 3 * 3];
+        assert_eq!(
+            infer::castor_infer_segmentation_finish(
+                work, answer.as_ptr(), answer.len(), out.as_mut_ptr(), out.len(),
+            ),
+            CASTOR_INTERNAL_ERROR
+        );
+        assert_eq!(out, [6.0f32; 9]);
+        assert_eq!(
+            infer::castor_infer_segmentation_begin(work, 0, 0, 2, 2, 3, 3),
+            CASTOR_INTERNAL_ERROR
+        );
+        infer::castor_infer_work_destroy(work);
+        // The kernel still works through a fresh handle.
+        let mut fresh: *mut infer::CastorInferWork = std::ptr::null_mut();
+        assert_eq!(infer::castor_infer_work_create(&mut fresh), CASTOR_OK);
+        assert_eq!(
+            infer::castor_infer_segmentation_begin(fresh, 0, 0, 2, 2, 3, 3),
+            CASTOR_OK
+        );
+        infer::castor_infer_work_destroy(fresh);
+        assert_eq!(segmentation::INPUT_SHAPE, [1, 3, 1024, 1024]);
     }
 }

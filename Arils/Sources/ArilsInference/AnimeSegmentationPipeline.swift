@@ -1,5 +1,8 @@
 import ArilsCore
 import Foundation
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
 
 /// Where the source image sits inside the letterboxed network input.
 public struct AnimeSegmentationLetterbox: Equatable, Sendable {
@@ -50,6 +53,30 @@ public final class AnimeSegmentationPipeline: @unchecked Sendable {
         defer { lock.unlock() }
         let size = Self.inputSize
         guard pixels.count == box.width * box.height * 4 else { throw InferenceError.unexpectedShape("letterboxed pixels") }
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.segmentation) {
+            do {
+                let result = try Self.rustProbability(model: model, letterboxed: pixels, box: box,
+                                                      sourceWidth: sourceWidth, sourceHeight: sourceHeight)
+                RustCoreActivity.recordRust(.segmentation)
+                return result
+            } catch RustInferFailure.failed {
+                RustCoreActivity.recordFallback(.segmentation)
+            }
+            // Rust failed part-way: restart the whole public entry in Swift.
+            return try Self.swiftProbability(model: model, letterboxed: pixels, box: box,
+                                             sourceWidth: sourceWidth, sourceHeight: sourceHeight)
+        }
+        #endif
+        return try Self.swiftProbability(model: model, letterboxed: pixels, box: box,
+                                         sourceWidth: sourceWidth, sourceHeight: sourceHeight)
+    }
+
+    /// The original Swift implementation, unchanged.
+    private static func swiftProbability(model: any InferenceModel, letterboxed pixels: [UInt8],
+                                         box: AnimeSegmentationLetterbox,
+                                         sourceWidth: Int, sourceHeight: Int) throws -> [Float] {
+        let size = inputSize
         var input = InferenceTensor(zeros: [1, 3, size, size])
         let plane = size * size
         input.values.withUnsafeMutableBufferPointer { pointer in
@@ -68,6 +95,89 @@ public final class AnimeSegmentationPipeline: @unchecked Sendable {
         guard probability.values.count == plane else { throw InferenceError.unexpectedShape("probability") }
         return Self.resizeCrop(probability.values, size: size, box: box, toWidth: sourceWidth, height: sourceHeight)
     }
+
+    #if CASTOR_RUST_CORE
+    /// A checked `width * height` within the shared image limits, or nil.
+    private static func checkedPixelCount(width: Int, height: Int) -> Int? {
+        guard width > 0, height > 0, width <= 65_535, height <= 65_535 else { return nil }
+        let (pixels, overflow) = width.multipliedReportingOverflow(by: height)
+        guard !overflow, pixels <= 1 << 28 else { return nil }
+        return pixels
+    }
+
+    /// Rust hand-off: Rust names and shapes the model input, Swift allocates
+    /// and runs the model, and Swift lends the answer back for Rust to resize
+    /// directly into the result. Only `RustInferFailure` is thrown for Rust
+    /// failures; model and shape errors propagate unchanged.
+    private static func rustProbability(model: any InferenceModel, letterboxed pixels: [UInt8],
+                                        box: AnimeSegmentationLetterbox,
+                                        sourceWidth: Int, sourceHeight: Int) throws -> [Float] {
+        var created: OpaquePointer?
+        guard castor_infer_work_create(&created) == 0, let work = created else {
+            throw RustInferFailure.failed
+        }
+        defer { castor_infer_work_destroy(work) }
+        guard castor_infer_segmentation_begin(
+            work, Int64(box.top), Int64(box.left), Int64(box.width), Int64(box.height),
+            UInt32(clamping: sourceWidth), UInt32(clamping: sourceHeight)) == 0,
+            let modelPointer = castor_infer_work_request_model(work),
+            let inputPointer = castor_infer_work_request_input(work),
+            let outputPointer = castor_infer_work_request_output(work) else {
+            throw RustInferFailure.failed
+        }
+        guard String(cString: modelPointer) == Self.modelName else { throw RustInferFailure.failed }
+        let inputName = String(cString: inputPointer)
+        let outputName = String(cString: outputPointer)
+        var dims = [UInt32](repeating: 0, count: 8)
+        var rank: UInt32 = 0
+        let shapeStatus = dims.withUnsafeMutableBufferPointer { buffer in
+            castor_infer_work_request_shape(work, buffer.baseAddress, UInt32(buffer.count), &rank)
+        }
+        guard shapeStatus == 0, rank >= 1, rank <= UInt32(dims.count) else {
+            throw RustInferFailure.failed
+        }
+        var shape: [Int] = []
+        shape.reserveCapacity(Int(rank))
+        var valueCount = 1
+        let maxModelValues = 1 << 28
+        for index in 0..<Int(rank) {
+            let dimension = Int(dims[index])
+            guard dimension > 0, valueCount <= maxModelValues / dimension else {
+                throw RustInferFailure.failed
+            }
+            valueCount *= dimension
+            shape.append(dimension)
+        }
+        // One hook switch is consumed per model hand-off.
+        if rustInferShouldFail(.segmentation) { throw RustInferFailure.failed }
+        var inputValues = [Float](repeating: 0, count: valueCount)
+        let writeStatus = pixels.withUnsafeBufferPointer { source -> Int32 in
+            inputValues.withUnsafeMutableBufferPointer { values in
+                castor_infer_segmentation_write_input(work, source.baseAddress, source.count,
+                                                      values.baseAddress, values.count)
+            }
+        }
+        guard writeStatus == 0 else { throw RustInferFailure.failed }
+
+        let input = InferenceTensor(shape: shape, values: inputValues)
+        let output = try model.run([inputName: input], outputs: [outputName])
+        let answer = try model.output(outputName, of: output)
+        let plane = inputSize * inputSize
+        guard answer.values.count == plane else { throw InferenceError.unexpectedShape("probability") }
+        guard let sourcePixels = checkedPixelCount(width: sourceWidth, height: sourceHeight) else {
+            throw RustInferFailure.failed
+        }
+        var result = [Float](repeating: 0, count: sourcePixels)
+        let finishStatus = answer.values.withUnsafeBufferPointer { values in
+            result.withUnsafeMutableBufferPointer { out in
+                castor_infer_segmentation_finish(work, values.baseAddress, values.count,
+                                                 out.baseAddress, out.count)
+            }
+        }
+        guard finishStatus == 0 else { throw RustInferFailure.failed }
+        return result
+    }
+    #endif
 
     /// Bilinear resize of the letterboxed crop back to the source size
     /// (cv2.resize's pixel-centre convention).
@@ -99,8 +209,39 @@ public final class AnimeSegmentationPipeline: @unchecked Sendable {
 
     /// Portable RGBA8 resampling for hosts without Core Graphics: area
     /// averaging when shrinking (anti-aliased, like PIL's reduction) and
-    /// bilinear when enlarging.
-    public static func downsample(rgba: [UInt8], width: Int, height: Int, toWidth: Int, toHeight: Int) -> [UInt8] {
+    /// bilinear when enlarging. The Rust kernel is selected when the
+    /// `segmentation` module is enabled; a Rust failure falls back to Swift.
+    public static func downsample(rgba: [UInt8], width: Int, height: Int, toWidth: Int, toHeight: Int,
+                                  backend: CoreBackend = .automatic) -> [UInt8] {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.segmentation) {
+            if !rustInferShouldFail(.segmentation),
+               let pixels = checkedPixelCount(width: width, height: height),
+               let outputPixels = checkedPixelCount(width: toWidth, height: toHeight) {
+                var out = [UInt8](repeating: 0, count: outputPixels * 4)
+                let status = rgba.withUnsafeBufferPointer { source in
+                    out.withUnsafeMutableBufferPointer { destination in
+                        castor_infer_segmentation_downsample(
+                            source.baseAddress, source.count,
+                            UInt32(width), UInt32(height),
+                            UInt32(toWidth), UInt32(toHeight),
+                            destination.baseAddress, destination.count)
+                    }
+                }
+                if status == 0 {
+                    RustCoreActivity.recordRust(.segmentation)
+                    return out
+                }
+            }
+            RustCoreActivity.recordFallback(.segmentation)
+        }
+        #endif
+        return swiftDownsample(rgba: rgba, width: width, height: height, toWidth: toWidth, toHeight: toHeight)
+    }
+
+    /// The original Swift implementation, unchanged.
+    private static func swiftDownsample(rgba: [UInt8], width: Int, height: Int,
+                                        toWidth: Int, toHeight: Int) -> [UInt8] {
         var out = [UInt8](repeating: 0, count: toWidth * toHeight * 4)
         let sx = Double(width) / Double(toWidth), sy = Double(height) / Double(toHeight)
         for y in 0..<toHeight {

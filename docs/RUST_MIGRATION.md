@@ -61,7 +61,7 @@ OS 固有の薄いアダプタを残して、段階的に Rust へ移す。11/11
 | C の窓口 | `CastorCoreRS/castor-ffi` だけが静的ライブラリ（`castor_core`）。全部の C 関数をここに置き、アプリに Rust の標準ライブラリが1つだけ入るようにする |
 | C の取り決め（ヘッダー） | `CastorCoreRS/include/*.h`（`castor_core.h` がまとめ）。`scripts/build-castor-core-rs.py` が `Arils/Sources/CCastorCore/` へ写す |
 | SwiftPM の C ターゲット | `Arils` パッケージの `CCastorCore`。`CASTOR_RUST_CORE=1` のとき（または静的ライブラリが置いてあり `CASTOR_RUST_CORE` 未設定のとき）存在し、`CASTOR_RUST_CORE=0` で外せる。`CastorDesktop` は Arils の product として使う。Xcode（Mac アプリ）は変数を設定しないので、置いてある静的ライブラリをリンクする |
-| 切り替え | `ArilsCore` の `CoreBackend`（`.automatic` / `.swift` / `.rust`）と `CoreModule`。`.automatic` は `CoreModule.rustByDefault` に入っているモジュールだけ Rust（フェーズ4準備で6件足して40件、うち Rust 既定はフェーズ3までの34件）。`.swift` は常に Swift、`.rust` は常に Rust。Debug と `-DCASTOR_RUST_COMPARE` の Release だけ `CASTOR_RUST_MODULES` で既定を置き換えられる（空文字なら全部オフ）。通常の Release とアプリは環境を読まない |
+| 切り替え | `ArilsCore` の `CoreBackend`（`.automatic` / `.swift` / `.rust`）と `CoreModule`。`.automatic` は `CoreModule.rustByDefault` に入っているモジュールだけ Rust（フェーズ4準備で6件足して40件、うち Rust 既定は35件: フェーズ3までの34件と A-1 の `segmentation`）。`.swift` は常に Swift、`.rust` は常に Rust。Debug と `-DCASTOR_RUST_COMPARE` の Release だけ `CASTOR_RUST_MODULES` で既定を置き換えられる（空文字なら全部オフ）。通常の Release とアプリは環境を読まない |
 | Swift の包み | 今の Swift ファイルの中。Rust がエラーを返したら Swift 版へ切り替えて続け、状態を持つもの（モーション、描画）は切り替えをログに残す |
 | Rust 単体のテスト | 各 crate の `tests` と `castor-ffi` の `#[cfg(test)]`。Swift 版で作った正解データ（golden）と比べる |
 | 同じ出力のテスト | 各 Swift テストターゲットの中。`#if CASTOR_RUST_CORE` のときだけ動く。不一致は `withKnownIssue` で理由を付けて残す |
@@ -372,7 +372,7 @@ GIF writer をクラスで包んだフェーズ0の修正はそのまま。
 | deformation | ブレンド 256MiB、総頂点 1,048,576、件数 `2^22`、version 2 のみ | `CASTOR_INVALID_ARGUMENT` | `CASTOR_INTERNAL_ERROR` |
 | motion | パラメータ 4096、揺れ 256、名前表 1MiB、口パク標本 `2^26`、フレーム `2^24` | `CASTOR_INVALID_ARGUMENT` | `CASTOR_INTERNAL_ERROR` |
 | rig（フェーズ3準備） | 画像・マスク・深度の1辺 65,535、全体 `2^28` 画素、部品 65,536、点・頂点 1,048,576、インデックス・候補 4,194,304、厚み行 65,535、`fill_hole` 作業格子の1辺 65,535。入力の RGBA8 と float 平面は `bitmap()` / `plane()` が長さを照合（`plane()` も長さを受け取る） | `CASTOR_INVALID_ARGUMENT` | `CASTOR_INTERNAL_ERROR` |
-| infer（フェーズ4準備） | 画像・マスクは1辺 65,535、全体 `2^28` 画素。モデルの入力・出力は1つ `2^28` 値まで。部品 1024、検出候補 `2^20`、refiner タイル `2^18`。`PartModelDescription` は Swift の `validate()` と同じ範囲（format 1、canvas 256〜4096 / multiple 1〜256、student 16〜2048、tile 16〜1024 / overlap 1 以上かつ `2*overlap < tile`、factor 1 以上の有限、cull 有限、モデル名、body に `head`、重複なし、drawOrder） | `CASTOR_INVALID_ARGUMENT` | `CASTOR_INTERNAL_ERROR` |
+| infer（フェーズ4） | 画像・マスクは1辺 65,535、全体 `2^28` 画素。モデルの入力・出力は1つ `2^28` 値まで。部品 1024、検出候補 `2^20`、refiner タイル `2^18`。`PartModelDescription` は Swift の `validate()` と同じ範囲（format 1、canvas 256〜4096 / multiple 1〜256、student 16〜2048、tile 16〜1024 / overlap 1 以上かつ `2*overlap < tile`、factor 1 以上の有限、cull 有限、モデル名、body に `head`、重複なし、drawOrder）。A-1 の `segmentation`: letterbox は `0 <= top/left` かつ `top+height <= 1024`・`left+width <= 1024`、幅・高さ 1 以上。入力は `3*1024*1024` 値、letterboxed RGBA8 は `box.width*box.height*4` バイト、答えは `1024*1024` 値で全部有限（NaN・無限大は `CASTOR_INVALID_ARGUMENT` で出力を書かない）。ハンドルは正しい順序の呼び出しだけを受け付け、パニック後は destroy のみ | `CASTOR_INVALID_ARGUMENT` / `INVALID_STATE` | `CASTOR_INTERNAL_ERROR` |
 
 上限は呼び出し元の配列を読む前・出力を書く前に検査し、失敗しても既存ハンドルと出力ポインタは変えない。
 `try_reserve` は GIF の量子化・LZW・フレーム予約、raster の作成・縮小・描画、変形のブレンド読み込みと評価、
@@ -689,6 +689,19 @@ Arils/CastorDesktop の Release 構成でも成功（Debug 専用 fallback テ�
   - Python 4本: 82 run / 77 passed / 5 skipped（core 26、distribution 40 中5 skipped、bridge 6、windows neural 10）
   - `CASTOR_RUST_CORE=1` の Release ビルド（Arils、CastorDesktop 全 product）成功。`-Xswiftc -DCASTOR_RUST_COMPARE` の Release で `infer-compare` をビルドし、2シードの Swift だけの実行（`infer_compare.py BUILD PICTURES 0 2 ""`）で12段階すべて `0 different` を確認した。ただしモジュール名が空のためツールは `NEVER RAN:` を出して終了コード 1（まだ Rust のカーネルがないため）。
 - 未確認: Windows 実機・Windows CI（push していない）、A/B/C のカーネルと比較（次の段階）、本物のモデルでの比較。
+
+### A-1: `segmentation`
+
+- Rust: `castor-infer/src/segmentation.rs` に Swift `AnimeSegmentationPipeline.swift`（14d2755）の移植を入れた。`letterbox`（縦長・横長・正方形、切り捨てと中央寄せ）、`downsample`（縮小は面積平均・拡大は双線形、重みと累積は `f64`、四捨五入）、`resize_crop`（`f32`、画素中心、0...1 に clamp）、`prepare_input`（RGBA8 から `[1, 3, 1024, 1024]` の `byte / 255`、余白 0）、`finish_probability`（答えの長さ `1024*1024` と有限を確認してから resize、NaN・無限大は失敗）。新しい crate は足していない（直接依存は `castor-rig` だけ）。
+- C ABI: `castor_infer.h`（正本と写し）に `CastorInferWork` の create / destroy、モデル依頼の取得（model・input・output 名と入力 shape）、`castor_infer_segmentation_begin` / `write_input` / `finish`、`castor_infer_segmentation_downsample` を足した。ハンドルは `handle(...)` でラップし、パニック後は poisoned にして destroy だけ動く。箱・元画像・入力・答えの長さ・上限は Rust でもう一度調べ、失敗時は出力を書かない。C ABI の形が変わったので ABI を 11 から 12 に上げ、ヘッダー・`castor_core_abi_version()`・Swift の照合テストを合わせた。
+- Swift: `AnimeSegmentationPipeline.probability` は `backend.runsRust(.segmentation)` のとき、Rust がモデル名・入出力名・入力形状を返し、Swift が入力配列を用意して Rust が直接書き込み、Swift がモデルを動かして答えを貸し、Rust が結果を直接書く。モデルエラーと答えの大きさ違いは今のエラーをそのまま外へ出し、`recordFallback` しない。Rust の失敗（panic・上限・確保・NaN・無限大・フック）だけを `RustInferFailure` として捕まえて `recordFallback` を 1 回記録し、同じ公開入口を Swift で最初からやり直す。成功は `recordRust` を 1 回。静的 `downsample` にも `backend: CoreBackend = .automatic` を足し、Rust が失敗したら Swift でやり直して 1 回数える。元の Swift 実装はそのままフォールバックとして残した。
+- テスト: Rust `castor-infer` に Swift の実装から作った goldens（`downsample` 5 ケース、`resize_crop` 3 ケース、`prepare_input`）と letterbox・上限・NaN の検査、`castor-ffi` にダウンサンプルとハンドオフ（begin → request → write_input → finish）、状態・上限・poison・NaN で出力を変えない検査を足した。Swift は Debug の `RustInferTestHooks` で最初・途中（`after: 1` の 2 回目）・最後の受け渡しと静的 `downsample` の失敗、モデルエラー、答えの大きさ違い、NaN を確かめるテストを Arils と CastorDesktop に足し、CastorDesktop に固定種 20 回のパリティテスト（Windows CI でも動く）を足した。Arils の固定種パリティは非中央のボックスも含む。
+- `infer_compare.py`（Release、`-DCASTOR_RUST_COMPARE`）:
+  - 300 シード（`0 300 segmentation`）: `segmentation.downsample` 300 compared / 0 different、`segmentation.probability` 300 compared / 0 different、`segmentation: rust=1800 fallback=0`、`SAME`（終了コード 0）。
+  - わざと入れた小さな間違い: 一時複製の `resize_crop_into` の縦の画素中心 `y + 0.5` を `y + 0.25` に変えてビルドすると、40 シードで `segmentation.probability` が 40 different（`seeds [0, 1, 2, 3, 4, 5, 6, 7]`）、`DIFFERENT`（終了コード 1）。同じ版の 2 シードでも 2 different で終了コード 1。複製は削除済み。
+  - `time segmentation`（6 枚、本番サイズ、3 回交互の最小値、ネットワーク時間を除く、負荷平均 3.7）: `segmentation` Swift 81.0 ms / Rust 77.0 ms（-4.9%）、ピークメモリ Swift 974.7 MB / Rust 974.7 MB（+0.0%）。同じ実行の他の段階は -1.1〜+0.9% の範囲。合格条件（+3% 以内・メモリ +5% 以内）を満たす。
+- テスト件数（A-1 終了時）: Rust `cargo test --offline --workspace` 124 passed（ffi 31、format 37、gif 3、infer 12、motion 7、player 17、raster 7、rig 10）。Arils `=0` 352 / `=1` 431、CastorDesktop `=0` 111 / `=1` 147、Release の `rust|Rust` フィルタ Arils 56 / CastorDesktop 31、Python 4 本 82 run / 77 passed / 5 skipped（core 26、distribution 40 中 5 skipped、bridge 6、windows neural 10）。
+- 未確認: 本物のモデルでの `infer_real.py`（A-2 の後）、A-2 以降の顔・部品・奥行き・視差、Windows 実機・Windows CI（push なし）、Mac 画面での見た目。
 
 ## 11/29 の計測結果とわかったこと
 
