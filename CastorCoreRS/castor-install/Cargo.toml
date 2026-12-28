@@ -1,0 +1,15 @@
+[package]
+name = "castor-install"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Install, update and package verification for Castor"
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+castor-format = { path = "../castor-format" }
+sha2 = { workspace = true }
+flate2 = { workspace = true }

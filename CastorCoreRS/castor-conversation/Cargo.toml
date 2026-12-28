@@ -1,0 +1,14 @@
+[package]
+name = "castor-conversation"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Conversation, settings and local agent text handling for Castor"
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+castor-format = { path = "../castor-format" }
+unicode-segmentation = { workspace = true }

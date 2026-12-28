@@ -1,6 +1,13 @@
 [workspace]
 resolver = "2"
-members = ["castor-gif", "castor-raster", "castor-rig", "castor-motion", "castor-player", "castor-format", "castor-infer", "castor-ffi"]
+members = ["castor-gif", "castor-raster", "castor-rig", "castor-motion", "castor-player", "castor-format", "castor-infer", "castor-conversation", "castor-install", "castor-ffi"]
+
+# Exact versions approved for phase 5. sha2 and flate2 belong only to
+# castor-install; unicode-segmentation belongs only to castor-conversation.
+[workspace.dependencies]
+sha2 = { version = "=0.10.9", default-features = false }
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+unicode-segmentation = { version = "=1.14.0" }
 
 # castor-ffi is the only staticlib: one Rust standard library in the app, and
 # every C entry point in one archive. The other crates are plain Rust.

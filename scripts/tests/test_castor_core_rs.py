@@ -19,7 +19,8 @@ APP_BUILDER = ROOT / "scripts" / "build-castor-app.py"
 BUILD_SCRIPT = ROOT / "scripts" / "build-castor-core-rs.py"
 
 # Workspace crates plus the external crates approved for phase B saved-pet
-# JSON parsing. Only castor-format may depend on external crates.
+# JSON parsing and phase 5 (sha2/flate2 only in castor-install,
+# unicode-segmentation only in castor-conversation).
 WORKSPACE_PACKAGES = {
     "castor-ffi",
     "castor-gif",
@@ -29,6 +30,8 @@ WORKSPACE_PACKAGES = {
     "castor-infer",
     "castor-motion",
     "castor-player",
+    "castor-conversation",
+    "castor-install",
 }
 APP_CRATES = {
     "serde": "1.0.230",
@@ -37,6 +40,21 @@ APP_CRATES = {
     "itoa": "1.0.19",
     "memchr": "2.8.4",
     "zmij": "1.0.23",
+    "sha2": "0.10.9",
+    "flate2": "1.1.11",
+    "unicode-segmentation": "1.14.0",
+    "adler2": "2.0.1",
+    "block-buffer": "0.10.4",
+    "cfg-if": "1.0.5",
+    "cpufeatures": "0.2.17",
+    "crc32fast": "1.5.6",
+    "crypto-common": "0.1.7",
+    "digest": "0.10.7",
+    "generic-array": "0.14.7",
+    "libc": "0.2.191",
+    "miniz_oxide": "0.9.1",
+    "simd-adler32": "0.3.10",
+    "typenum": "1.20.1",
 }
 BUILD_ONLY_CRATES = {
     "serde_derive": "1.0.230",
@@ -44,9 +62,20 @@ BUILD_ONLY_CRATES = {
     "quote": "1.0.47",
     "proc-macro2": "1.0.107",
     "unicode-ident": "1.0.27",
+    "version_check": "0.9.5",
 }
 APPROVED_EXTERNAL_VERSIONS = {**APP_CRATES, **BUILD_ONLY_CRATES}
 ALLOWED_PACKAGES = WORKSPACE_PACKAGES | set(APPROVED_EXTERNAL_VERSIONS)
+EXTERNAL_PLACEMENTS = {
+    "castor-format": {"serde", "serde_json"},
+    "castor-install": {"sha2", "flate2"},
+    "castor-conversation": {"unicode-segmentation"},
+}
+PHASE5_EXACT_PINS = {
+    "sha2": 'sha2 = { version = "=0.10.9", default-features = false }',
+    "flate2": 'flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }',
+    "unicode-segmentation": 'unicode-segmentation = { version = "=1.14.0" }',
+}
 
 
 def strip_rust_comments(text: str) -> str:
@@ -258,35 +287,43 @@ class RustCoreContractTests(unittest.TestCase):
                 )
         for name in APPROVED_EXTERNAL_VERSIONS:
             self.assertIn(name, packages, f"approved crate {name} missing from Cargo.lock")
+        workspace = (RS / "Cargo.toml").read_text(encoding="utf-8")
+        workspace_deps = re.search(r"(?ms)^\[workspace\.dependencies\]\s*$(.*?)(?=^\[|\Z)", workspace)
+        self.assertIsNotNone(workspace_deps, "CastorCoreRS/Cargo.toml has no [workspace.dependencies]")
+        for name, pin in PHASE5_EXACT_PINS.items():
+            self.assertIn(pin, workspace_deps.group(1), f"{name} must be pinned with = in [workspace.dependencies]")
         external_in = {}
         for cargo in RS.glob("*/Cargo.toml"):
             text = cargo.read_text(encoding="utf-8")
-            section = re.search(r"(?m)^\[dependencies\]\s*$.*?(?=^\[|\Z)", text, re.S)
-            if not section:
-                continue
-            for line in section.group(0).splitlines()[1:]:
-                stripped = line.strip()
-                if "=" not in stripped or stripped.startswith("#"):
-                    continue
-                name = stripped.split("=", 1)[0].strip()
-                if name in WORKSPACE_PACKAGES:
+            for section in re.finditer(r"(?ms)^\[(?:build-)?dependencies\]\s*$(.*?)(?=^\[|\Z)", text):
+                for line in section.group(1).splitlines():
+                    stripped = line.strip()
+                    if "=" not in stripped or stripped.startswith("#"):
+                        continue
+                    name = stripped.split("=", 1)[0].strip()
+                    if name in WORKSPACE_PACKAGES:
+                        self.assertIn(
+                            "path =", stripped,
+                            f"{cargo}: workspace dependency {stripped!r} must be path-only",
+                        )
+                        continue
                     self.assertIn(
-                        "path =", stripped,
-                        f"{cargo}: workspace dependency {stripped!r} must be path-only",
+                        name,
+                        APPROVED_EXTERNAL_VERSIONS,
+                        f"{cargo}: dependency {stripped!r} is not on the approved allowlist",
                     )
-                    continue
-                self.assertIn(
-                    name,
-                    APPROVED_EXTERNAL_VERSIONS,
-                    f"{cargo}: dependency {stripped!r} is not on the approved allowlist",
-                )
-                self.assertEqual(
-                    cargo.parent.name,
-                    "castor-format",
-                    f"{cargo}: external crate {name!r} is only allowed in castor-format",
-                )
-                external_in.setdefault(cargo.parent.name, set()).add(name)
-        self.assertEqual(external_in, {"castor-format": {"serde", "serde_json"}})
+                    crate = cargo.parent.name
+                    self.assertIn(
+                        name,
+                        EXTERNAL_PLACEMENTS.get(crate, set()),
+                        f"{cargo}: external crate {name!r} is not allowed in {crate}",
+                    )
+                    external_in.setdefault(crate, set()).add(name)
+        self.assertEqual(external_in, EXTERNAL_PLACEMENTS)
+        for crate, names in (("castor-install", {"sha2", "flate2"}), ("castor-conversation", {"unicode-segmentation"})):
+            manifest = (RS / crate / "Cargo.toml").read_text(encoding="utf-8")
+            for name in names:
+                self.assertRegex(manifest, rf'(?m)^{re.escape(name)} = \{{ workspace = true \}}$')
         format_manifest = (RS / "castor-format" / "Cargo.toml").read_text(encoding="utf-8")
         self.assertIn('features = ["derive"]', format_manifest)
         self.assertIn('features = ["float_roundtrip"]', format_manifest)
@@ -487,6 +524,19 @@ class RustCoreContractTests(unittest.TestCase):
             "serde 1.0.230", "serde_core 1.0.230", "serde_json 1.0.157",
             "itoa 1.0.19", "memchr 2.8.4", "zmij 1.0.23",
             "MIT OR Apache-2.0", "Unlicense OR MIT", "MIT.",
+        ):
+            self.assertIn(needle, notices)
+
+    def test_phase5_crate_notices_present(self):
+        notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+        for needle in (
+            "sha2 0.10.9", "flate2 1.1.11", "unicode-segmentation 1.14.0",
+            "block-buffer 0.10.4", "cfg-if 1.0.5", "cpufeatures 0.2.17",
+            "crypto-common 0.1.7", "digest 0.10.7", "generic-array 0.14.7",
+            "typenum 1.20.1", "libc 0.2.191", "version_check 0.9.5",
+            "adler2 2.0.1", "crc32fast 1.5.6", "miniz_oxide 0.9.1",
+            "simd-adler32 0.3.10", "0BSD", "Zlib", "Full Apache License 2.0 text",
+            "Full MIT license text",
         ):
             self.assertIn(needle, notices)
 
