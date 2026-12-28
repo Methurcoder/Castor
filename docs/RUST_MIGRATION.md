@@ -4,7 +4,7 @@ Castor の共通部分・計算部分・パイプライン・保存形式を、�
 OS 固有の薄いアダプタを残して、段階的に Rust へ移す。11/11 の「最初から Tauri に移る」計画
 （`Castor-3D-lab/runs/seethrough/RUST_PLAN.md`）は使わない。
 
-この文書は計画と、フェーズ5の C-4 までの実測結果。「未計測」「見込み」と書いたものは実測ではない。
+この文書は計画と、フェーズ5の最終ゲートまでの実測結果。「未計測」「見込み」と書いたものは実測ではない。
 
 ## 1. 方針
 
@@ -1725,6 +1725,110 @@ SHA-256 は 289,496,539 バイトのファイル、展開は 153 ファイル・
   fallback 0`。わざと入れた間違い（待機中ステータスを `Waiting for approval...` に変更）は一時コピーで
   11/854 件の違いとして検出された（seeds 0..<30、codex turn 5/4/2件）。
 - 未確認: 本物の Codex App Server、Windows でのビルド・テスト（CI は push 後）、Mac アプリの画面。
+
+### フェーズ5 最終ゲート（2026-12-29）
+
+#### 19部品と `all`
+
+`CoreModule.rustByDefault` は **59件**（フェーズ4の40件＋フェーズ5の19件）で、19件すべてが
+`rustByDefault` に入っていることを `CoreBackendTests` と `scripts/tests/test_castor_core_rs.py` で確認した。
+追加 crate は準備で入れた `sha2 0.10.9`（`default-features = false`、`castor-install` だけ）、
+`flate2 1.1.11`（`default-features = false`, `rust_backend`、`castor-install` だけ）、
+`unicode-segmentation 1.14.0`（`castor-conversation` だけ）の3つだけで、追加はない。ライセンス表示は
+`THIRD_PARTY_NOTICES.md` にあり、静的検査32件を含む Python 4 本のテストが通る。ABI は **27**
+（`CASTOR_CORE_ABI_VERSION` と `castor_core_abi_version()`、`CastorCoreRS/include/` と
+`Arils/Sources/CCastorCore/include/` の全ヘッダーが一致）。
+
+- 6部品を解放する前の C-3/C-4 単独比較は、どちらも Release TalkCompare（`-DCASTOR_RUST_COMPARE`）で
+  seeds 0..<120 が `SAME`（`claudeBridge: rust 1738, fallback 0`、`codexServer: rust 4894, fallback 0`）。
+- 新しい種での C 終了比較: `phase5_compare.py local --modules
+  localChat,neuralSpeech,claudeBridge,codexServer --first 5000 --seeds 600`（Release TalkCompare、
+  `-DCASTOR_RUST_COMPARE -DCASTOR_PHASE5_EXTRACT`）は **`SAME`**。seeds 5000..<5600、17,048 結果。
+  `claudeBridge rust 8477, fallback 0`、`codexServer rust 25483, fallback 0`、
+  `localChat rust 18199, fallback 0`、`neuralSpeech rust 2253, fallback 0`。
+  出力には `once only: 5184 codex turn 0 (the same in 3 runs alone)` が1行出た（道具が両側3回ずつ
+  やり直して全部一致を確認したもの）。
+- 全19部品をオンにした `phase5_compare.py all --modules <19件すべて> --first 100000`（同じ Release
+  TalkCompare、既定の種数は text 3000・install 400・local 120）は3モードとも **`SAME`**。
+  - text: seeds 100000..<103000、50,056 結果。agentRouting 3000、aiAlignment 4566、
+    desktopPreferences 1477、feelingTokens 11403、modelNames 12000、replyParse 3000、
+    sentenceStream 54425、speechSegments 30000、waveDecode 1393。すべて fallback 0。
+  - install: seeds 100000..<100400、3,972 結果。inAppRecords 6133、installFlow 914、
+    installLayout 2261、packageCheck 14443、zipExtract 806。すべて fallback 0。
+  - local: seeds 100000..<100120、3,410 結果。claudeBridge 1622、codexServer 5191、
+    localChat 3625、neuralSpeech 453、replyParse 63、waveDecode 81。すべて fallback 0。
+  - `modelFiles` は道具（`TalkCompare/Install.swift`）が呼ばないため `all` の出力に現れない。
+    専用の `Phase5ModelFilesTests`（20種類超の壊れた形と locate）が CastorCore のテストで成功する。
+- わざと入れた間違い（一時コピー、種 0..<30）:
+  - C-3: 待機中ステータスを `Waiting for approval...` に変更 → **22/854 件の違い**で検出
+    （claude turn 2が11件、0が8件、1が3件）。
+  - C-4: 待機中ステータスを `Waiting for approval...` に変更 → **11/854 件の違い**で検出
+    （codex turn 2が5件、0が4件、1が2件）。
+  - これより前の部品のわざと入れた間違いは、A/B の各節と部品表のとおり（`modelFiles` だけは道具が
+    観測しないため専用テストで検出）。
+
+#### フェーズ4の40部品の比較
+
+- 通常 Release（`CASTOR_RUST_CORE=1`、`-DCASTOR_RUST_COMPARE` なし、既定59部品）で
+  `pet-rig`・`pet-snapshot`・`arils-motion-eval` をビルドし、`scripts/rust-module-compare.py --modules default
+  --jobs 2 --bin-dir <新ビルド> --baseline-bin-dir <保存済み全オフ baseline-bin>` を実行した。
+  結果は `default: same; activity={}; ... differences = []`、activity_problems なし（終了番号0）。
+  通常 Release では `RustCoreActivity` の計数がコンパイルされないため activity は空で、baseline 側も空。
+- `scripts/rust-migration-baseline.py --label phase5-final --repeat 1` を通常 Release の同じ道具で実行し、
+  保存済みの `a8-evidence/baseline-51.log`（`14d2755` の51出力）と照合した。motion と10枚×5モードの
+  51ハッシュがすべて一致した。
+
+#### テスト件数（最終）
+
+| 対象 | 実測 | 合格条件 |
+|---|---|---:|
+| Rust `cargo test --offline --workspace`（Debug / Release） | どちらも 328 passed（conversation 103、ffi 68、format 52、gif 3、infer 31、install 30、motion 7、player 17、raster 7、rig 10） | 153 以上 |
+| Arils Debug `=0` / `=1` / Release `=1` | 361 / 472 / 430 passed | 353 / 463 / 425 |
+| CastorCore Debug `=0` / `=1` / Release `=1` | 175 / 244 / 226 passed | 168 / 168 / — |
+| CastorDesktop Debug `=0` / `=1` / Release `=1` | 137 / 201 / 183 passed | 111 / 161 / 150 |
+| Mac アプリ `CastorTests`（Debug、Rust あり） | 49 passed / 0 failed / 0 skipped（`resultBundle` の `passedTests` 49、UI テストは未実行） | 49 |
+| Python 4 スクリプト | 88 run、83 passed、5 skipped（`OK (skipped=5)`、静的検査32件を含む） | 83（5 skipped） |
+
+#### Mac アプリ Release（arm64）
+
+`xcodebuild -project Castor/Castor.xcodeproj -scheme Castor -configuration Release
+-destination 'generic/platform=macOS' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO`（`CASTOR_RUST_CORE=1`）が成功。
+`Castor.app/Contents/MacOS/Castor` は **25,187,848 バイト**、`nm -gU` の `_castor_*` は **238 個**で、
+`_castor_conversation_claude_*` が7個、`_castor_conversation_codex_*` が15個（`_create` / `_free` /
+`_turn_open` / `_turn_next` / `_resolve_approval` / `_note_resolved` / `_disconnect` /
+`_connect` / `_next_request_id` / `_send_request` / `_receive_next` / `_begin_turn` / `_arm_turn` /
+`_activate_turn` / `_fail_turn_start` / `_interrupt` / `_generated_image` / `_close` / `_cancel`）を
+含む。バイナリと `strip -S -x` 後のコピー（12,183,160 バイト）のどちらにも `/Users/` の文字列はない。
+ステージした `libcastor_core.a` は 29,537,880 バイト。
+
+#### 速さとメモリ・上限
+
+- C-3/C-4 の部品は1回の判定・文字列処理が1ミリ秒未満のため、速さの条件はない。比較の所要時間に
+  目立つ悪化はない（`local` 120種で約54〜58秒、600種で287秒、`all` の text 4秒・install 43秒・
+  local 58秒）。SHA-256 と ZIP 展開の実測（549.0 MB/秒、0.2180秒、`ditto` の1.14倍、最大 RSS は
+  展開で6,480 KiB）は B 終了ゲートから変わらない。C の通信は1行・1通ごとに上限を検査して
+  ストリーミングし、WebSocket の100,000,000バイトの1通は Rust テストで分割再構成を含めて確認した
+  （一時的に入力と結果を保持する以外、接続ごとの常駐メモリは小さい）。
+- 最終的な上限: 通常入力 4 MiB、`tokenizer.json` 64 MiB、ZIP 2 GiB・展開合計 4 GiB・項目 65,534・
+  ファイル 20,000・相対パス 1,024 バイト、Setup 依頼 8 KiB・寿命60秒、C の HTTP 見出し 64 KiB・
+  1行 8 MiB・会話応答 64 MiB・送る本文 64 MiB・音声 64 MiB・状態確認 128 KiB・WebSocket 1通
+  100,000,000 バイト、Claude の入力文字列 各4 MiB・ターン JSON 64 MiB・`/health` 4秒・ターン24時間・
+  承認60秒、Codex の生成画像テキスト 90,000,000 バイト・復号後 64 MiB・古いターン64件。
+
+#### この文書と違うやり方をした所・注意
+
+- C-4 の承認解決で Rust が「送る前」に失敗した場合、Swift の URLSession は既に開いている Rust の
+  TCP 接続に相乗りできないため、同じ Rust 接続でもう一度だけ送る（`recordFallback` は1回、承認は
+  1回だけ送る）。ターンの送信前失敗は Swift の `send` 全体をやり直し、送信後失敗は再送せず
+  `.disconnected` を返す。C-3 の承認は送信前失敗なら Swift の URLSession でやり直す。
+- C-3 で Rust 経路が確立したセッション ID は Rust 側に保持され、同じセッションの後続ターンが
+  Rust の失敗で Swift にフォールバックした場合、Swift 側の `sessionID` には引き継がれない
+  （次の Rust ターンでは Rust 側の値を使う）。C-4 でも Rust 経路の要求番号は Rust が持ち、同じ
+  接続の途中で Swift の URLSession 接続へ移るのは接続断・フォールバック時だけ。
+- C-3 の `/health` と C-4 の `/readyz` は各モジュールの Rust 通信から直接行い、`localChat` の回数には
+  数えない。C-3 の取り消し送信は待たない `LocalTransport.fireAndForget` を使う。
+- 未確認: 本物の LM Studio・Ollama・Claude Code・Codex App Server・音声 helper、Windows/Linux の
+  ビルドと CI（push 後）、Mac アプリの画面、UI テスト。push はしていない。
 
 ## 11/29 の計測結果とわかったこと
 
