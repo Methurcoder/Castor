@@ -3,9 +3,7 @@ import ArilsCore
 import ArilsInference
 import ArilsRigPortable
 import CCastorCore
-import CoreGraphics
 import Foundation
-import simd
 
 extension PartParallax {
     /// Rust hand-off for `apply`: Rust builds the `CanvasPlanes` once by

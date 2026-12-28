@@ -127,6 +127,45 @@ def unpinned_action_references(text: str) -> list[str]:
     return problems
 
 
+APPLE_ONLY_MODULES = {
+    "Accelerate", "AppKit", "CoreGraphics", "CoreML", "CoreText", "CryptoKit",
+    "Darwin", "ImageIO", "Metal", "MetalKit", "QuartzCore", "SwiftUI",
+    "UniformTypeIdentifiers", "Vision", "os", "simd",
+}
+IMPORT_RE = re.compile(
+    r"^\s*(?:@\w+\s+)*import\s+(?:(?:struct|class|enum|protocol|func|var|let|typealias)\s+)?"
+    r"([A-Za-z_][A-Za-z0-9_]*)"
+)
+APPLE_GUARD_RE = re.compile(r"\bos\s*\(\s*(?:macOS|Windows)\s*\)")
+
+
+def unconditional_apple_imports(text: str) -> list[tuple[int, str]]:
+    """Imports of Apple-only modules outside any canImport/os guard."""
+    stack: list[bool] = []
+    problems: list[tuple[int, str]] = []
+
+    def guarded(condition: str) -> bool:
+        return "canImport" in condition or APPLE_GUARD_RE.search(condition) is not None
+
+    for number, line in enumerate(text.splitlines(), 1):
+        if match := re.match(r"^\s*#if\s+(.*)$", line):
+            stack.append(guarded(match.group(1)))
+        elif match := re.match(r"^\s*#elseif\s+(.*)$", line):
+            if stack:
+                stack[-1] = guarded(match.group(1))
+        elif re.match(r"^\s*#else\b", line):
+            if stack:
+                stack[-1] = False
+        elif re.match(r"^\s*#endif\b", line):
+            if stack:
+                stack.pop()
+        elif match := IMPORT_RE.match(line):
+            module = match.group(1)
+            if module in APPLE_ONLY_MODULES and not any(stack):
+                problems.append((number, module))
+    return problems
+
+
 def raw_ffi_export_problems(text: str) -> list[str]:
     """Return raw C exports outside the macro (no_mangle, export_name, extern "C"/"C-unwind")."""
     text = strip_rust_comments(text)
@@ -450,6 +489,30 @@ class RustCoreContractTests(unittest.TestCase):
             "MIT OR Apache-2.0", "Unlicense OR MIT", "MIT.",
         ):
             self.assertIn(needle, notices)
+
+    def test_apple_only_imports_are_conditionally_compiled(self):
+        trees = [
+            "Arils/Sources/ArilsCore", "Arils/Sources/ArilsMotion", "Arils/Sources/ArilsPlayer",
+            "Arils/Sources/ArilsInference", "Arils/Sources/ArilsPartInference",
+            "Arils/Sources/ArilsRigPortable", "CastorDesktop/Sources", "CastorDesktop/Tests",
+        ]
+        problems = []
+        for tree in trees:
+            for path in sorted((ROOT / tree).rglob("*.swift")):
+                text = path.read_text(encoding="utf-8")
+                for line, module in unconditional_apple_imports(text):
+                    problems.append(f"{path.relative_to(ROOT)}:{line}: import {module}")
+        self.assertEqual(problems, [], "\n".join(problems))
+
+        # Self-check: a plain import and a CASTOR_RUST_CORE-only import are
+        # rejected; canImport or an os guard allows it.
+        self.assertEqual(unconditional_apple_imports("import CoreGraphics\n"), [(1, "CoreGraphics")])
+        self.assertEqual(unconditional_apple_imports(
+            "#if CASTOR_RUST_CORE\nimport CoreGraphics\n#endif\n"), [(2, "CoreGraphics")])
+        self.assertEqual(unconditional_apple_imports(
+            "#if canImport(CoreGraphics)\nimport CoreGraphics\n#endif\n"), [])
+        self.assertEqual(unconditional_apple_imports(
+            "#if os(Windows)\n#else\nimport simd\n#endif\n"), [(3, "simd")])
 
     def test_rust_standard_library_notice_present(self):
         notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
