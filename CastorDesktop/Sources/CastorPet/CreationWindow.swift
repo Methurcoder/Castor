@@ -20,12 +20,18 @@ final class CreationWindow {
     static var isOpen: Bool { current != nil }
 
     private static let lock = NSLock()
-    private static var queue: [(token: Foundation.UUID, work: () -> Void)] = []
+    private static var queue: [(token: Int, work: () -> Void)] = []
     private static var draining = false
+    private static var lastToken = 0
 
     /// Identifies this window instance; queued work from a closed window must
-    /// not be delivered to the next one.
-    private let token = Foundation.UUID()
+    /// not be delivered to the next one. Never 0, because it also travels
+    /// through the C callback's context pointer. Windows are only created on
+    /// the native thread.
+    private let token: Int = {
+        CreationWindow.lastToken += 1
+        return CreationWindow.lastToken
+    }()
     private var language: SettingsDisplayLanguage
     private let onCreated: (PetAsset) -> Void
     private let onSettings: () -> SettingsDisplayLanguage?
@@ -73,12 +79,13 @@ final class CreationWindow {
                                     currentPreferences: currentPreferences, applyPreferences: applyPreferences)
         window.initialView = view
         current = window
-        let token = window.token
-        let status = castor_webview_open("Castor", nativePath(ui), nativePath(data), 1180, 800, castor_system_dark(), { json, _ in
+        // A C callback cannot capture, so the token goes in as the context value;
+        // it is a number and is never dereferenced.
+        let status = castor_webview_open("Castor", nativePath(ui), nativePath(data), 1180, 800, castor_system_dark(), { json, context in
             guard let json, let data = String(cString: json).data(using: .utf8),
                   let message = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
-            CreationWindow.enqueue(token) { CreationWindow.current?.handle(message) }
-        }, nil)
+            CreationWindow.enqueue(Int(bitPattern: context)) { CreationWindow.current?.handle(message) }
+        }, UnsafeMutableRawPointer(bitPattern: window.token))
         guard status == 1 else { current = nil; return false }
         window.timer = SetTimer(nil, 0, 40, { _, _, _, _ in CreationWindow.drain() })
         return true
@@ -96,7 +103,7 @@ final class CreationWindow {
         url.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? url.path
     }
 
-    private static func enqueue(_ token: Foundation.UUID, _ work: @escaping () -> Void) {
+    private static func enqueue(_ token: Int, _ work: @escaping () -> Void) {
         lock.lock(); queue.append((token, work)); lock.unlock()
     }
 
