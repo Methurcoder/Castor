@@ -4,7 +4,7 @@ Castor の共通部分・計算部分・パイプライン・保存形式を、�
 OS 固有の薄いアダプタを残して、段階的に Rust へ移す。11/11 の「最初から Tauri に移る」計画
 （`Castor-3D-lab/runs/seethrough/RUST_PLAN.md`）は使わない。
 
-この文書は計画と、フェーズ3までの実測結果。「未計測」「見込み」と書いたものは実測ではない。
+この文書は計画と、フェーズ5の B 終了までの実測結果。「未計測」「見込み」と書いたものは実測ではない。
 
 ## 1. 方針
 
@@ -947,7 +947,7 @@ SAME
 
 ## フェーズ5 準備（2026-12-29）
 
-フェーズ5の A/B/C の部品のうち、A-1〜A-9 と B-1・B-2 を実装・比較・既定オンにした（下の「フェーズ5 A-1〜A-4」「フェーズ5 A-5〜A-9」「フェーズ5 B-1」「フェーズ5 B-2」と部品表）。B-3〜B-6、C はまだ入れていない。ここには準備（1〜8）の記録も残す。
+フェーズ5の A/B/C の部品のうち、A-1〜A-9 と B-1〜B-6 を実装・比較・既定オンにした（下の「フェーズ5 A-1〜A-4」「フェーズ5 A-5〜A-9」「フェーズ5 B-1」〜「フェーズ5 B 終了ゲート」と部品表）。C-1〜C-4 はまだ入れていない。ここには準備（1〜8）の記録も残す。
 
 ### 準備でやったこと
 
@@ -1048,10 +1048,13 @@ SAME
 | A-9 `aiAlignment` | 実装済み・`rustByDefault` 有効。TalkCompare `text` seeds 16000..<19000 `SAME`（rust 4576、fallback 0）。説明の上限600を100に変更は1315件の違いで検出。600→599は30,000比較では出なかったが、599/600/601の専用境界テストで確認 |
 | B-1 `packageCheck` | 実装済み・`rustByDefault` 有効。TalkCompare `install` seeds 0..<400 が `SAME`（rust 21995、fallback 0）。わざと入れた ZIP 名のバックスラッシュ検査除去は 2000 シードで 6 件の違いとして検出 |
 | B-2 `zipExtract` | 実装済み・`rustByDefault` 有効。`PackageZIP.extract` を追加し、TalkCompare `install` は `-DCASTOR_PHASE5_EXTRACT` で使う。`packageCheck,zipExtract` 同時で seeds 0..<400 が `SAME`（zipExtract rust 798、fallback 0）。わざと入れた権限無視は 340/4,036 件の違いとして検出 |
-| B-3 `installFlow`、B-4 `inAppRecords`、B-5 `installLayout`、B-6 `modelFiles` | 未実装（`CoreModule` の枠のみ、既定オフ） |
+| B-3 `installFlow` | 実装済み・`rustByDefault` 有効。TalkCompare `install` seeds 0..<400 が `SAME`（installFlow rust 909、fallback 0）。一時コピーから `PreviousInstall.json` の書き込みを外した間違いは 351/3,022 件の違いとして検出 |
+| B-4 `inAppRecords` | 実装済み・`rustByDefault` 有効。TalkCompare `install` seeds 0..<400 が `SAME`（inAppRecords rust 6212、fallback 0）。一時コピーから `parentPID > 1` の確認を外した間違いは 70/3,022 件の違いとして検出 |
+| B-5 `installLayout` | 実装済み・`rustByDefault` 有効。TalkCompare `install` seeds 0..<400 が `SAME`（installLayout rust 2284、fallback 0）。一時コピーで既存リンクを常に置き換え可にした間違いは 15/3,022 件の違いとして検出 |
+| B-6 `modelFiles` | 実装済み・`rustByDefault` 有効。道具はこの部品を呼ばないため比較対象外。専用テストが parts/depth/feelings の 20 種類超の壊れた形と locate を確認し、一時コピーの `overlap*2 < tile` を `overlap*2 > tile` に緩めた間違いは専用 Rust テストで検出 |
 | C-1 `localChat`、C-2 `neuralSpeech`、C-3 `claudeBridge`、C-4 `codexServer` | 未実装（同上） |
 
-`rustByDefault` は **51件**（フェーズ4の40件＋A-1〜A-9＋B-1・B-2、残り8件は既定オフ）。
+`rustByDefault` は **55件**（フェーズ4の40件＋A-1〜A-9＋B-1〜B-6、C-1〜C-4 の4件は既定オフ）。
 
 ### フェーズ5 A-1〜A-4（2026-12-29）
 
@@ -1474,26 +1477,112 @@ Swift が作り（`searchDirectories` は従来どおり）、Rust は渡され�
   緩めたところ、専用 Rust テストが「overlap half」で Valid と Invalid("refiner tiles") の不一致として
   検出した（道具は modelFiles を見ないため、専用テストでの検出）。確認後に一時コピーを削除した。
 
-### 未確認・注意
+### フェーズ5 B 終了ゲート（2026-12-29）
 
-- B-3〜B-6・C の部品と比較はまだ無い。`rustByDefault` は51件（うち A-1〜A-9 と B-1・B-2）、残り8件は既定オフ。
+#### `phase5_compare.py install`
+
+- 全 B 部品のうち道具が観測する5部品（`packageCheck,zipExtract,installFlow,inAppRecords,installLayout`）を
+  同時に有効にして、新しい種の範囲 seeds 20000..<22000（20,083 結果、`-DCASTOR_PHASE5_EXTRACT` 付き
+  TalkCompare）で実行: **`SAME`**、`packageCheck rust 73780, installFlow rust 4706, inAppRecords rust 30573,
+  installLayout rust 11603, zipExtract rust 3724`、すべて `fallback 0`。
+- `modelFiles` は道具（`TalkCompare/Install.swift`）が呼ばないため比較に含めていない。専用テストで確認。
+- 1回目の同じ範囲の実行では seed 21863 の install step 0 だけが 1/20,083 件違った。`--check-tool`
+  （同じ 20000..<22000）は `SAME`、単独シード 21863（`packageCheck,installFlow,inAppRecords,installLayout`、
+  そのシードでは zipExtract が呼ばれないため除外）も `SAME`、その後の再実行も `SAME` だった。
+  B-1/B-2 のときと同じ、並列実行時の `Task.detached` の進捗通知の到着順による揺れと判断した。
+- 進捗通知の途中経過（200ms ごとの `.downloading(received: 0<received<total)`）は Rust の flow でも
+  Swift 側の監視タスクで出し、既存の `installerReportsDownloadProgressThenEachStep` が通ることを確認した。
+
+#### わざと入れた間違い（全モジュール）
+
+| 部品 | 一時コピーへ入れた間違い | 結果 |
+|---|---|---|
+| B-1 `packageCheck` | ZIP 名の `\` 検査を除去 | `install --modules packageCheck --seeds 2000` で 6 件の違い |
+| B-2 `zipExtract` | 展開時の権限を常に 0644 に | 4,036 件中 340 件の違い |
+| B-3 `installFlow` | `PreviousInstall.json` の書き込みを省略 | `install --modules installFlow --seeds 300` で 3,022 件中 351 件の違い |
+| B-4 `inAppRecords` | 受取時の `parentPID > 1` 検査を除去 | `install --modules inAppRecords --seeds 300` で 3,022 件中 70 件の違い |
+| B-5 `installLayout` | 既存リンクの検証を常に true に | `install --modules installLayout --seeds 300` で 3,022 件中 15 件の違い |
+| B-6 `modelFiles` | `overlap*2 < tile` を `overlap*2 > tile` に緩和 | 道具は modelFiles を観測しないため専用 Rust テストで検出（`overlap half` が Valid 対 Invalid("refiner tiles")） |
+
+#### 速さとピークメモリ
+
+一時ディレクトリの Release の計測用 Swift 実行ファイル（`PackageIntegrity.sha256(file:)` と
+`PackageZIP.extract` を同じバイナリで呼び、環境変数で Swift か Rust かを切り替え）で測った。
+SHA-256 は 289,496,539 バイトのファイル、展開は 153 ファイル・合計 363,650,000 バイトの展開になる
+289,496,539 バイトの ZIP。各3回を Swift/Rust 交互に測り、中央値。負荷平均は SHA の計測前 3.51/3.38/3.43、
+後 3.39/3.36/3.42（macOS の 1/5/15 分）。展開の同時計測前 3.72/3.40/3.44、後 3.76/3.42/3.44。
+
+| 処理 | Swift | Rust | 差 |
+|---|---:|---:|---|
+| SHA-256（289.5 MB） | 261.1 MB/秒 | 549.0 MB/秒 | 2.10 倍速い（Swift は基準 225 MB/秒より速い） |
+| 展開（153ファイル・363.65MB） | 0.1913 秒（`ditto`、Swift の fallback） | 0.2180 秒（Rust） | 1.14 倍（2 倍以内） |
+| SHA の最大 RSS | 298,532,864 バイト | 7,258,112 バイト | Rust は小さい |
+| 展開の最大 RSS（親と子の合計を 10ms ごとに観測） | 8,144 KiB（Swift プロセス + `ditto`） | 6,480 KiB | Rust は小さい（+5% 以内） |
+
+展開の Rust の最大 RSS は ZIP の大きさ 289.5MB の 2.3% 程度で、アーカイブの大きさ分のメモリを
+足していない（ストリーミング、EOCD 末尾 65,557 バイトと 64 KiB のコピー用バッファだけ）。
+
+#### テスト件数（最終）
+
+| 対象 | 実測 | 合格条件 |
+|---|---|---:|
+| Rust `cargo test --offline --workspace` | 278 passed（conversation 62、ffi 59、format 52、gif 3、infer 31、install 30、motion 7、player 17、raster 7、rig 10） | 153 以上 |
+| Arils Debug `=0` / `=1` / Release `=1` | 361 / 472 / 430 passed | 353 / 463 / 425 |
+| CastorCore Debug `=0` / `=1` | 175 / 205 passed | 168 / 168 |
+| CastorDesktop Debug `=0` / `=1` / Release `=1` | 137 / 201 / 183 passed | 111 / 161 / 150 |
+| Mac アプリ `CastorTests`（Debug、Rust あり） | 49 passed / 0 failed（`totalTestCount` 49、UI テストは未実行） | 49 |
+| Python 4 スクリプト | 88 run、83 passed、5 skipped（unittest の `OK (skipped=5)`。静的検査32件を含む） | 83（5 skipped） |
+
+#### そのほかの合格条件
+
+- **フェーズ4の40部品の比較**: 通常 Release（`CASTOR_RUST_CORE=1`、`-DCASTOR_RUST_COMPARE` なし、
+  既定55部品）の `pet-rig`・`pet-snapshot`・`arils-motion-eval` を保存済みの全オフ `baseline-bin` と
+  `scripts/rust-module-compare.py --jobs 2 --modules default --bin-dir ... --baseline-bin-dir ...`
+  で比較し、`default: same; activity={}`、`report.json` の `differences = []`、89 出力すべて一致
+  （`baseline` の activity も空）。負荷平均は計測前 4.06/4.97/4.47。
+- **Mac アプリ Release（arm64）**: `xcodebuild -project Castor/Castor.xcodeproj -scheme Castor
+  -configuration Release -destination generic/platform=macOS ARCHS=arm64 CODE_SIGNING_ALLOWED=NO`
+  （`CASTOR_RUST_CORE=1`、ソースパスの remap 付き）成功。`Castor.app/Contents/MacOS/Castor` は
+  22,370,296 バイト、`nm -gU` の `_castor_*` は 209 個で
+  `_castor_install_flow_install`・`_castor_install_inapp_submit`・`_castor_install_layout_link`・
+  `_castor_install_models_locate` を含む。バイナリと `strip -S -x` 後のコピーのどちらにも
+  `/Users/` の文字列は無い。
+- **ネイティブ展開**: `CastorSetup/NativeInstall.extract` は `PackageZIP.extract` を呼び、fallback に
+  従来の `ditto`（Mac）／`castor_expand_zip`（Windows）を使うようにした。
+- **静的検査**: `scripts/tests/test_castor_core_rs.py` 32 passed。ABI は 24
+  （`CASTOR_CORE_ABI_VERSION` と `castor_core_abi_version()`、ヘッダーは
+  `CastorCoreRS/include/` と `Arils/Sources/CCastorCore/include/` が一致）。
+
+#### B の上限
+
+| 対象 | 上限 | 理由 |
+|---|---|---|
+| ダウンロード/展開 | アーカイブ 2 GiB、展開合計 4 GiB、ZIP 項目 65,534、ファイル 20,000、相対パス 1,024 バイト | `PackageZIP` / 配布マニフェスト / `UpdateInventory` / `safeRelativePath` の既存上限 |
+| `DesktopInstaller` の要求 JSON | 8 MiB、Release asset 65,536 件 | C ABI の詰めた要求と Claude/Release の実用上限、確保前に拒否 |
+| B-3 の flow 要求 | 8 MiB、パス 1 MiB 未満 | ルートや複数 asset を含む JSON を確保前に拒否 |
+| B-4 の依頼・状態 | 8 KiB、寿命 60 秒、フォルダー 0700 | `InAppSetup` の既存 `check_request_size` / `requestLifetime` |
+| B-5 の layout 要求 | 1 MiB、候補 legacy ルートは要求内の配列 | 小さい経路 JSON を確保前に拒否 |
+| B-6 の説明ファイル | parts.json / depth.json / feelings.json 各 1 MiB、候補 1024 件・JSON 8 MiB | Swift の説明ファイル上限 1 MiB と、候補配列を確保前に拒否 |
+
+#### 未確認・注意（フェーズ5 B 時点）
+
+- C-1〜C-4 は未実装（`CoreModule` の枠のみ、既定オフ）。`rustByDefault` は55件。
 - Linux の `ArilsCore` / `CastorCore` ビルドは未確認（Linux は今回動かせる環境ではない）。
 - Windows CI・Windows 実機、Mac 画面での目視、Intel Mac、Xcode の UI テストは未確認。
-- `CastorAgentLauncher` の大きさ増加（上記は準備時の計測）は報告事項。A-1〜A-9 後の実行ファイルの大きさと
-  ピークメモリは未計測（Mac アプリ Release バイナリは上記のとおり）。`FeelingTokenizer` は Rust ハンドルと
-  並べて元の JSON データを遅延 fallback 用に保持する。
-- `TalkCompare` を `-DCASTOR_PHASE5_EXTRACT` 付きでビルドして `PackageZIP.extract` を通す比較は B-2 で確認した（上記）。アプリの `NativeInstall.extract` はまだ `PackageZIP.extract` に置き換えていない（B-3 で行う）。
+- `CastorAgentLauncher` の大きさ増加（準備時の計測）は報告事項。最終の Mac アプリ Release の
+  実行ファイルの大きさは上記の 22,370,296 バイト。
+- `TalkCompare` を `-DCASTOR_PHASE5_EXTRACT` 付きでビルドして `PackageZIP.extract` を通す比較は
+  B 終了ゲートで確認した。`NativeInstall.extract` は `PackageZIP.extract` に置き換え、
+  fallback（`ditto` / Windows の展開）は従来のものを残した。
 - 共通 JSON リーダーは知らないキーの範囲外の数を Swift より厳しく断る（上記の決定）。既存の
   `castor-format` の保存ペット読み取りは `serde` のままで、フェーズ5の新しいモジュールは共通リーダーを使う。
-- A-2 の正準等価・部分一致の表は Unicode 15.1.0 から生成した。より新しい文字の分解だけは Swift の
-  Foundation と差がありうる（準備の文字表と同じ許容範囲）。A-3 の空白保護表はこの Mac の Swift Foundation で
-  実測した2237スカラー（384範囲）で、Windows Foundation での同じ境界挙動は未確認。
-- 会話の通常入力上限は 4 MiB（`tokenizer.json` は 64 MiB）。A-9 の応答は 65,536 バイトまで、説明は
-  600 Character まで。A-7 は1回の差分 4 MiB まで（残りテキスト全体の合計上限は別に設けていない）。
-- `--check-tool` は準備時に text/install/local で `SAME`。A の部品ごとの3,000シードと A 終了の30,000シードは
-  すべて `SAME`（fallback 0）。`all` は C の終わりに実行する。
-- CastorCore Debug `=0` の1回目に既存の `cherryConnectionUsesEnergyMappingWhenSpeechEnergyIsSupplied` が
-  0.000847 の差で落ち、再実行で通った（今回の変更と無関係な既存の揺れ）。
+- modelFiles のタグ比較は完全一致（既存モデルのタグは ASCII）。`FeelingModelFiles` の tokenizer 読み込みは
+  Swift のまま（Rust は feelings.json の検証と候補選択）。
+- `--check-tool` は準備時に text/install/local、B 終了ゲートで install（20000..<22000）が `SAME`。
+  A の部品ごとの3,000シードと A 終了の30,000シードはすべて `SAME`（fallback 0）。
+- CastorCore の既存 timing テスト 1 件（`cherryConnectionUsesEnergyMappingWhenSpeechEnergyIsSupplied`）は
+  以前の実行で 0.000847 の差で 1 回落ち、再実行で通った。最終の `=0`/`=1` は両方成功。
+- `all`（19部品を全部オン）は C の終わりに実行する（今回は C が未実装のため未実行）。
 
 ## 11/29 の計測結果とわかったこと
 

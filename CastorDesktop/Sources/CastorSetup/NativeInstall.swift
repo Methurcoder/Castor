@@ -69,6 +69,12 @@ enum NativeInstall {
     }
     static func extract(_ archive: URL, _ destination: URL) async throws {
         try Task.checkCancellation()
+        try await PackageZIP.extract(archive, to: destination, fallback: { archive, destination in
+            try await extractWithSystemTools(archive, destination)
+        })
+    }
+    private static func extractWithSystemTools(_ archive: URL, _ destination: URL) async throws {
+        try Task.checkCancellation()
 #if os(Windows)
         let status=archive.path.withCString { archive in destination.path.withCString {
             castor_expand_zip(archive,$0,{_ in Task<Never,Never>.isCancelled ? 1 : 0},nil)
