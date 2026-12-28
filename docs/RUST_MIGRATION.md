@@ -751,7 +751,7 @@ Arils/CastorDesktop の Release 構成でも成功（Debug 専用 fallback テ�
 ### B-3: `partDepth`
 
 - Rust: `castor-infer/src/part_depth.rs` に Swift `PartDepth.swift`（14d2755）の `PartDepthModel.estimate` の前後処理を移植した。`depth.json` の説明検査（format 1、高さ・幅 16〜2048、入力タグ・深度タグは空でなく各 1024 以下、重複なし、深度タグは入力タグの部分集合、`model`/`onnx` はファイル名のみ、`input`/`output` は空でない、`fallback` は深度タグと同数で有限かつ 0〜1、入力 `(4+inputTags)*H*W` と出力 `depthTags*H*W` は `2^28` 値以下）、モデル入力の構築（絵の 4 面をそのまま、続けて入力タグ順に `Float(alpha) / 255`）、答えの長さと全値有限の検査、深度面のコピー、部品ごとの平均（`alpha[i] > 127` の画素だけを順に f32 で足し、重みは `+1` ずつ。重み 0 の部品は Swift が解決した固定値 `fixed[tag] ?? default ?? unknownDepth`）、を同じ順で行う。`PartDepthFrame`、`canvasPlane`、`FixedPartDepth`、固定かモデルかの選択は Swift のまま。モデルは 1 回だけ動く。
-- モデルの境目: 作業ハンドルで `begin`（説明・入力枚数・長さの検査）→ `write_input`（Rust がモデル入力 `[1, 4+inputTags, H, W]` を Swift の配列へ直接書く）→ Swift がモデルを 1 回動かす → `finish`（Rust が答えを検査し、深度面 `depthTags` 枚と平均を Swift の配列へ直接書く）。絵とアルファは `write_input`/`finish` の呼び出しの間だけ借り、Rust に保持しない。要求の model・input・output・shape は既存の `CastorInferWork` の取得関数で返す。
+- モデルの境目: 作業ハンドルで `begin`（説明・入力枚数・長さの検査）→ `write_input`（Rust がモデル入力 `[1, 4+inputTags, H, W]` を Swift の配列へ直接書く）→ Swift がモデルを 1 回動かす → `finish`（Rust が答えを検査し、深度面 `depthTags` 枚をそれぞれ別の呼び出し元配列へ直接書き、平均も直接書く。余分な連続バッファは作らない）。絵とアルファは `write_input`/`finish` の呼び出しの間だけ借り、Rust に保持しない。要求の model・input・output・shape は既存の `CastorInferWork` の取得関数で返す。
 - 失敗: Rust の失敗（panic・上限・確保・NaN/無限大の入力または答え・答えの長さ違い・フック）は `PartRustFailure` として **`PartDepthModel.estimate` の中で**捕まえ、`recordFallback(.partDepth)` を1回記録して `estimate` 全体を Swift（元の実装を `estimateInSwift` として残したもの）で最初からやり直す。Rust のエラーを呼び出し元へ投げないので、`try?` で呼ぶ `PartParallax.parallax` などが黙って `FixedPartDepth` に切り替わることはない。モデルのエラーは今のエラーをそのまま外へ出し、fallback しない。答えの大きさ違い・出力欠けは Swift 側の既存 guard の `PartDepthError.unexpectedOutput("\(d.output) size")` をそのまま外へ出し、fallback しない。`noDepthInput` とフレーム違いの `incompatible` は Rust を呼ぶ前の既存 guard でそのまま返し、数えない。成功は `recordRust(.partDepth)` が1回（`FixedPartDepth` は Rust を呼ばない）。
 - Swift: `PartDepth+Rust.swift` に `rustEstimate`、`PartDepth.swift` の `estimate` を振り分けに変更し、元の本文を `estimateInSwift` に移した（中身は変えていない）。`PartDepth.estimator` の選択、`PartDepthMap.depth` / `canvasPlane`、`PartDepthDescription.validate` / `checkCompatible`、`PartDepthFiles` は変えていない。`PartDepthModel(description:model:parts:backend:)` の `backend` を使って `partDepth` のモジュール選択に従う。
 - C ABI: `castor_infer.h`（正本と写し）に `CastorInferDepthDescription` と `castor_infer_part_depth_begin` / `write_input` / `finish` を足し、`CastorInferWork` の要求取得（model・input・output・output_count・output_at・batch_count・shape）を `partDepth` の 1 モデル要求にも対応させた。ハンドルは `handle(...)` の poison gate 付きで、パニック後は destroy だけが動く。説明・長さ・有限性・上限は Rust でもう一度調べ、失敗時は出力を書かず状態も壊さない。C ABI の形が変わったので ABI を 15 から 16 に上げ、ヘッダー・`castor_core_abi_version()`・Swift の照合テストを合わせた。
@@ -761,6 +761,81 @@ Arils/CastorDesktop の Release 構成でも成功（Debug 専用 fallback テ�
 - `partDepth` を `rustByDefault` に追加した（40 件中 39 件が既定オン。残りは C の `partParallax` だけ）。承認済み一覧の 3 か所を同じ一覧に更新し、静的検査 26 本が通った。
 - テスト件数（B-3 終了時）: Rust `cargo test --offline --workspace` 145 passed（ffi 39、format 37、gif 3、infer 25、motion 7、player 17、raster 7、rig 10）。Swift/Python の全件・時間・メモリ・本物のモデル・89/51 出力は次の B 終了ゲートで測る。
 - 未確認: C（`partParallax`）は未実装。B 終了ゲートの項目は次節に記録する。Windows 実機・Windows CI（push なし）、Mac 画面での目視、Xcode アプリのビルド/テスト、Intel Mac は今回確認していない。
+
+### B 終了ゲート（2026-12-28）
+
+最終コード（B-3 のコミット）で実行した。一時フォルダー・ビルド用フォルダーはすべてリポジトリ外に置き、終了後に削除した。
+
+1. 2,000 シード（`0 2000 segmentation,faceDetect,partDecompose,partRepair,partDepth`、Release `-DCASTOR_RUST_COMPARE`、`nice`、最大2並列）: 終了コード 0、`SAME`。
+
+```
+2000 seeds; armLeftParts 1705, armRightParts 1354, eyebrowParts 1664, face found 633, hairBackParts 1851, hairFrontParts 1887, head found 1827, hemParts 1842, neckwearParts 993, no face 34, no head 173, objectsParts 948, tailParts 976, wingsParts 1010
+faceDetect.face                667 compared     0 different
+faceDetect.networkInputs       667 compared     0 different
+partDecompose.depthInput      2000 compared     0 different
+partDecompose.layers          2000 compared     0 different
+partDecompose.studentInputs   2000 compared     0 different
+partDecompose.tiles           2000 compared     0 different
+partDepth                     2000 compared     0 different
+partParallax.layers           2000 compared     0 different
+partParallax.rig              2000 compared     0 different
+partRepair                    2000 compared     0 different
+segmentation.downsample       2000 compared     0 different
+segmentation.probability      2000 compared     0 different
+  segmentation: rust=12000 fallback=0
+  faceDetect: rust=667 fallback=0
+  partDecompose: rust=2000 fallback=0
+  partRepair: rust=2000 fallback=0
+  partDepth: rust=2974 fallback=0
+SAME
+```
+
+2. `time segmentation,faceDetect,partDecompose,partRepair,partDepth`（6 枚、本番サイズ、3 回交互の最小値、ネットワーク時間を除く、負荷平均 2.9）:
+
+| 段階 | Swift ms | Rust ms | 差 |
+|---|---:|---:|---:|
+| `faceDetect` | 213.0 | 176.0 | -17.4% |
+| `partDecompose` | 3284.0 | 1991.0 | -39.4% |
+| `partDepth` | 11.0 | 11.0 | +0.0% |
+| `partParallax` | 2327.0 | 2351.0 | +1.0% |
+| `segmentation` | 78.0 | 75.0 | -3.8% |
+| ピークメモリ | 974.6 MB | 916.4 MB | -6.0% |
+
+全段階 +3% 以内（最大 +1.0%）、ピークメモリ +5% 以内。`partDepth` は最初の実装で +20.0%（10→12 ms）だったため、`finish` が深度面を別々の呼び出し元配列へ直接書く形にして余分な連続バッファの確保とコピーをなくし、+0.0% にした（ABI 16 の形はそのまま）。
+
+3. `infer_real.py`（本物のモデル、Windows と同じ ONNX Runtime の道すじ、16 枚、作業フォルダーとモデルへのリンクは削除済み）: 終了コード 0、`SAME`。
+
+```
+16 pictures, 16 with See-through layers, 0 refused by Swift, 0 different
+  segmentation: rust=8 fallback=0
+  faceDetect: rust=16 fallback=0
+  partDecompose: rust=16 fallback=0
+  partRepair: rust=16 fallback=0
+  partDepth: rust=16 fallback=0
+SAME
+```
+
+4. フェーズ3までの出力:
+- 89 出力: 通常 Release（`CASTOR_RUST_CORE=1`、`-DCASTOR_RUST_COMPARE` なし）の `pet-rig`・`pet-snapshot`・`arils-motion-eval` を保存済み `baseline-bin` の全オフと `rust-module-compare.py --jobs 5 --modules default --baseline-bin-dir <baseline-bin>` で比べ、`default: same; activity={}`、`report.json` の `default.status = "same"`・differences 0。
+- 51 出力: `rust-migration-baseline.py --repeat 1 --label phase4b --bin-dir <通常 Release>` の 51 出力を保存済み `14d2755` の summary と比べ、`checked=51 mismatches=0 stable=True`。
+
+5. テスト:
+
+| 対象 | 結果 |
+|---|---|
+| Rust `cargo test --offline --workspace` | 145 passed（ffi 39、format 37、gif 3、infer 25、motion 7、player 17、raster 7、rig 10） |
+| Arils Debug | `CASTOR_RUST_CORE=1` 455 passed（内訳 37+5+241+51+86+9+26）、`=0` 352 passed（37+3+177+30+75+6+24） |
+| Arils Release（`-c release -Xswiftc -enable-testing`） | `=1` 419 passed（37+4+222+41+83+7+25）、`=0` 351 passed（37+3+177+30+75+6+23） |
+| CastorDesktop Debug | `=1` 158 passed、`=0` 111 passed |
+| CastorDesktop Release（`-Xswiftc -enable-testing`） | `=1` 148 passed、`=0` 111 passed |
+| CastorCore Debug | `=1` 168 passed、`=0` 168 passed |
+| Python 4 本 | 82 run / 77 passed / 5 skipped（core 26、distribution 40 中 5 skipped、bridge 6、windows neural 10） |
+| Mac アプリ | Xcode Release（arm64、`CODE_SIGNING_ALLOWED=NO`）ビルド成功。`Castor.app/Contents/MacOS/Castor` は 20,857,896 bytes、`nm -gU` の `_castor_*` は 143 個で、`_castor_infer_part_repair_straight`・`_castor_infer_part_repair_repaired`・`_castor_infer_part_depth_begin`・`_castor_infer_part_depth_write_input`・`_castor_infer_part_depth_finish` を含む。配布時と同じ `strip -S -x` 後のコピーに `/Users/` のパスなし。`xcodebuild test -only-testing:CastorTests` 成功（48 テストケース passed、0 failed） |
+
+`CASTOR_RUST_CORE=1` の Arils・CastorDesktop 全ターゲットの Release ビルドも成功。手元の引き渡し表の Mac アプリ 53 件とは数え方が違い、今回は `CastorTests` の 48 テストケースだけを実行した（UI テストは未実行）。
+
+6. 後片付け: 作業場所は clean。ステージ済みヘッダーと `libcastor_core.a` は ABI 16 の最終版。一時フォルダー・ビルド用フォルダー・`infer_real.py` の作業フォルダーとモデルへのリンクは削除済み。
+- 未確認: C（`partParallax`）は未実装。Windows 実機・Windows CI（push なし）、Mac 画面での目視、Intel Mac は今回確認していない。
 
 ## 11/29 の計測結果とわかったこと
 
