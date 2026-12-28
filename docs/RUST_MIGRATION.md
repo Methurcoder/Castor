@@ -4,7 +4,7 @@ Castor の共通部分・計算部分・パイプライン・保存形式を、�
 OS 固有の薄いアダプタを残して、段階的に Rust へ移す。11/11 の「最初から Tauri に移る」計画
 （`Castor-3D-lab/runs/seethrough/RUST_PLAN.md`）は使わない。
 
-この文書は計画と、フェーズ5の C-2 までの実測結果。「未計測」「見込み」と書いたものは実測ではない。
+この文書は計画と、フェーズ5の C-3 までの実測結果。「未計測」「見込み」と書いたものは実測ではない。
 
 ## 1. 方針
 
@@ -1054,9 +1054,10 @@ SAME
 | B-6 `modelFiles` | 実装済み・`rustByDefault` 有効。道具はこの部品を呼ばないため比較対象外。専用テストが parts/depth/feelings の 20 種類超の壊れた形と locate を確認し、一時コピーの `overlap*2 < tile` を `overlap*2 > tile` に緩めた間違いは専用 Rust テストで検出 |
 | C-1 `localChat` | 実装済み・`rustByDefault` 有効。TalkCompare `local` seeds 0..<120 が `SAME`（rust 4550、fallback 0）。一時コピーで chunked の大きさを16進から10進に変えた間違いは 142/342 件の違いとして検出。HTTP/WebSocket 土台は Rust 単体テストで確認 |
 | C-2 `neuralSpeech` | 実装済み・`rustByDefault` 有効。TalkCompare `local` seeds 0..<120 が `SAME`（rust 451、fallback 0）。一時コピーで HTTP の status を1つ下げる間違いは 29/342 件の違いとして検出（speech 8、speech status 10、speech preload 11） |
-| C-3 `claudeBridge`、C-4 `codexServer` | 未実装（同上） |
+| C-3 `claudeBridge` | 実装済み・`rustByDefault` 有効。TalkCompare `local --modules claudeBridge` seeds 0..<120 が `SAME`（rust 1738、fallback 0）。一時コピーで待機中ステータスを `Waiting for approval...` に変えた間違いは 22/854 件の違いとして検出（seeds 0..<30） |
+| C-4 `codexServer` | 未実装（同上） |
 
-`rustByDefault` は **57件**（フェーズ4の40件＋A-1〜A-9＋B-1〜B-6＋C-1〜C-2、C-3〜C-4 の2件は既定オフ）。
+`rustByDefault` は **58件**（フェーズ4の40件＋A-1〜A-9＋B-1〜B-6＋C-1〜C-3、C-4 の1件は既定オフ）。
 
 ### フェーズ5 A-1〜A-4（2026-12-29）
 
@@ -1639,6 +1640,46 @@ SHA-256 は 289,496,539 バイトのファイル、展開は 153 ファイル・
   `SAME`、`neuralSpeech: rust 451, fallback 0`。わざと入れた間違い（`http_exchange` の status を1つ下げる）は
   一時コピーで 29/342 件の違いとして検出された（speech 8、speech status 10、speech preload 11）。
 - 未確認: 本物の音声 helper、Windows でのビルド・テスト（CI は push 後）、Mac アプリの画面。
+
+### フェーズ5 C-3 `claudeBridge`（2026-12-29）
+
+- Rust: `castor-conversation` に `claude_bridge`（状態機械）と `agent`（共通の JSON・文字列・
+  失敗可能な確保の補助）を追加。1回のターンは `/health`（4秒）→ `POST /v1/turn`（24時間）を
+  1依頼1接続で行い、イベント行を Rust で読み取る。読めない行・空白行・型の違う任意項目は飛ばし、
+  壊れた承認イベントは `malformedResponse`、エラーイベントは `bridge(message)`、結果なしの正常終了は
+  `disconnected`、取り消しは正常終了でも切断でも `cancelled` を返す。承認は `approval_id` と `turn_id` が
+  現在待っている組と一致するときだけ `POST /v1/approvals/<id>` を送る。承認の見出しと、
+  `CodexJSONValue.formattedForDisplay` と同じ並び・空白の JSON を含む詳細も Rust で作る。
+  非2xxのターン応答は本文を読み、`{"error": ...}` の文字列か
+  `Claude Code bridge returned HTTP <status>.` を返す。
+- C ABI（ABI 26）: `castor_conversation_claude_create` / `_free`、`_turn_open`（`CLTO`）、
+  `_turn_next`（`CLNX`）、`_resolve_approval`（`CLAP`）、`_note_resolved`、`_disconnect` を追加。
+  プロトコルと通信の結果は OK ブロブの `outcome` に、Rust の失敗（上限・確保・panic）だけを
+  状態番号 3/5 と `out_sent` で返す。`out_sent` は `/health` か `/v1/turn` の最初の1バイトで 1 になる。
+- Swift: `ClaudeCodeBridgeSession` は、`claudeBridge` が Rust で、`URLSession.shared`・平文 `http`・
+  loopback（パスは空か `/`）のときだけ Rust の状態機械を使う。`https` や外から渡された `URLSession`
+  （偽のテスト用を含む）は最初から Swift のまま。Rust の返す操作列（`status`・`delta`・
+  `approval`・`clearPendingAndNotify`）を MainActor で順に適用し、`@Observable` の状態と画面への
+  呼び出しは Swift に残す。失敗フックは送信前なら `recordFallback` 1回で Swift の `performTurn` を
+  やり直し、送信後なら `recordFallback` 1回で URLError -1005 を返して再送しない。承認の解決も
+  送信前フックは Swift の URLSession で1回だけやり直し（成功後に Rust の待機を `note_resolved` で消す）、
+  送信後フックは -1005 で再送しない。取り消しは Rust のキャンセル旗と `/v1/turn/<id>/cancel` の
+  待たない送信（`LocalTransport.fireAndForget`）で1秒以内に返し、fallback に数えない。`disconnect()` は
+  Rust のセッション・設定キー・待機中の承認を消す。
+- 上限: 見出し 64 KiB、1行 8 MiB、ターン応答 64 MiB（C-1 の HTTP 土台）、承認の待ち 60 秒、
+  `/health` 4秒、ターン 24時間。プロンプト・作業フォルダー・性格指示は各 4 MiB までで、
+  ターン JSON は送信前に 64 MiB を検査する。
+- テスト: Rust `agent_tests` 7件（読めない行のスキップとセッション継続、承認詳細の Swift 互換 JSON、
+  承認 ID の不一致 no-op、非2xx と `/health` 拒否、壊れた承認、結果なし終了、正常終了・切断での
+  取り消し）、`castor-ffi` に Claude のブロブ2件。Swift `Phase5C3ClaudeBridgeRustTests` 10件
+  （Rust 経路のターン、承認の明示操作と ID 一致、Rust 状態機械の不一致 no-op、取り消し1秒以内と
+  cancel 送信、disconnect、非共有セッション/https/loopback 拒否、MainActor を止めない、
+  Debug の送信前後フックと fallback 回数）。すべて 127.0.0.1:0 の偽サーバーのみを使う。
+- 比較: Release TalkCompare（`-DCASTOR_RUST_COMPARE`）で `local --modules claudeBridge`
+  （seeds 0..<120、3,410結果）が `SAME`、`claudeBridge: rust 1738, fallback 0`。
+  わざと入れた間違い（待機中ステータスを `Waiting for approval...` に変更）は一時コピーで
+  22/854 件の違いとして検出された（seeds 0..<30、claude turn 11/8/3件）。
+- 未確認: 本物の Claude Code bridge、Windows でのビルド・テスト（CI は push 後）、Mac アプリの画面。
 
 ## 11/29 の計測結果とわかったこと
 

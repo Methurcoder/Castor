@@ -128,6 +128,67 @@ int32_t castor_conversation_http_stream_next(
     uint8_t **out_blob, size_t *out_length);
 void castor_conversation_http_stream_free(CastorConversationHttpStream *stream);
 
+/* Claude Code bridge state machine and loopback HTTP transport (module C-3,
+   ABI 26). The handle holds session id, configuration key, pending approval,
+   active turn id and the streaming line reader. All protocol decisions and
+   request bodies are produced in Rust; Swift applies the returned actions
+   (CLTO/CLNX/CLAP blobs) in order. Action encoding: u32 count, then each:
+     u8 tag 0 Status(text), 1 Delta(full response buffer),
+     2 Approval(approval_id, turn_id, tool_name, title, detail),
+     3 ClearPendingAndNotify; every string is u32 byte length + UTF-8.
+   CLTO (turn_open) version 1: u32 outcome (0 streamReady, 1 bridgeNotRunning,
+   2 bridgeError, 3 malformedResponse, 4 urlerror, 5 disconnected,
+   6 cancelled), u64 generation, optional payload (bridgeError/disconnected:
+   u32 len + UTF-8; urlerror: i64 code), action list.
+   CLNX (turn_next) version 1: u32 outcome (0 action, 1 completed,
+   2 disconnected, 3 bridgeError, 4 malformedResponse, 5 urlerror,
+   6 cancelled), optional payload, action list. Unreadable lines are skipped.
+   CLAP (resolve_approval) version 1: u32 outcome (0 noOp, 1 success,
+   2 bridgeError, 3 malformedResponse, 4 urlerror, 5 cancelled), optional
+   payload, action list. The approval is sent only when approval_id and
+   turn_id match the currently awaited approval; otherwise outcome is noOp.
+   Host is exact 127.0.0.1/localhost/::1; the connected peer is re-checked.
+   `out_sent` becomes 1 as soon as any request byte is written. Status codes
+   3 (internal) or 5 (limit) are Rust failures; the Swift wrapper counts one
+   fallback and retries Swift before sending or reports a dropped connection
+   after sending. */
+typedef struct CastorConversationClaude CastorConversationClaude;
+
+CastorConversationClaude *castor_conversation_claude_create(void);
+void castor_conversation_claude_free(CastorConversationClaude *handle);
+
+int32_t castor_conversation_claude_turn_open(
+    CastorConversationClaude *handle,
+    CastorConversationNetCancel *cancel,
+    const uint8_t *host, size_t host_len, uint16_t port,
+    const uint8_t *base_url, size_t base_url_len,
+    const uint8_t *turn_id, size_t turn_id_len,
+    const uint8_t *prompt, size_t prompt_len,
+    const uint8_t *workspace, size_t workspace_len,
+    const uint8_t *personality, size_t personality_len,
+    uint8_t *out_sent, uint8_t **out_blob, size_t *out_length);
+
+int32_t castor_conversation_claude_turn_next(
+    CastorConversationClaude *handle, uint64_t generation,
+    CastorConversationNetCancel *cancel,
+    uint8_t **out_blob, size_t *out_length);
+
+int32_t castor_conversation_claude_resolve_approval(
+    CastorConversationClaude *handle,
+    CastorConversationNetCancel *cancel,
+    const uint8_t *approval_id, size_t approval_id_len,
+    const uint8_t *turn_id, size_t turn_id_len,
+    uint8_t approved,
+    uint8_t *out_sent, uint8_t **out_blob, size_t *out_length);
+
+int32_t castor_conversation_claude_note_resolved(
+    CastorConversationClaude *handle,
+    const uint8_t *approval_id, size_t approval_id_len,
+    const uint8_t *turn_id, size_t turn_id_len);
+
+int32_t castor_conversation_claude_disconnect(
+    CastorConversationClaude *handle, uint8_t *out_cleared);
+
 /* Result blobs are owned by Rust. Each starts with a 4-byte magic, then a
    u32 little-endian version (1). All integers and floats are little-endian.
    Release a successful blob with `castor_conversation_result_free` passing

@@ -194,7 +194,7 @@ fn minimal_rig_blob() -> Vec<u8> {
 
 #[test]
 fn abi_version_matches_header() {
-    assert_eq!(unsafe { castor_core_abi_version() }, 25);
+    assert_eq!(unsafe { castor_core_abi_version() }, 26);
 }
 
 #[test]
@@ -7299,6 +7299,207 @@ fn net_ffi_stream_cancel_returns_within_one_second() {
     trigger.join().unwrap();
     unsafe {
         conversation_net::castor_conversation_http_stream_free(stream);
+        conversation_net::castor_conversation_net_cancel_free(cancel);
+    }
+    server.join().unwrap();
+}
+
+// ------------------------------------------- phase 5 C-3 claudeBridge ---
+
+fn ffi_u32(bytes: &[u8], offset: &mut usize) -> u32 {
+    let value = u32::from_le_bytes(bytes[*offset..*offset + 4].try_into().unwrap());
+    *offset += 4;
+    value
+}
+
+fn ffi_u64(bytes: &[u8], offset: &mut usize) -> u64 {
+    let value = u64::from_le_bytes(bytes[*offset..*offset + 8].try_into().unwrap());
+    *offset += 8;
+    value
+}
+
+fn ffi_text(bytes: &[u8], offset: &mut usize) -> String {
+    let length = ffi_u32(bytes, offset) as usize;
+    let text = String::from_utf8(bytes[*offset..*offset + length].to_vec()).unwrap();
+    *offset += length;
+    text
+}
+
+#[test]
+fn claude_ffi_rejects_non_loopback_before_connecting_and_mismatched_approval_is_noop() {
+    let handle = unsafe { conversation_claude::castor_conversation_claude_create() };
+    let cancel = unsafe { conversation_net::castor_conversation_net_cancel_create() };
+    assert!(!handle.is_null());
+    assert!(!cancel.is_null());
+    let turn = b"turn-1";
+    let base = b"http://127.0.0.1:9";
+    let prompt = b"hello";
+    let workspace = b"/tmp";
+    let personality = b"p";
+    for bad in [&b"localhost.evil.com"[..], &b"127.0.0.1.evil.com"[..], &b"[::ffff:127.0.0.1]"[..], &b"127.0.0.2"[..]] {
+        let mut sent: u8 = 7;
+        let mut blob: *mut u8 = std::ptr::null_mut();
+        let mut length = 9usize;
+        let status = unsafe {
+            conversation_claude::castor_conversation_claude_turn_open(
+                handle, cancel,
+                bad.as_ptr(), bad.len(), 9,
+                base.as_ptr(), base.len(),
+                turn.as_ptr(), turn.len(),
+                prompt.as_ptr(), prompt.len(),
+                workspace.as_ptr(), workspace.len(),
+                personality.as_ptr(), personality.len(),
+                &mut sent, &mut blob, &mut length,
+            )
+        };
+        assert_eq!(status, 1, "{}", String::from_utf8_lossy(bad));
+        assert_eq!(sent, 0);
+        assert!(blob.is_null());
+        assert_eq!(length, 9);
+    }
+    // No pending approval: a resolve call is a noOp blob and sends nothing.
+    let mut sent: u8 = 7;
+    let mut blob: *mut u8 = std::ptr::null_mut();
+    let mut length = 0usize;
+    let status = unsafe {
+        conversation_claude::castor_conversation_claude_resolve_approval(
+            handle, cancel,
+            b"a1".as_ptr(), 2, turn.as_ptr(), turn.len(), 1,
+            &mut sent, &mut blob, &mut length,
+        )
+    };
+    assert_eq!(status, 0);
+    assert_eq!(sent, 0);
+    assert!(!blob.is_null());
+    let bytes = unsafe { std::slice::from_raw_parts(blob, length) };
+    assert_eq!(&bytes[0..4], b"CLAP");
+    let mut offset = 4;
+    assert_eq!(ffi_u32(bytes, &mut offset), 1);
+    assert_eq!(ffi_u32(bytes, &mut offset), 0); // noOp
+    assert_eq!(ffi_u32(bytes, &mut offset), 0); // no actions
+    assert_eq!(offset, bytes.len());
+    unsafe { conversation::castor_conversation_result_free(blob, length) };
+    let mut cleared: u8 = 7;
+    assert_eq!(
+        unsafe { conversation_claude::castor_conversation_claude_disconnect(handle, &mut cleared) },
+        0
+    );
+    assert_eq!(cleared, 0);
+    assert_eq!(
+        unsafe {
+            conversation_claude::castor_conversation_claude_note_resolved(
+                handle, b"a1".as_ptr(), 2, turn.as_ptr(), turn.len(),
+            )
+        },
+        0
+    );
+    unsafe {
+        conversation_claude::castor_conversation_claude_free(handle);
+        conversation_net::castor_conversation_net_cancel_free(cancel);
+    }
+}
+
+#[test]
+fn claude_ffi_turn_open_and_next_return_blobs_for_local_fake_server() {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        for index in 0..2 {
+            let (mut socket, _) = listener.accept().unwrap();
+            let _ = net_read_request(&mut socket);
+            if index == 0 {
+                let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+            } else {
+                let body = "{\"type\":\"status\",\"message\":\"working\"}\n{\"type\":\"result\",\"text\":\"done\"}\n";
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{}\r\n0\r\n\r\n",
+                    body.len(), body
+                );
+                let _ = socket.write_all(response.as_bytes());
+            }
+        }
+    });
+    let handle = unsafe { conversation_claude::castor_conversation_claude_create() };
+    let cancel = unsafe { conversation_net::castor_conversation_net_cancel_create() };
+    let host = b"127.0.0.1";
+    let base = format!("http://127.0.0.1:{port}");
+    let turn = b"turn-ffi";
+    let prompt = b"hello";
+    let workspace = b"/tmp";
+    let personality = b"p";
+    let mut sent: u8 = 0;
+    let mut blob: *mut u8 = std::ptr::null_mut();
+    let mut length = 0usize;
+    let status = unsafe {
+        conversation_claude::castor_conversation_claude_turn_open(
+            handle, cancel,
+            host.as_ptr(), host.len(), port,
+            base.as_ptr(), base.len(),
+            turn.as_ptr(), turn.len(),
+            prompt.as_ptr(), prompt.len(),
+            workspace.as_ptr(), workspace.len(),
+            personality.as_ptr(), personality.len(),
+            &mut sent, &mut blob, &mut length,
+        )
+    };
+    assert_eq!(status, 0);
+    assert_eq!(sent, 1);
+    assert!(!blob.is_null());
+    let bytes = unsafe { std::slice::from_raw_parts(blob, length) };
+    assert_eq!(&bytes[0..4], b"CLTO");
+    let mut offset = 4;
+    assert_eq!(ffi_u32(bytes, &mut offset), 1);
+    assert_eq!(ffi_u32(bytes, &mut offset), 0); // streamReady
+    let generation = ffi_u64(bytes, &mut offset);
+    assert_eq!(ffi_u32(bytes, &mut offset), 1); // one action
+    assert_eq!(bytes[offset], 0); // status
+    offset += 1;
+    assert_eq!(ffi_text(bytes, &mut offset), "Connecting to Claude Code bridge...");
+    assert_eq!(offset, bytes.len());
+    unsafe { conversation::castor_conversation_result_free(blob, length) };
+
+    let mut saw_status = false;
+    let mut final_text = None;
+    for _ in 0..4 {
+        let mut blob: *mut u8 = std::ptr::null_mut();
+        let mut length = 0usize;
+        let status = unsafe {
+            conversation_claude::castor_conversation_claude_turn_next(
+                handle, generation, cancel, &mut blob, &mut length,
+            )
+        };
+        assert_eq!(status, 0);
+        let bytes = unsafe { std::slice::from_raw_parts(blob, length) };
+        assert_eq!(&bytes[0..4], b"CLNX");
+        let mut offset = 4;
+        assert_eq!(ffi_u32(bytes, &mut offset), 1);
+        let outcome = ffi_u32(bytes, &mut offset);
+        match outcome {
+            0 => {
+                let count = ffi_u32(bytes, &mut offset);
+                assert_eq!(count, 1);
+                let tag = bytes[offset];
+                assert!(tag == 0 || tag == 1);
+                offset += 1;
+                let text = ffi_text(bytes, &mut offset);
+                if tag == 0 && text == "working" { saw_status = true; }
+            }
+            1 => {
+                final_text = Some(ffi_text(bytes, &mut offset));
+                assert_eq!(ffi_u32(bytes, &mut offset), 0);
+                assert_eq!(offset, bytes.len());
+                unsafe { conversation::castor_conversation_result_free(blob, length) };
+                break;
+            }
+            other => panic!("unexpected outcome {other}"),
+        }
+        unsafe { conversation::castor_conversation_result_free(blob, length) };
+    }
+    assert!(saw_status);
+    assert_eq!(final_text.as_deref(), Some("done"));
+    unsafe {
+        conversation_claude::castor_conversation_claude_free(handle);
         conversation_net::castor_conversation_net_cancel_free(cancel);
     }
     server.join().unwrap();

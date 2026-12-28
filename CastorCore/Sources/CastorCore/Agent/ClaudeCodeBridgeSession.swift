@@ -1,3 +1,4 @@
+import ArilsCore
 import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
@@ -76,6 +77,10 @@ public final class ClaudeCodeBridgeSession {
     private var statusHandler: ((String) -> Void)?
     private var approvalHandler: ((ClaudeCodeApprovalRequest?) -> Void)?
     private let urlSession: URLSession
+    #if CASTOR_RUST_CORE
+    private var rustBridge: ClaudeRustBridge?
+    private var activeTurnUsesRust = false
+    #endif
 
     public nonisolated static func isAllowedBridgeURL(_ value: String) -> Bool {
         guard let components = URLComponents(string: value),
@@ -126,28 +131,62 @@ public final class ClaudeCodeBridgeSession {
         let turnID = UUID().uuidString
         activeTurnID = turnID
         activeBridgeURL = baseURL
+        #if CASTOR_RUST_CORE
+        let useRust = ClaudeBridgeTransport.usesRust(url: baseURL, session: urlSession)
+        activeTurnUsesRust = useRust
+        let rustCancel: RustCancelHandle? = useRust ? RustCancelHandle() : nil
+        #else
+        let useRust = false
+        #endif
 
         do {
-            return try await withTaskCancellationHandler {
-                defer {
-                    if activeTurnID == turnID {
-                        activeTurnID = nil
-                        pendingApproval = nil
-                        approvalHandler?(nil)
+            let result: String
+            do {
+                result = try await withTaskCancellationHandler {
+                    defer {
+                        if activeTurnID == turnID {
+                            activeTurnID = nil
+                            pendingApproval = nil
+                            approvalHandler?(nil)
+                        }
+                    }
+                    #if CASTOR_RUST_CORE
+                    if useRust, let rustCancel {
+                        return try await performRustTurn(
+                            turnID: turnID,
+                            prompt: prompt,
+                            baseURL: baseURL,
+                            workspacePath: trimmedWorkspace,
+                            personalityInstruction: personalityInstruction,
+                            cancel: rustCancel
+                        )
+                    }
+                    #endif
+                    return try await performTurn(
+                        turnID: turnID,
+                        prompt: prompt,
+                        baseURL: baseURL,
+                        workspacePath: trimmedWorkspace,
+                        personalityInstruction: personalityInstruction
+                    )
+                } onCancel: {
+                    #if CASTOR_RUST_CORE
+                    rustCancel?.cancel()
+                    #endif
+                    Task { @MainActor [weak self] in
+                        await self?.cancelTurn(turnID: turnID, baseURL: baseURL, useRust: useRust)
                     }
                 }
-                return try await performTurn(
-                    turnID: turnID,
-                    prompt: prompt,
-                    baseURL: baseURL,
-                    workspacePath: trimmedWorkspace,
-                    personalityInstruction: personalityInstruction
-                )
-            } onCancel: {
-                Task { @MainActor [weak self] in
-                    await self?.cancelTurn(turnID: turnID, baseURL: baseURL)
-                }
+            } catch {
+                #if CASTOR_RUST_CORE
+                rustCancel?.close()
+                #endif
+                throw error
             }
+            #if CASTOR_RUST_CORE
+            rustCancel?.close()
+            #endif
+            return result
         } catch {
             // A cancelled turn can end with a cleanly closed stream or a
             // transport error ("cancelled"); report it as cancellation so
@@ -164,6 +203,68 @@ public final class ClaudeCodeBridgeSession {
               let baseURL = activeBridgeURL else {
             return
         }
+        #if CASTOR_RUST_CORE
+        if activeTurnUsesRust, let bridge = rustBridge {
+            let cancel = RustCancelHandle()
+            defer { cancel.close() }
+            #if DEBUG
+            let failBefore = rustPhase5ShouldFail(.claudeBridge)
+                || rustPhase5ShouldFailSend(.claudeBridge, stage: .beforeSending)
+            let failAfter = !failBefore
+                && rustPhase5ShouldFailSend(.claudeBridge, stage: .afterSending)
+            #else
+            let failBefore = false
+            let failAfter = false
+            #endif
+            if failBefore {
+                RustCoreActivity.recordFallback(.claudeBridge)
+                try await resolveApprovalSwift(request, approved: approved, notifyRust: true)
+                return
+            }
+            let outcome = await bridge.resolveApproval(
+                approvalID: request.approvalID,
+                turnID: request.turnID,
+                approved: approved,
+                cancel: cancel
+            )
+            switch outcome {
+            case .failure(let failure):
+                RustCoreActivity.recordFallback(.claudeBridge)
+                if failure.sent {
+                    throw URLError(.networkConnectionLost)
+                }
+                try await resolveApprovalSwift(request, approved: approved, notifyRust: true)
+                return
+            case .success(let result):
+                if failAfter && result.sent {
+                    RustCoreActivity.recordFallback(.claudeBridge)
+                    throw URLError(.networkConnectionLost)
+                }
+                applyRustActions(result.actions, fallbackTurnID: request.turnID)
+                switch result.outcome {
+                case .noOp, .success:
+                    return
+                case .bridgeError(let message):
+                    throw ClaudeCodeBridgeError.bridge(message)
+                case .malformedResponse:
+                    throw ClaudeCodeBridgeError.malformedResponse
+                case .urlError(let code):
+                    throw URLError(URLError.Code(rawValue: code))
+                case .cancelled:
+                    throw CancellationError()
+                }
+            }
+        }
+        #endif
+        try await resolveApprovalSwift(request, approved: approved, notifyRust: false)
+    }
+
+    private func resolveApprovalSwift(
+        _ request: ClaudeCodeApprovalRequest,
+        approved: Bool,
+        notifyRust: Bool
+    ) async throws {
+        guard let baseURL = activeBridgeURL else { return }
         let endpoint = baseURL.appending(path: "v1/approvals/\(request.approvalID)")
         var urlRequest = URLRequest(url: endpoint)
         urlRequest.httpMethod = "POST"
@@ -173,12 +274,24 @@ public final class ClaudeCodeBridgeSession {
         )
         let (data, response) = try await urlSession.data(for: urlRequest)
         try Self.validateHTTPResponse(response, data: data)
+        #if CASTOR_RUST_CORE
+        if notifyRust {
+            rustBridge?.noteResolved(approvalID: request.approvalID, turnID: request.turnID)
+        }
+        #endif
         pendingApproval = nil
         approvalHandler?(nil)
         statusHandler?(approved ? "Approved. Claude Code is continuing..." : "Declined. Claude Code is continuing...")
     }
 
     public func disconnect() {
+        #if CASTOR_RUST_CORE
+        let wasRust = activeTurnUsesRust
+        rustBridge?.disconnect()
+        activeTurnUsesRust = false
+        #else
+        let wasRust = false
+        #endif
         guard let turnID = activeTurnID, let baseURL = activeBridgeURL else {
             sessionID = nil
             sessionConfigurationKey = nil
@@ -190,7 +303,7 @@ public final class ClaudeCodeBridgeSession {
         sessionID = nil
         sessionConfigurationKey = nil
         Task { @MainActor [weak self] in
-            await self?.cancelTurn(turnID: turnID, baseURL: baseURL)
+            await self?.cancelTurn(turnID: turnID, baseURL: baseURL, useRust: wasRust)
         }
     }
 
@@ -207,6 +320,140 @@ public final class ClaudeCodeBridgeSession {
         return "\(friendlyAction)\n\nRequested input:\n\(input.formattedForDisplay)"
     }
 
+    #if CASTOR_RUST_CORE
+    private func applyRustActions(_ actions: [ClaudeRustAction], fallbackTurnID: String) {
+        for action in actions {
+            switch action {
+            case .status(let text):
+                statusHandler?(text)
+            case .delta(let text):
+                responseBuffer = text
+                deltaHandler?(text)
+            case .approval(let approvalID, let turnID, let toolName, let title, let detail):
+                let approval = ClaudeCodeApprovalRequest(
+                    approvalID: approvalID,
+                    turnID: turnID.isEmpty ? fallbackTurnID : turnID,
+                    toolName: toolName,
+                    title: title,
+                    detail: detail
+                )
+                pendingApproval = approval
+                approvalHandler?(approval)
+            case .clearPendingAndNotify:
+                pendingApproval = nil
+                approvalHandler?(nil)
+            }
+        }
+    }
+
+    private func rustBridgeInstance() -> ClaudeRustBridge {
+        if let existing = rustBridge { return existing }
+        let bridge = ClaudeRustBridge()
+        rustBridge = bridge
+        return bridge
+    }
+
+    private func performRustTurn(
+        turnID: String,
+        prompt: String,
+        baseURL: URL,
+        workspacePath: String,
+        personalityInstruction: String,
+        cancel: RustCancelHandle
+    ) async throws -> String {
+        #if DEBUG
+        let failBefore = rustPhase5ShouldFail(.claudeBridge)
+            || rustPhase5ShouldFailSend(.claudeBridge, stage: .beforeSending)
+        let failAfter = !failBefore
+            && rustPhase5ShouldFailSend(.claudeBridge, stage: .afterSending)
+        #else
+        let failBefore = false
+        let failAfter = false
+        #endif
+        if failBefore {
+            RustCoreActivity.recordFallback(.claudeBridge)
+            activeTurnUsesRust = false
+            return try await performTurn(
+                turnID: turnID, prompt: prompt, baseURL: baseURL,
+                workspacePath: workspacePath, personalityInstruction: personalityInstruction)
+        }
+        guard let components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false),
+              let rawHost = components.host?.lowercased() else {
+            throw ClaudeCodeBridgeError.invalidBridgeURL
+        }
+        let host = rawHost == "[::1]" ? "::1" : rawHost
+        let port = UInt16(components.port ?? 80)
+        let bridge = rustBridgeInstance()
+        let opened = await bridge.openTurn(
+            host: host, port: port, baseURL: baseURL.absoluteString,
+            turnID: turnID, prompt: prompt, workspace: workspacePath,
+            personality: personalityInstruction, cancel: cancel
+        )
+        let open: ClaudeRustOpenResult
+        switch opened {
+        case .failure(let failure):
+            RustCoreActivity.recordFallback(.claudeBridge)
+            if failure.sent {
+                throw URLError(.networkConnectionLost)
+            }
+            activeTurnUsesRust = false
+            return try await performTurn(
+                turnID: turnID, prompt: prompt, baseURL: baseURL,
+                workspacePath: workspacePath, personalityInstruction: personalityInstruction)
+        case .success(let value):
+            open = value
+        }
+        applyRustActions(open.actions, fallbackTurnID: turnID)
+        if failAfter && open.sent {
+            RustCoreActivity.recordFallback(.claudeBridge)
+            throw URLError(.networkConnectionLost)
+        }
+        switch open.outcome {
+        case .streamReady:
+            break
+        case .bridgeNotRunning:
+            throw ClaudeCodeBridgeError.bridgeNotRunning
+        case .bridgeError(let message):
+            throw ClaudeCodeBridgeError.bridge(message)
+        case .malformedResponse:
+            throw ClaudeCodeBridgeError.malformedResponse
+        case .urlError(let code):
+            throw URLError(URLError.Code(rawValue: code))
+        case .disconnected(let message):
+            throw ClaudeCodeBridgeError.disconnected(message)
+        case .cancelled:
+            throw CancellationError()
+        }
+        while true {
+            let next = await bridge.nextAction(generation: open.generation, cancel: cancel)
+            switch next {
+            case .failure:
+                RustCoreActivity.recordFallback(.claudeBridge)
+                throw URLError(.networkConnectionLost)
+            case .success(let value):
+                applyRustActions(value.actions, fallbackTurnID: turnID)
+                switch value.outcome {
+                case .action:
+                    continue
+                case .completed(let text):
+                    responseBuffer = text
+                    return text
+                case .disconnected(let message):
+                    throw ClaudeCodeBridgeError.disconnected(message)
+                case .bridgeError(let message):
+                    throw ClaudeCodeBridgeError.bridge(message)
+                case .malformedResponse:
+                    throw ClaudeCodeBridgeError.malformedResponse
+                case .urlError(let code):
+                    throw URLError(URLError.Code(rawValue: code))
+                case .cancelled:
+                    throw CancellationError()
+                }
+            }
+        }
+    }
+    #endif
+
     private func performTurn(
         turnID: String,
         prompt: String,
@@ -214,6 +461,9 @@ public final class ClaudeCodeBridgeSession {
         workspacePath: String,
         personalityInstruction: String
     ) async throws -> String {
+        #if CASTOR_RUST_CORE
+        activeTurnUsesRust = false
+        #endif
         var request = URLRequest(url: baseURL.appending(path: "v1/turn"))
         request.httpMethod = "POST"
         request.timeoutInterval = 24 * 60 * 60
@@ -312,11 +562,17 @@ public final class ClaudeCodeBridgeSession {
         return responseBuffer
     }
 
-    private func cancelTurn(turnID: String, baseURL: URL) async {
+    private func cancelTurn(turnID: String, baseURL: URL, useRust: Bool) async {
         var request = URLRequest(url: baseURL.appending(path: "v1/turn/\(turnID)/cancel"))
         request.httpMethod = "POST"
         request.httpBody = Data("{}".utf8)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        #if CASTOR_RUST_CORE
+        if useRust, ClaudeBridgeTransport.eligible(url: baseURL, session: urlSession) {
+            LocalTransport.fireAndForget(request: request, session: .shared)
+            return
+        }
+        #endif
         _ = try? await urlSession.data(for: request)
     }
 

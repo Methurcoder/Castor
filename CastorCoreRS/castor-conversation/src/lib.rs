@@ -6,9 +6,11 @@
 //! chat and agent bridges) are added separately and stay off by default until
 //! their comparisons pass.
 
+pub mod agent;
 mod alloc;
 pub mod agent_routing;
 pub mod ai_alignment;
+pub mod claude_bridge;
 mod canonical;
 mod canonical_tables;
 mod space_tables;
@@ -25,6 +27,9 @@ pub mod text;
 mod text_tables;
 pub mod wave;
 pub mod websocket;
+
+#[cfg(test)]
+mod agent_tests;
 
 #[cfg(test)]
 mod text_tests;
