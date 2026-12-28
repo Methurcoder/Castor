@@ -441,6 +441,31 @@ pub struct Rect {
     pub h: f64,
 }
 
+/// CoreGraphics and swift-corelibs-foundation round the middle and the
+/// intersection of a CGRect differently in the last bit. Follow the one that
+/// Swift uses on this platform.
+const APPLE_RECTS: bool = cfg!(target_vendor = "apple");
+
+fn middle(apple: bool, start: f64, length: f64) -> f64 {
+    if apple {
+        start + length / 2.0
+    } else {
+        (start + (start + length)) * 0.5
+    }
+}
+
+/// Length of `low..high`, the overlap of two spans given as (start, length).
+fn overlap(apple: bool, low: f64, high: f64, a: (f64, f64), b: (f64, f64)) -> f64 {
+    let covers = |s: (f64, f64)| low == s.0 && high == s.0 + s.1;
+    if !apple && covers(a) {
+        a.1
+    } else if !apple && covers(b) {
+        b.1
+    } else {
+        high - low
+    }
+}
+
 impl Rect {
     pub fn is_null(&self) -> bool {
         self.x.is_infinite() || self.y.is_infinite()
@@ -466,11 +491,11 @@ impl Rect {
     }
     pub fn mid_x(&self) -> f64 {
         let s = self.standardized();
-        s.x + s.w / 2.0
+        middle(APPLE_RECTS, s.x, s.w)
     }
     pub fn mid_y(&self) -> f64 {
         let s = self.standardized();
-        s.y + s.h / 2.0
+        middle(APPLE_RECTS, s.y, s.h)
     }
     pub fn width(&self) -> f64 {
         self.w.abs()
@@ -514,7 +539,13 @@ impl Rect {
         if x1 < x0 || y1 < y0 {
             return Rect::null();
         }
-        Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+        let (a, b) = (self.standardized(), other.standardized());
+        Rect {
+            x: x0,
+            y: y0,
+            w: overlap(APPLE_RECTS, x0, x1, (a.x, a.w), (b.x, b.w)),
+            h: overlap(APPLE_RECTS, y0, y1, (a.y, a.h), (b.y, b.h)),
+        }
     }
     pub fn offset(&self, dx: f64, dy: f64) -> Rect {
         if self.is_null() {
@@ -529,5 +560,32 @@ impl Rect {
             return Rect { x: f64::INFINITY, y: f64::INFINITY, w: 0.0, h: 0.0 };
         }
         r
+    }
+}
+
+#[cfg(test)]
+mod rect_tests {
+    use super::*;
+
+    /// An eye box from the Windows check: Swift there keeps the box's own
+    /// width, while CoreGraphics subtracts the edges and lands two bits lower.
+    #[test]
+    fn overlap_follows_each_foundation() {
+        let (x, w) = (f64::from_bits(4637809175045326984), f64::from_bits(4631671372728152274));
+        let image = (0.0, 1000.0);
+        assert_eq!(overlap(false, x, x + w, (x, w), image), w);
+        assert_eq!(overlap(false, x, x + w, image, (x, w)), w);
+        assert_eq!(overlap(true, x, x + w, (x, w), image).to_bits(), 4631671372728152272);
+        // A clipped span is the difference of its edges on both.
+        for apple in [true, false] {
+            assert_eq!(overlap(apple, 0.0, 7.5, (-2.0, 9.5), (0.0, 20.0)), 7.5);
+        }
+    }
+
+    #[test]
+    fn middle_follows_each_foundation() {
+        let (x, w) = (0.1, 0.7);
+        assert_eq!(middle(true, x, w), x + w / 2.0);
+        assert_eq!(middle(false, x, w), (x + (x + w)) * 0.5);
     }
 }
