@@ -1,3 +1,4 @@
+import ArilsCore
 import Foundation
 import CInstallLock
 #if canImport(FoundationNetworking)
@@ -87,7 +88,32 @@ public struct DesktopDownloadManifest: Decodable, Sendable {
     public init(schema:Int,version:String,platforms:[String:Package],components:[String:[String:Package]]?=nil) {
         self.schema=schema;self.version=version;self.platforms=platforms;self.components=components
     }
-    public func package(platform: String, release: DesktopRelease,component:DesktopHelperComponent?=nil) throws -> (Package, URL) {
+    public func package(platform: String, release: DesktopRelease, component: DesktopHelperComponent? = nil,
+                        backend: CoreBackend = .automatic) throws -> (Package, URL) {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.packageCheck) {
+            if rustPhase5ShouldFail(.packageCheck) {
+                RustCoreActivity.recordFallback(.packageCheck)
+            } else {
+                switch Phase5InstallRust.packageCheck(
+                    platform: platform, release: release, manifest: self, component: component) {
+                case .success:
+                    let result = try packageSwift(platform: platform, release: release, component: component)
+                    RustCoreActivity.recordRust(.packageCheck)
+                    return result
+                case .invalid:
+                    throw DesktopInstaller.InstallError.invalidManifest
+                case .delegate:
+                    break
+                case .failed:
+                    RustCoreActivity.recordFallback(.packageCheck)
+                }
+            }
+        }
+        #endif
+        return try packageSwift(platform: platform, release: release, component: component)
+    }
+    func packageSwift(platform: String, release: DesktopRelease,component:DesktopHelperComponent?=nil) throws -> (Package, URL) {
         let packages=component.map {components?[$0.rawValue] ?? [:]} ?? platforms
         let stem=component?.stem ?? "Castor"
         guard schema==1,version==release.tag_name,Self.validVersion(version),!release.draft,!release.prerelease,

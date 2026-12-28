@@ -13,7 +13,7 @@
 #include "castor_conversation.h"
 #include "castor_install.h"
 
-#define CASTOR_CORE_ABI_VERSION 18
+#define CASTOR_CORE_ABI_VERSION 19
 
 #ifdef __cplusplus
 extern "C" {

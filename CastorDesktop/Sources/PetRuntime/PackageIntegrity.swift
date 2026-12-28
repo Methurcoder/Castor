@@ -1,10 +1,57 @@
+import ArilsCore
 import Foundation
 
 /// Portable SHA-256; streams files instead of loading a whole app ZIP into RAM.
 /// FIPS 180-4 constants. This verifies bytes, not publisher authenticity.
+///
+/// When `backend` selects `.packageCheck`, the Rust kernel handles the input
+/// (B-1). Rust-side failures, limits and allocation failures record one
+/// fallback and retry here; a file that cannot be read is reopened here so
+/// the thrown Swift error stays the same, without counting a fallback.
 public enum PackageIntegrity {
-    public static func sha256(_ data: Data) -> String { var hash = Hash(); hash.update(data); return hash.finish() }
-    public static func sha256(file: URL) throws -> String {
+    public static func sha256(_ data: Data, backend: CoreBackend = .automatic) -> String {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.packageCheck) {
+            if rustPhase5ShouldFail(.packageCheck) {
+                RustCoreActivity.recordFallback(.packageCheck)
+            } else {
+                switch Phase5InstallRust.sha256(data: data) {
+                case .success(let hex):
+                    RustCoreActivity.recordRust(.packageCheck)
+                    return hex
+                case .failed:
+                    RustCoreActivity.recordFallback(.packageCheck)
+                case .invalid, .delegate:
+                    break
+                }
+            }
+        }
+        #endif
+        return sha256Swift(data)
+    }
+    public static func sha256(file: URL, backend: CoreBackend = .automatic) throws -> String {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.packageCheck) {
+            if rustPhase5ShouldFail(.packageCheck) {
+                RustCoreActivity.recordFallback(.packageCheck)
+            } else {
+                switch Phase5InstallRust.sha256(file: file) {
+                case .success(let hex):
+                    RustCoreActivity.recordRust(.packageCheck)
+                    return hex
+                case .failed:
+                    RustCoreActivity.recordFallback(.packageCheck)
+                case .invalid, .delegate:
+                    // Unreadable file: let Swift reopen it and throw its own error.
+                    break
+                }
+            }
+        }
+        #endif
+        return try sha256SwiftFile(file)
+    }
+    static func sha256Swift(_ data: Data) -> String { var hash = Hash(); hash.update(data); return hash.finish() }
+    static func sha256SwiftFile(_ file: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: file); defer { try? handle.close() }
         var hash = Hash()
         while let data = try handle.read(upToCount: 1_048_576), !data.isEmpty { hash.update(data) }
@@ -86,7 +133,31 @@ public enum PackageZIP {
         case invalid
         public var errorDescription: String? { "配布ZIPの形式または内容が不正です。既存アプリは変更していません。" }
     }
-    public static func validate(_ data: Data, platform: String,component:DesktopHelperComponent?=nil) throws {
+    public static func validate(_ data: Data, platform: String, component: DesktopHelperComponent? = nil,
+                                backend: CoreBackend = .automatic) throws {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.packageCheck) {
+            if rustPhase5ShouldFail(.packageCheck) {
+                RustCoreActivity.recordFallback(.packageCheck)
+            } else {
+                switch Phase5InstallRust.validateZIP(data, platform: platform, component: component) {
+                case .success:
+                    RustCoreActivity.recordRust(.packageCheck)
+                    return
+                case .invalid:
+                    throw ZIPError.invalid
+                case .delegate:
+                    // Non-ASCII filenames: Swift validates the whole ZIP without counting.
+                    break
+                case .failed:
+                    RustCoreActivity.recordFallback(.packageCheck)
+                }
+            }
+        }
+        #endif
+        try validateSwift(data, platform: platform, component: component)
+    }
+    static func validateSwift(_ data: Data, platform: String,component:DesktopHelperComponent?=nil) throws {
         guard ["macos_arm64","macos_x86_64","windows_x86_64"].contains(platform),data.count >= 22 else { throw ZIPError.invalid }
         let bytes = Array(data)
         func u16(_ i: Int) -> Int { Int(bytes[i]) | Int(bytes[i+1]) << 8 }

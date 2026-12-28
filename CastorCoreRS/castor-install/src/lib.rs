@@ -5,8 +5,12 @@
 //! model-file kernels are added separately and stay off by default until their
 //! comparisons pass.
 
+pub mod archive;
+pub mod hash;
 pub mod limits;
 pub mod lock;
+pub mod package;
+pub mod version;
 
 #[cfg(test)]
 mod tests;

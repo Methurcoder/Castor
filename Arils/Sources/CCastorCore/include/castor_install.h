@@ -18,11 +18,23 @@ extern "C" {
 #define CASTOR_INSTALL_MAX_REQUEST_BYTES 8192u
 #define CASTOR_INSTALL_REQUEST_LIFETIME_SECONDS 60u
 
-/* Reusable state for install-flow kernels. The preparation step only reserves
-   the opaque handle; create/destroy and module entry points are added together
-   with the kernels. Handles use the same poison rule as other core handles.
-   The OS lock (`castor_install_lock`) is always held by the Swift host across
-   calls into Rust; Rust never acquires its own lock. */
+/* Kernel status codes (ABI 19). 0 is success; 1/2/3 are invalid argument,
+   invalid state and internal/allocation failure; 4 means the package, ZIP or
+   file is refused (Swift throws its existing error and counts no fallback);
+   5 is a Rust limit (Swift records one fallback and retries in Swift); 6
+   means Rust leaves this input to Swift (non-ASCII ZIP names or version
+   strings) and Swift runs its own implementation without counting a fallback. */
+#define CASTOR_INSTALL_OK 0
+#define CASTOR_INSTALL_INVALID_ARGUMENT 1
+#define CASTOR_INSTALL_INVALID_STATE 2
+#define CASTOR_INSTALL_INTERNAL_ERROR 3
+#define CASTOR_INSTALL_INVALID 4
+#define CASTOR_INSTALL_LIMIT 5
+#define CASTOR_INSTALL_DELEGATE 6
+
+/* Reusable state for install-flow kernels. Handles use the same poison rule
+   as other core handles. The OS lock (`castor_install_lock`) is always held
+   by the Swift host across calls into Rust; Rust never acquires its own lock. */
 typedef struct CastorInstallHandle CastorInstallHandle;
 
 /// Checks a downloaded archive size against the 2 GiB limit. Returns 0 on
@@ -32,6 +44,55 @@ int32_t castor_install_check_archive_size(uint64_t byte_length);
 /// Checks an in-app setup request or status file size against the 8 KiB
 /// limit. Returns 0 on success and 1 (invalid argument) when over the limit.
 int32_t castor_install_check_request_size(size_t byte_length);
+
+/* Result blobs are owned by Rust and released with the result-free export
+   below, passing the exact length written by the call. Failures leave output
+   parameters untouched. */
+
+/// SHA-256 of one byte buffer (at most 2 GiB) as a `CSHA` v1 blob:
+/// magic "CSHA", u32 little-endian version 1, 64 lowercase ASCII hex bytes.
+int32_t castor_install_sha256_data(const uint8_t *data, size_t data_length,
+                                   uint8_t **out_blob, size_t *out_length);
+
+/// SHA-256 of one file, read in 64 KiB chunks, as a `CSHA` v1 blob. File I/O
+/// failures return CASTOR_INSTALL_INVALID so Swift can reopen the file and
+/// throw its own error.
+int32_t castor_install_sha256_file(const uint8_t *path, size_t path_length,
+                                   uint8_t **out_blob, size_t *out_length);
+
+/// Validates one in-memory package ZIP against PackageZIP.validate.
+/// Platform is one of macos_arm64, macos_x86_64, windows_x86_64. Component is
+/// 0 app, 1 NeuralTTS, 2 Feelings, 3 SeeThrough, 4 Depth. Returns
+/// CASTOR_INSTALL_OK, CASTOR_INSTALL_INVALID, CASTOR_INSTALL_DELEGATE (any
+/// non-ASCII filename: Hand to Swift) or a limit/allocation/argument status.
+int32_t castor_install_zip_validate(const uint8_t *data, size_t data_length,
+                                    const uint8_t *platform, size_t platform_length,
+                                    uint32_t component);
+
+/// Runs the manifest package/URL check on one packed `CPKG` v1 request (see
+/// `castor_install::package::package_check` for the field layout). Returns
+/// CASTOR_INSTALL_OK when accepted, CASTOR_INSTALL_INVALID for the same
+/// refusal as Swift's invalidManifest, or a limit/allocation/argument status.
+int32_t castor_install_package_check(const uint8_t *request, size_t request_length);
+
+/// Compares ASCII version strings like InAppSetup.isNewer, writing 1 to
+/// out_newer when tag is newer and 0 otherwise. Non-ASCII strings return
+/// CASTOR_INSTALL_DELEGATE without writing out_newer.
+int32_t castor_install_version_newer(const uint8_t *tag, size_t tag_length,
+                                     const uint8_t *than, size_t than_length,
+                                     uint8_t *out_newer);
+
+/// Formats an ASCII version tag like InAppSetup.displayName into a `CVSN` v1
+/// blob: magic "CVSN", u32 little-endian version 1, UTF-8 text. Non-ASCII
+/// input returns CASTOR_INSTALL_DELEGATE and leaves outputs untouched.
+int32_t castor_install_version_display_name(const uint8_t *version_data,
+                                             size_t version_length,
+                                             uint8_t **out_blob,
+                                             size_t *out_length);
+
+/// Releases a result blob returned by an install kernel. blob_length must be
+/// the length written by that call.
+void castor_install_result_free(uint8_t *blob, size_t blob_length);
 
 #ifdef __cplusplus
 }

@@ -186,8 +186,8 @@ fn minimal_rig_blob() -> Vec<u8> {
 // --------------------------------------------------------------- tests ---
 
 #[test]
-fn abi_version_is_eighteen() {
-    assert_eq!(unsafe { castor_core_abi_version() }, 18);
+fn abi_version_is_nineteen() {
+    assert_eq!(unsafe { castor_core_abi_version() }, 19);
 }
 
 #[test]
@@ -6039,4 +6039,228 @@ fn conversation_ai_alignment_parse_validate_and_request_blobs() {
         },
         CASTOR_INVALID_ARGUMENT
     );
+}
+
+// ------------------------------------------------- phase 5 B-1 packageCheck ---
+
+fn ffi_stored_zip(names: &[&str]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for name in names {
+        let offset = out.len() as u32;
+        let bytes = name.as_bytes();
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(bytes);
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&0x031eu16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&(0o100644u32 << 16).to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(bytes);
+    }
+    let central_offset = out.len() as u32;
+    let central_size = central.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(names.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(names.len() as u16).to_le_bytes());
+    out.extend_from_slice(&central_size.to_le_bytes());
+    out.extend_from_slice(&central_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+fn ffi_push_string(out: &mut Vec<u8>, text: &str) {
+    out.extend_from_slice(&(text.len() as u64).to_le_bytes());
+    out.extend_from_slice(text.as_bytes());
+}
+
+#[test]
+fn phase5_install_b1_ffi_statuses_and_blobs() {
+    // SHA-256 data and blob format.
+    let mut blob: *mut u8 = std::ptr::null_mut();
+    let mut length = 0usize;
+    assert_eq!(
+        unsafe { install::castor_install_sha256_data(b"abc".as_ptr(), 3, &mut blob, &mut length) },
+        CASTOR_OK
+    );
+    assert!(!blob.is_null());
+    assert_eq!(length, 72);
+    let bytes = unsafe { std::slice::from_raw_parts(blob, length) };
+    assert_eq!(&bytes[..8], b"CSHA\x01\x00\x00\x00");
+    assert_eq!(
+        std::str::from_utf8(&bytes[8..]).unwrap(),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    unsafe { install::castor_install_result_free(blob, length) };
+
+    // Null output parameters and zero-length data.
+    let mut untouched: *mut u8 = 0x1 as *mut u8;
+    let mut untouched_length = 999usize;
+    assert_eq!(
+        unsafe { install::castor_install_sha256_data(std::ptr::null(), 0, &mut untouched, &mut untouched_length) },
+        CASTOR_OK
+    );
+    let bytes = unsafe { std::slice::from_raw_parts(untouched, untouched_length) };
+    assert_eq!(bytes.len(), 72);
+    assert_eq!(&bytes[..4], b"CSHA");
+    unsafe { install::castor_install_result_free(untouched, untouched_length) };
+    assert_eq!(
+        unsafe { install::castor_install_sha256_data(std::ptr::null(), 1, &mut untouched, &mut untouched_length) },
+        CASTOR_INVALID_ARGUMENT
+    );
+
+    // SHA-256 file errors map to INVALID (Swift retries and throws its own error).
+    let mut untouched = 0x1 as *mut u8;
+    let mut untouched_length = 999usize;
+    let missing = std::env::temp_dir().join(format!("castor-ffi-missing-{}.bin", std::process::id()));
+    let text = missing.to_string_lossy();
+    assert_eq!(
+        unsafe {
+            install::castor_install_sha256_file(text.as_ptr(), text.len(), &mut untouched, &mut untouched_length)
+        },
+        install::CASTOR_INSTALL_INVALID
+    );
+    assert_eq!(untouched as usize, 0x1);
+    assert_eq!(untouched_length, 999);
+
+    // ZIP validate: accepted, refused and delegated to Swift.
+    let good = ffi_stored_zip(&["CastorPet.exe", "swiftCore.dll"]);
+    assert_eq!(
+        unsafe {
+            install::castor_install_zip_validate(good.as_ptr(), good.len(), b"windows_x86_64".as_ptr(), 14, 0)
+        },
+        CASTOR_OK
+    );
+    let bad = ffi_stored_zip(&["CON.dll"]);
+    assert_eq!(
+        unsafe { install::castor_install_zip_validate(bad.as_ptr(), bad.len(), b"windows_x86_64".as_ptr(), 14, 0) },
+        install::CASTOR_INSTALL_INVALID
+    );
+    let non_ascii = ffi_stored_zip(&["é.dll"]);
+    assert_eq!(
+        unsafe {
+            install::castor_install_zip_validate(non_ascii.as_ptr(), non_ascii.len(), b"windows_x86_64".as_ptr(), 14, 0)
+        },
+        install::CASTOR_INSTALL_DELEGATE
+    );
+    assert_eq!(
+        unsafe { install::castor_install_zip_validate(good.as_ptr(), good.len(), b"linux".as_ptr(), 5, 0) },
+        install::CASTOR_INSTALL_INVALID
+    );
+    assert_eq!(
+        unsafe { install::castor_install_zip_validate(good.as_ptr(), good.len(), std::ptr::null(), 0, 0) },
+        install::CASTOR_INSTALL_INVALID
+    );
+
+    // Package check: malformed request, accepted release and refused manifest.
+    assert_eq!(
+        unsafe { install::castor_install_package_check(b"CPKG".as_ptr(), 4) },
+        CASTOR_INVALID_ARGUMENT
+    );
+    let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let asset = "Castor-v1-windows_x86_64.zip";
+    let url = "https://github.com/Methurcoder/Castor/releases/download/v1/Castor-v1-windows_x86_64.zip";
+    let mut request = Vec::new();
+    request.extend_from_slice(b"CPKG");
+    request.extend_from_slice(&1u32.to_le_bytes());
+    request.extend_from_slice(&[0u8, 1, 0, 0]);
+    request.extend_from_slice(&1i64.to_le_bytes());
+    request.extend_from_slice(&5000i64.to_le_bytes());
+    request.extend_from_slice(&1u64.to_le_bytes());
+    for text in ["v1", "windows_x86_64", "v1", asset, sha, ""] {
+        ffi_push_string(&mut request, text);
+    }
+    ffi_push_string(&mut request, asset);
+    ffi_push_string(&mut request, url);
+    request.extend_from_slice(&5000i64.to_le_bytes());
+    assert_eq!(
+        unsafe { install::castor_install_package_check(request.as_ptr(), request.len()) },
+        CASTOR_OK
+    );
+    let mut broken = request.clone();
+    let url_position = broken.windows(4).position(|window| window == b"http").unwrap();
+    broken[url_position..url_position + 4].copy_from_slice(b"HTTP");
+    assert_eq!(
+        unsafe { install::castor_install_package_check(broken.as_ptr(), broken.len()) },
+        install::CASTOR_INSTALL_INVALID
+    );
+    let oversized = vec![0u8; 8 * 1024 * 1024 + 1];
+    assert_eq!(
+        unsafe { install::castor_install_package_check(oversized.as_ptr(), oversized.len()) },
+        install::CASTOR_INSTALL_LIMIT
+    );
+
+    // Version comparison and display names.
+    let mut newer = 7u8;
+    let tag = b"1.1.1-a";
+    let older = b"1.1.1";
+    assert_eq!(
+        unsafe {
+            install::castor_install_version_newer(tag.as_ptr(), tag.len(), older.as_ptr(), older.len(), &mut newer)
+        },
+        CASTOR_OK
+    );
+    assert_eq!(newer, 1);
+    let non_ascii_tag = "１.２".as_bytes();
+    newer = 7;
+    assert_eq!(
+        unsafe {
+            install::castor_install_version_newer(
+                non_ascii_tag.as_ptr(), non_ascii_tag.len(), older.as_ptr(), older.len(), &mut newer)
+        },
+        install::CASTOR_INSTALL_DELEGATE
+    );
+    assert_eq!(newer, 7);
+    assert_eq!(
+        unsafe {
+            install::castor_install_version_newer(tag.as_ptr(), tag.len(), older.as_ptr(), older.len(), std::ptr::null_mut())
+        },
+        CASTOR_INVALID_ARGUMENT
+    );
+    let name = b"v1.1.1-b";
+    assert_eq!(
+        unsafe {
+            install::castor_install_version_display_name(name.as_ptr(), name.len(), &mut blob, &mut length)
+        },
+        CASTOR_OK
+    );
+    let bytes = unsafe { std::slice::from_raw_parts(blob, length) };
+    assert_eq!(&bytes[..8], b"CVSN\x01\x00\x00\x00");
+    assert_eq!(&bytes[8..], b"v1.1.1 (b)");
+    unsafe { install::castor_install_result_free(blob, length) };
+    let mut untouched_now = 0x1 as *mut u8;
+    let mut untouched_len = 999usize;
+    let non_ascii_version = "1.1.1-é".as_bytes();
+    assert_eq!(
+        unsafe {
+            install::castor_install_version_display_name(
+                non_ascii_version.as_ptr(), non_ascii_version.len(), &mut untouched_now, &mut untouched_len)
+        },
+        install::CASTOR_INSTALL_DELEGATE
+    );
+    assert_eq!(untouched_now as usize, 0x1);
+    assert_eq!(untouched_len, 999);
 }

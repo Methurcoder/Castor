@@ -62,7 +62,7 @@ OS 固有の薄いアダプタを残して、段階的に Rust へ移す。11/11
 | C の窓口 | `CastorCoreRS/castor-ffi` だけが静的ライブラリ（`castor_core`）。全部の C 関数をここに置き、アプリに Rust の標準ライブラリが1つだけ入るようにする |
 | C の取り決め（ヘッダー） | `CastorCoreRS/include/*.h`（`castor_core.h` がまとめ）。`scripts/build-castor-core-rs.py` が `Arils/Sources/CCastorCore/` へ写す |
 | SwiftPM の C ターゲット | `Arils` パッケージの `CCastorCore`。`CASTOR_RUST_CORE=1` のとき（または静的ライブラリが置いてあり `CASTOR_RUST_CORE` 未設定のとき）存在し、`CASTOR_RUST_CORE=0` で外せる。`CastorDesktop` は Arils の product として使う。Xcode（Mac アプリ）は変数を設定しないので、置いてある静的ライブラリをリンクする |
-| 切り替え | `ArilsCore` の `CoreBackend`（`.automatic` / `.swift` / `.rust`）と `CoreModule`。`.automatic` は `CoreModule.rustByDefault` に入っているモジュールだけ Rust（フェーズ4で6件足して40件、うち Rust 既定は全40件。フェーズ5で19件を足し、全59件。A-1〜A-9 を追加して既定は49件、B・C の10件は既定オフのまま）。`.swift` は常に Swift、`.rust` は常に Rust。Debug と `-DCASTOR_RUST_COMPARE` の Release だけ `CASTOR_RUST_MODULES` で既定を置き換えられる（空文字なら全部オフ）。通常の Release とアプリは環境を読まない |
+| 切り替え | `ArilsCore` の `CoreBackend`（`.automatic` / `.swift` / `.rust`）と `CoreModule`。`.automatic` は `CoreModule.rustByDefault` に入っているモジュールだけ Rust（フェーズ4で6件足して40件、うち Rust 既定は全40件。フェーズ5で19件を足し、全59件。A-1〜A-9 と B-1 を追加して既定は50件、B-2〜B-6・C の9件は既定オフのまま）。`.swift` は常に Swift、`.rust` は常に Rust。Debug と `-DCASTOR_RUST_COMPARE` の Release だけ `CASTOR_RUST_MODULES` で既定を置き換えられる（空文字なら全部オフ）。通常の Release とアプリは環境を読まない |
 | Swift の包み | 今の Swift ファイルの中。Rust がエラーを返したら Swift 版へ切り替えて続け、状態を持つもの（モーション、描画）は切り替えをログに残す |
 | Rust 単体のテスト | 各 crate の `tests` と `castor-ffi` の `#[cfg(test)]`。Swift 版で作った正解データ（golden）と比べる |
 | 同じ出力のテスト | 各 Swift テストターゲットの中。`#if CASTOR_RUST_CORE` のときだけ動く。不一致は `withKnownIssue` で理由を付けて残す |
@@ -1046,10 +1046,11 @@ SAME
 | A-7 `sentenceStream` | 実装済み・`rustByDefault` 有効。TalkCompare `text` seeds 10000..<13000 `SAME`（rust 54086、fallback 0）。終わり `。` を外す変更は520件の違いで検出 |
 | A-8 `speechSegments` | 実装済み・`rustByDefault` 有効。TalkCompare `text` seeds 13000..<16000 `SAME`（rust 30000、fallback 0）。読む行の上限22を21に変更は1件の違いで検出（専用テストでも確認） |
 | A-9 `aiAlignment` | 実装済み・`rustByDefault` 有効。TalkCompare `text` seeds 16000..<19000 `SAME`（rust 4576、fallback 0）。説明の上限600を100に変更は1315件の違いで検出。600→599は30,000比較では出なかったが、599/600/601の専用境界テストで確認 |
-| B-1 `packageCheck`、B-2 `zipExtract`、B-3 `installFlow`、B-4 `inAppRecords`、B-5 `installLayout`、B-6 `modelFiles` | 未実装（`CoreModule` の枠のみ、既定オフ） |
+| B-1 `packageCheck` | 実装済み・`rustByDefault` 有効。TalkCompare `install` seeds 0..<400 が `SAME`（rust 21995、fallback 0）。わざと入れた ZIP 名のバックスラッシュ検査除去は 2000 シードで 6 件の違いとして検出 |
+| B-2 `zipExtract`、B-3 `installFlow`、B-4 `inAppRecords`、B-5 `installLayout`、B-6 `modelFiles` | 未実装（`CoreModule` の枠のみ、既定オフ） |
 | C-1 `localChat`、C-2 `neuralSpeech`、C-3 `claudeBridge`、C-4 `codexServer` | 未実装（同上） |
 
-`rustByDefault` は **49件**（フェーズ4の40件＋A-1〜A-9、残り10件は既定オフ）。
+`rustByDefault` は **50件**（フェーズ4の40件＋A-1〜A-9＋B-1、残り9件は既定オフ）。
 
 ### フェーズ5 A-1〜A-4（2026-12-29）
 
@@ -1180,9 +1181,68 @@ A-5〜A-9 も A-1〜A-4 と同じく、Rust の失敗・panic・上限超過・�
 - Mac アプリの Debug `CastorTests` は Rust ありで 49 passed / 0 failed（UI テストは未実行）、
   Release（arm64、Rust あり）ビルド成功（上表）。
 
+### フェーズ5 B-1 packageCheck（2026-12-29）
+
+`packageCheck` は `castor-install` の `hash.rs`・`version.rs`・`archive.rs`・`package.rs` と
+`castor-ffi/src/install.rs` で実装し、`PackageIntegrity.sha256`（データ・ファイル）、
+`PackageZIP.validate`、`DesktopDownloadManifest.package(platform:release:component:backend:)`、
+`InAppSetup.isNewer`・`displayName` に `backend: CoreBackend = .automatic` を足した。
+
+- **SHA-256**: `sha2` でデータとファイル（64 KiB の固定バッファで少しずつ読む）を計算し、小文字16進64文字を返す。
+  ファイルが開けない・読めないときは `CASTOR_INSTALL_INVALID` を返し、Swift が同じファイルを開き直して
+  元のエラーを投げる（fallback に数えない）。2 GiB を超えるデータは Rust の上限で fallback 1回。
+- **版の比較**: Swift の `isNewer`・`displayName` の ASCII 部分（`v` の1回だけの除去、数字と `.` の先頭、
+  空の節・Int64 あふれは nil、1文字の小文字だけを revision とみなす、HTTP の版と同じ比較）をそのまま移した。
+  ASCII 以外を含む文字列は `Character` の書記素分割が castor-install の許可済み crate だけでは
+  Swift と一致しないため `CASTOR_INSTALL_DELEGATE` を返し、Swift 実装を数えずに使う
+  （すべてのマニフェスト版は ASCII 検証済みなので実運用の版は Rust が扱う）。
+- **ZIP 検査**: `PackageZIP.validate` の規則をそのまま移した。EOCD の位置・コメント長・ディスク番号・
+  項目数（1〜65,534）、Zip64 の印（0xFFFFFFFF）、暗号化フラグ、method 0/8、ローカルヘッダの署名・
+  flags・method・名前一致・データ境界・`local+30 < 中央ディレクトリ開始`、名前（非空・先頭 `/` なし・
+  `\` と `:` なし・制御文字なし・空/`.`/`..` の節なし）、大文字小文字を無視した重複、シンボリックリンク
+  （0xA000）、宣言合計 4 GiB 以下、Windows の予約名（CON/PRN/AUX/NUL/COM1〜9/LPT1〜9）・末尾の `.`/空白・
+  `<>"|?*`、プラットフォームとコンポーネントの許可一覧。**名前（中央・ローカルのどちらか）に 0x80 以上の
+  バイトが1つでもあれば ZIP 全体を `CASTOR_INSTALL_DELEGATE` で Swift に任せ、fallback に数えない。**
+  形式不正は `CASTOR_INSTALL_INVALID` を返し、Swift は既存の `PackageZIP.ZIPError.invalid` を投げる
+  （fallback に数えない）。上限超過・確保失敗・panic は fallback 1回で Swift の実装をやり直す。
+- **配布情報と住所**: `DesktopDownloadManifest.package(platform:release:component:)` の guard を同じ順序で移した。
+  `schema == 1`、版と Release タグの一致、`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`、draft/prerelease でない、
+  パッケージの存在、小文字16進64文字の SHA-256、`0 < bytes < 2,147,483,648`、ホスト付き URL は
+  SeeThrough だけ・`CastorSeeThrough-<validVersion>-<platform>.zip`、固定リポジトリ
+  `/Takenoko12345678/i-See-through/resolve/<40桁小文字16進>/castor/<asset>`、通常は Release URL の
+  `https://github.com/Methurcoder/Castor/releases/download/<tag>/<asset>`（重複なし・サイズ一致）。
+  URL は Foundation の `URL(string:)` と `url.path` の百分号デコードに合わせ、scheme/host の大文字小文字を
+  区別し、user/password/port/query/fragment を禁止し（空の `:` ポートだけは nil と同じ）、ホストの
+  `%HH` デコードと、パス中の `%2e` 等のデコード後比較を行う。Swift へは `CPKG` v1 の詰めた要求
+  （最大 8 MiB、Release asset 最大 65,536 件）を渡す。C ABI は
+  `castor_install_sha256_data`・`castor_install_sha256_file`・`castor_install_zip_validate`・
+  `castor_install_package_check`・`castor_install_version_newer`・`castor_install_version_display_name`・
+  `castor_install_result_free` を追加し、ABI を **18 から 19** に上げた（結果 blob は `CSHA`/`CVSN` v1）。
+- **状態コード**: 0 成功、4 入力拒否（Swift は従来のエラーを投げ fallback 0）、5 上限、6 Swift に任せる
+  （fallback 0）、1/2/3 は引数・状態・内部/確保失敗（Swift は fallback 1回）。Debug では
+  `RustPhase5TestHooks.failNext(.packageCheck)` が各入口で1回だけ失敗させ、Swift でやり直す。
+- **上限**: `castor-install` の既存上限（アーカイブ 2 GiB、展開合計 4 GiB、項目 65,534）に加え、
+  C ABI の package 要求 8 MiB、Release asset 65,536 件、版文字列 1 MiB。どれも超過は Rust の失敗として
+  fallback 1回にし、答えは Swift 側で同じになる。
+
+#### B-1 の確認結果
+
+- `phase5_compare.py install --modules packageCheck`（seeds 0..<400、4,036 結果）:
+  `SAME`、`packageCheck: rust 21995, fallback 0`。
+- わざと入れた間違い: 一時コピーの `archive.rs` から `name.contains(&b'\\')` を外したところ、
+  `install --modules packageCheck --seeds 2000` で 6/20,049 件の違い（`ZIP check` 1件と install step 5件）として
+  検出された。確認後に一時コピーと差し替えたライブラリを削除し、元のライブラリで `SAME` を再確認した。
+- テスト: Rust `cargo test --offline --workspace` 253 passed（install 10、ffi 54 ほか）。
+  CastorDesktop Debug `=1` 177 passed、`=0` 121 passed、Release `=1` の `Phase5PackageCheck` 5 passed
+  （Debug 専用フックテストを除く）。静的検査 32 passed。
+- 注意: `install` 比較を並列で走らせると、Swift どうし（`--check-tool`）でも `DesktopInstaller.fetch` の
+  `Task.detached` による最初の `.downloading` 通知が失敗直後に届くかどうかで 4,036 件中 0〜2 件ほど
+  揺れることがある（`failed 0` 等の即時失敗の場面）。この揺れはモジュールとは無関係で、単独シードの
+  再実行では一致する。B-1 の比較は揺れのない実行で `SAME` を確認した。
+
 ### 未確認・注意
 
-- B・C の部品と比較はまだ無い。`rustByDefault` は49件（うち A-1〜A-9）、残り10件は既定オフ。
+- B-2〜B-6・C の部品と比較はまだ無い。`rustByDefault` は50件（うち A-1〜A-9 と B-1）、残り9件は既定オフ。
 - Linux の `ArilsCore` / `CastorCore` ビルドは未確認（Linux は今回動かせる環境ではない）。
 - Windows CI・Windows 実機、Mac 画面での目視、Intel Mac、Xcode の UI テストは未確認。
 - `CastorAgentLauncher` の大きさ増加（上記は準備時の計測）は報告事項。A-1〜A-9 後の実行ファイルの大きさと

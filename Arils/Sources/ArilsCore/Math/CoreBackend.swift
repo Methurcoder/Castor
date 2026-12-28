@@ -54,7 +54,7 @@ public enum CoreModule: String, CaseIterable, Sendable {
     case localChat, neuralSpeech, claudeBridge, codexServer
 
     /// フェーズ1: 比較テストに通ったモジュールだけを足していく。
-    public static let rustByDefault: Set<CoreModule> = [.gif, .spring, .sway, .deformation, .raster, .motion, .surfaceGrip, .surfacePatch, .surfaceMotion, .archiveRead, .savedPetRead, .downscale, .subjectMask, .maskRefinement, .maskFusion, .subjectCandidates, .faceEstimate, .faceReview, .holeFiller, .silhouetteDepth, .ribbonDepth, .bindingDepth, .pairColor, .integrity, .landmarkLayout, .partPlan, .mouthKeyforms, .layers, .matteCleanup, .mascotFace, .followingHair, .poseSweep, .lipSyncAnalyzer, .lipSyncTimeline, .segmentation, .faceDetect, .partDecompose, .partRepair, .partDepth, .partParallax, .waveDecode, .modelNames, .feelingTokens, .agentRouting, .desktopPreferences, .replyParse, .sentenceStream, .speechSegments, .aiAlignment]
+    public static let rustByDefault: Set<CoreModule> = [.gif, .spring, .sway, .deformation, .raster, .motion, .surfaceGrip, .surfacePatch, .surfaceMotion, .archiveRead, .savedPetRead, .downscale, .subjectMask, .maskRefinement, .maskFusion, .subjectCandidates, .faceEstimate, .faceReview, .holeFiller, .silhouetteDepth, .ribbonDepth, .bindingDepth, .pairColor, .integrity, .landmarkLayout, .partPlan, .mouthKeyforms, .layers, .matteCleanup, .mascotFace, .followingHair, .poseSweep, .lipSyncAnalyzer, .lipSyncTimeline, .segmentation, .faceDetect, .partDecompose, .partRepair, .partDepth, .partParallax, .waveDecode, .modelNames, .feelingTokens, .agentRouting, .desktopPreferences, .replyParse, .sentenceStream, .speechSegments, .aiAlignment, .packageCheck]
 
     #if DEBUG || CASTOR_RUST_COMPARE
     /// Comparison switchboard for Debug and `-DCASTOR_RUST_COMPARE` Release

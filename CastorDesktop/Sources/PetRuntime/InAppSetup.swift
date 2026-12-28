@@ -1,3 +1,4 @@
+import ArilsCore
 import Foundation
 
 /// How Castor for Mac asks its bundled, unsandboxed CastorSetup to install,
@@ -161,7 +162,28 @@ public enum InAppSetup {
     /// version ("1.1.1", "1.1.1-a"). One letter after the number is a revision
     /// of it: 1.1.1 < 1.1.1-a < 1.1.1-b < 1.1.2. Any other ending
     /// ("v1.0.0-e-ui3") counts as its number alone.
-    public static func isNewer(tag: String, than version: String) -> Bool {
+    public static func isNewer(tag: String, than version: String, backend: CoreBackend = .automatic) -> Bool {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.packageCheck) {
+            if rustPhase5ShouldFail(.packageCheck) {
+                RustCoreActivity.recordFallback(.packageCheck)
+            } else {
+                switch Phase5InstallRust.isNewer(tag: tag, than: version) {
+                case .success(let newer):
+                    RustCoreActivity.recordRust(.packageCheck)
+                    return newer
+                case .failed:
+                    RustCoreActivity.recordFallback(.packageCheck)
+                case .delegate, .invalid:
+                    // Non-ASCII version strings use Swift's Character rules.
+                    break
+                }
+            }
+        }
+        #endif
+        return isNewerSwift(tag: tag, than: version)
+    }
+    static func isNewerSwift(tag: String, than version: String) -> Bool {
         guard let new = parsed(tag), let old = parsed(version) else { return false }
         for index in 0..<max(new.numbers.count, old.numbers.count) {
             let a = index < new.numbers.count ? new.numbers[index] : 0, b = index < old.numbers.count ? old.numbers[index] : 0
@@ -171,7 +193,28 @@ public enum InAppSetup {
     }
 
     /// "v1.1.1-a" as people read it: "v1.1.1 (a)".
-    public static func displayName(_ version: String) -> String {
+    public static func displayName(_ version: String, backend: CoreBackend = .automatic) -> String {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.packageCheck) {
+            if rustPhase5ShouldFail(.packageCheck) {
+                RustCoreActivity.recordFallback(.packageCheck)
+            } else {
+                switch Phase5InstallRust.displayName(version) {
+                case .success(let name):
+                    RustCoreActivity.recordRust(.packageCheck)
+                    return name
+                case .failed:
+                    RustCoreActivity.recordFallback(.packageCheck)
+                case .delegate, .invalid:
+                    // Non-ASCII version strings use Swift's Character rules.
+                    break
+                }
+            }
+        }
+        #endif
+        return displayNameSwift(version)
+    }
+    static func displayNameSwift(_ version: String) -> String {
         guard let parsed = parsed(version), !parsed.revision.isEmpty else { return version }
         return version.prefix { $0 == "v" || $0.isNumber || $0 == "." } + " (\(parsed.revision))"
     }

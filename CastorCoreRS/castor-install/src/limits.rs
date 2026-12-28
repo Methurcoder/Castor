@@ -19,6 +19,13 @@ pub const MAX_REQUEST_BYTES: usize = 8_192;
 /// Lifetime of an in-app setup request in seconds.
 pub const REQUEST_LIFETIME_SECONDS: u32 = 60;
 
+/// Largest serialized package-check request accepted across the C ABI.
+pub const MAX_PACKAGE_REQUEST_BYTES: usize = 8 * 1024 * 1024;
+/// Largest version string accepted by the version-comparison kernels.
+pub const MAX_VERSION_BYTES: usize = 1024 * 1024;
+/// Largest number of release assets accepted in one package-check request.
+pub const MAX_RELEASE_ASSETS: usize = 65_536;
+
 /// Failure from a limit check, lock check or fallible allocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallError {
@@ -26,6 +33,44 @@ pub enum InstallError {
     InvalidState,
     Limit(&'static str),
     Allocation,
+}
+
+/// Failure from the phase 5 install kernels (package checks, version and URL
+/// checks, ZIP extraction).
+///
+/// `Invalid` means the input itself is refused (corrupt ZIP, invalid manifest
+/// fields, unreadable archive): Swift throws the same error it always did and
+/// does not count a fallback. `Delegate` means the input uses a shape Rust
+/// does not take (non-ASCII ZIP names, non-ASCII version strings): Swift runs
+/// its own implementation without counting a fallback. `Limit` and
+/// `Allocation` are Rust-side failures; Swift records one fallback and retries
+/// with its own implementation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KernelError {
+    Invalid,
+    Delegate,
+    InvalidArgument,
+    InvalidState,
+    Limit(&'static str),
+    Allocation,
+}
+
+impl From<InstallError> for KernelError {
+    fn from(error: InstallError) -> Self {
+        match error {
+            InstallError::InvalidArgument => KernelError::InvalidArgument,
+            InstallError::InvalidState => KernelError::InvalidState,
+            InstallError::Limit(reason) => KernelError::Limit(reason),
+            InstallError::Allocation => KernelError::Allocation,
+        }
+    }
+}
+
+/// Fallible `try_reserve_exact` for kernel buffers.
+pub fn reserve_exact_kernel<T>(values: &mut Vec<T>, additional: usize) -> Result<(), KernelError> {
+    values
+        .try_reserve_exact(additional)
+        .map_err(|_| KernelError::Allocation)
 }
 
 /// Checks a downloaded archive size against `MAX_ARCHIVE_BYTES`.
