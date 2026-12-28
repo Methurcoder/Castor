@@ -51,6 +51,13 @@ int32_t castor_conversation_check_tokenizer(size_t byte_length);
 int32_t castor_conversation_wave_decode(const uint8_t *data, size_t data_length,
                                         uint8_t **out_blob, size_t *out_length);
 
+
+/* Model parameter-scale result, magic "CMDL", version 1:
+   u32 found (0/1), u64 billions (f64 bits), u32 label_length, UTF-8 label
+   bytes (the original matched number plus uppercased unit, e.g. "7B"). */
+int32_t castor_conversation_model_scale(const uint8_t *data, size_t data_length,
+                                        uint8_t **out_blob, size_t *out_length);
+
 /// Releases a blob returned by a `castor_conversation_*` kernel.
 void castor_conversation_result_free(uint8_t *blob, size_t blob_length);
 

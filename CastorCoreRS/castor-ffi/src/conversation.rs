@@ -10,6 +10,7 @@ use std::slice;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use castor_conversation::limits::{self, ConversationError};
+use castor_conversation::model_names::parameter_scale_text;
 use castor_conversation::wave::decode_wave;
 
 use crate::{FfiHandle, CASTOR_INTERNAL_ERROR, CASTOR_INVALID_ARGUMENT, CASTOR_INVALID_STATE, CASTOR_OK};
@@ -20,6 +21,7 @@ pub const CASTOR_CONVERSATION_MALFORMED: i32 = 4;
 pub const CASTOR_CONVERSATION_LIMIT: i32 = 5;
 
 const WAVE_RESULT_VERSION: u32 = 1;
+const MODEL_SCALE_RESULT_VERSION: u32 = 1;
 
 /// Reusable conversation/settings state. The poison flag is set when an FFI
 /// call on this handle panics; afterwards only destruction is allowed.
@@ -111,6 +113,44 @@ fn wave_blob(decoded: castor_conversation::wave::WavePcm) -> Result<Vec<u8>, Con
     Ok(bytes)
 }
 
+
+fn model_scale_blob(scale: Option<castor_conversation::model_names::ModelScale>) -> Result<Vec<u8>, ConversationError> {
+    match scale {
+        Some(scale) => {
+            let label_length = u32::try_from(scale.label.len()).map_err(|_| ConversationError::Limit("label bytes"))?;
+            let length = 24usize
+                .checked_add(scale.label.len())
+                .ok_or(ConversationError::InvalidArgument)?;
+            let mut bytes = allocate_blob(length)?;
+            bytes.extend_from_slice(b"CMDL");
+            bytes.extend_from_slice(&MODEL_SCALE_RESULT_VERSION.to_le_bytes());
+            bytes.extend_from_slice(&1u32.to_le_bytes());
+            bytes.extend_from_slice(&scale.billions.to_bits().to_le_bytes());
+            bytes.extend_from_slice(&label_length.to_le_bytes());
+            bytes.extend_from_slice(scale.label.as_bytes());
+            Ok(bytes)
+        }
+        None => {
+            let mut bytes = allocate_blob(24)?;
+            bytes.extend_from_slice(b"CMDL");
+            bytes.extend_from_slice(&MODEL_SCALE_RESULT_VERSION.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&0u64.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            Ok(bytes)
+        }
+    }
+}
+
+fn utf8_input<'a>(data: *const u8, length: usize) -> Result<&'a str, ConversationError> {
+    if data.is_null() {
+        return Err(ConversationError::InvalidArgument);
+    }
+    limits::check_input_len(length)?;
+    let input = unsafe { slice::from_raw_parts(data, length) };
+    core::str::from_utf8(input).map_err(|_| ConversationError::Malformed("utf-8"))
+}
+
 crate::castor_ffi! {
     /// Checks an ordinary conversation/settings text input length against the
     /// 4 MiB limit. Returns 0 on success and 1 (invalid argument) if over.
@@ -149,6 +189,31 @@ crate::castor_ffi! {
         }
         let input = slice::from_raw_parts(data, data_length);
         let blob = match decode_wave(input).and_then(wave_blob) {
+            Ok(blob) => blob,
+            Err(error) => return kernel_status_for(error),
+        };
+        write_blob(blob, out_blob, out_length)
+    }
+}
+
+
+crate::castor_ffi! {
+    /// Parses the first model parameter scale in one UTF-8 text (at most
+    /// 4 MiB) into a `CMDL` result blob (found flag, f64 bits, label).
+    fn castor_conversation_model_scale(
+        data: *const u8,
+        data_length: usize,
+        out_blob: *mut *mut u8,
+        out_length: *mut usize,
+    ) -> i32 {
+        if out_blob.is_null() || out_length.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let text = match utf8_input(data, data_length) {
+            Ok(text) => text,
+            Err(error) => return kernel_status_for(error),
+        };
+        let blob = match parameter_scale_text(text).and_then(model_scale_blob) {
             Ok(blob) => blob,
             Err(error) => return kernel_status_for(error),
         };

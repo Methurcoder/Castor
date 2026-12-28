@@ -8,6 +8,7 @@
 
 mod alloc;
 pub mod limits;
+pub mod model_names;
 pub mod text;
 mod text_tables;
 pub mod wave;

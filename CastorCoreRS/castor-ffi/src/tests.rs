@@ -5200,3 +5200,74 @@ fn conversation_wave_decode_statuses_and_blob_layout() {
     );
     unsafe { conversation::castor_conversation_result_free(std::ptr::null_mut(), 0) };
 }
+
+#[test]
+fn conversation_model_scale_statuses_and_blob_layout() {
+    let text = b"model-7B-q4";
+    let mut blob: *mut u8 = std::ptr::null_mut();
+    let mut length = 0usize;
+    assert_eq!(
+        unsafe { conversation::castor_conversation_model_scale(text.as_ptr(), text.len(), &mut blob, &mut length) },
+        CASTOR_OK
+    );
+    let bytes = unsafe { std::slice::from_raw_parts(blob, length) };
+    assert_eq!(&bytes[0..4], b"CMDL");
+    assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 1);
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 1);
+    assert_eq!(f64::from_bits(u64::from_le_bytes(bytes[12..20].try_into().unwrap())), 7.0);
+    assert_eq!(u32::from_le_bytes(bytes[20..24].try_into().unwrap()), 2);
+    assert_eq!(&bytes[24..26], b"7B");
+    unsafe { conversation::castor_conversation_result_free(blob, length) };
+
+    let none = b"qwen2.5:latest";
+    let mut blob2: *mut u8 = std::ptr::null_mut();
+    let mut length2 = 0usize;
+    assert_eq!(
+        unsafe { conversation::castor_conversation_model_scale(none.as_ptr(), none.len(), &mut blob2, &mut length2) },
+        CASTOR_OK
+    );
+    let bytes2 = unsafe { std::slice::from_raw_parts(blob2, length2) };
+    assert_eq!(length2, 24);
+    assert_eq!(u32::from_le_bytes(bytes2[8..12].try_into().unwrap()), 0);
+    unsafe { conversation::castor_conversation_result_free(blob2, length2) };
+
+    let invalid = [0xFFu8, 0xFE];
+    let mut untouched_blob = 0x1 as *mut u8;
+    let mut untouched_length = 999usize;
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_model_scale(
+                invalid.as_ptr(),
+                invalid.len(),
+                &mut untouched_blob,
+                &mut untouched_length,
+            )
+        },
+        conversation::CASTOR_CONVERSATION_MALFORMED
+    );
+    assert_eq!(untouched_blob as usize, 0x1);
+    assert_eq!(untouched_length, 999);
+    let huge = vec![b'a'; 4 * 1024 * 1024 + 1];
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_model_scale(
+                huge.as_ptr(),
+                huge.len(),
+                &mut untouched_blob,
+                &mut untouched_length,
+            )
+        },
+        conversation::CASTOR_CONVERSATION_LIMIT
+    );
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_model_scale(
+                std::ptr::null(),
+                0,
+                &mut untouched_blob,
+                &mut untouched_length,
+            )
+        },
+        CASTOR_INVALID_ARGUMENT
+    );
+}

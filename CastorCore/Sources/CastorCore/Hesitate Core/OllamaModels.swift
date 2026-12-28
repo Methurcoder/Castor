@@ -1,4 +1,8 @@
+import ArilsCore
 import Foundation
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
 
 public nonisolated struct OllamaModel: Codable, Equatable, Identifiable, Sendable {
     public let name: String
@@ -12,26 +16,55 @@ public nonisolated struct OllamaModel: Codable, Equatable, Identifiable, Sendabl
         self.parameterSize = parameterSize
     }
 
-    public var parameterSizeLabel: String? {
-        if let parameterSize, Self.parameterScale(in: parameterSize) != nil {
-            return parameterSize.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return Self.parameterScale(in: name).map { "\($0.label) (estimated)" }
+    private struct ResolvedParameterScale {
+        let scale: (label: String, billions: Double)?
+        let fromParameterSize: Bool
     }
 
-    public var parameterCountBillions: Double? {
-        if let parameterSize, let scale = Self.parameterScale(in: parameterSize) {
-            return scale.billions
+    public var parameterSizeLabel: String? { parameterSizeLabel(backend: .automatic) }
+    public func parameterSizeLabel(backend: CoreBackend = .automatic) -> String? {
+        let resolved = Self.resolvedScale(parameterSize: parameterSize, name: name, backend: backend)
+        if resolved.fromParameterSize, let parameterSize {
+            return parameterSize.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        return Self.parameterScale(in: name)?.billions
+        return resolved.scale.map { "\($0.label) (estimated)" }
+    }
+
+    public var parameterCountBillions: Double? { parameterCountBillions(backend: .automatic) }
+    public func parameterCountBillions(backend: CoreBackend = .automatic) -> Double? {
+        Self.resolvedScale(parameterSize: parameterSize, name: name, backend: backend).scale?.billions
     }
 
     /// A rough guidance threshold, not a measure of a model's accuracy.
-    public var isSmallModel: Bool {
-        parameterCountBillions.map { $0 < 7 } ?? false
+    public var isSmallModel: Bool { isSmallModel(backend: .automatic) }
+    public func isSmallModel(backend: CoreBackend = .automatic) -> Bool {
+        Self.resolvedScale(parameterSize: parameterSize, name: name, backend: backend).scale.map { $0.billions < 7 } ?? false
     }
 
-    private static func parameterScale(in text: String) -> (label: String, billions: Double)? {
+    private static func resolvedScale(parameterSize: String?, name: String, backend: CoreBackend) -> ResolvedParameterScale {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.modelNames) {
+            if rustPhase5ShouldFail(.modelNames) {
+                RustCoreActivity.recordFallback(.modelNames)
+            } else if let resolved = rustResolvedScale(parameterSize: parameterSize, name: name) {
+                RustCoreActivity.recordRust(.modelNames)
+                return resolved
+            } else {
+                RustCoreActivity.recordFallback(.modelNames)
+            }
+        }
+        #endif
+        return swiftResolvedScale(parameterSize: parameterSize, name: name)
+    }
+
+    private static func swiftResolvedScale(parameterSize: String?, name: String) -> ResolvedParameterScale {
+        if let parameterSize, let scale = swiftParameterScale(in: parameterSize) {
+            return ResolvedParameterScale(scale: scale, fromParameterSize: true)
+        }
+        return ResolvedParameterScale(scale: swiftParameterScale(in: name), fromParameterSize: false)
+    }
+
+    private static func swiftParameterScale(in text: String) -> (label: String, billions: Double)? {
         // Token boundaries keep version numbers, quantization (4bit), and MoE active
         // counts (A3B after a total count) from being mistaken for a model's size.
         let pattern = #"(?i)(?<![a-z0-9.])([0-9]+(?:\.[0-9]+)?)\s*([bmt])(?=$|[^a-z0-9])"#
@@ -46,6 +79,73 @@ public nonisolated struct OllamaModel: Codable, Equatable, Identifiable, Sendabl
         let multiplier = unit == "M" ? 0.001 : (unit == "T" ? 1_000.0 : 1.0)
         return ("\(text[numberRange])\(unit)", number * multiplier)
     }
+
+    #if CASTOR_RUST_CORE
+    private enum RustParameterScale {
+        case value((label: String, billions: Double)?)
+        case failed
+    }
+
+    private static func rustParameterScale(in text: String) -> RustParameterScale {
+        let bytes = Array(text.utf8)
+        var pointer: UnsafeMutablePointer<UInt8>?
+        var length = 0
+        let status: Int32 = bytes.withUnsafeBufferPointer { buffer in
+            if let base = buffer.baseAddress {
+                return castor_conversation_model_scale(base, buffer.count, &pointer, &length)
+            }
+            var dummy: UInt8 = 0
+            return withUnsafePointer(to: &dummy) {
+                castor_conversation_model_scale($0, 0, &pointer, &length)
+            }
+        }
+        guard status == Int32(CASTOR_CONVERSATION_OK), let pointer, length >= 24 else {
+            return .failed
+        }
+        defer { castor_conversation_result_free(pointer, length) }
+        let blob = UnsafeRawBufferPointer(start: pointer, count: length)
+        func u32(_ offset: Int) -> UInt32 {
+            UInt32(blob[offset]) | UInt32(blob[offset + 1]) << 8
+                | UInt32(blob[offset + 2]) << 16 | UInt32(blob[offset + 3]) << 24
+        }
+        func u64(_ offset: Int) -> UInt64 {
+            var value: UInt64 = 0
+            for index in 0..<8 { value |= UInt64(blob[offset + index]) << UInt64(index * 8) }
+            return value
+        }
+        guard blob[0] == 0x43, blob[1] == 0x4D, blob[2] == 0x44, blob[3] == 0x4C,
+              u32(4) == 1 else { return .failed }
+        let found = u32(8)
+        let labelLength = Int(u32(20))
+        guard found <= 1, Int(u32(20)) == labelLength, labelLength <= length - 24,
+               labelLength + 24 == length else { return .failed }
+        if found == 0 {
+            return labelLength == 0 ? .value(nil) : .failed
+        }
+        let labelBytes = UnsafeRawBufferPointer(rebasing: blob[24..<(24 + labelLength)])
+        guard let label = String(bytes: labelBytes, encoding: .utf8) else { return .failed }
+        return .value((label, Double(bitPattern: u64(12))))
+    }
+
+    private static func rustResolvedScale(parameterSize: String?, name: String) -> ResolvedParameterScale? {
+        if let parameterSize {
+            switch rustParameterScale(in: parameterSize) {
+            case .failed:
+                return nil
+            case .value(let scale?):
+                return ResolvedParameterScale(scale: scale, fromParameterSize: true)
+            case .value(nil):
+                break
+            }
+        }
+        switch rustParameterScale(in: name) {
+        case .failed:
+            return nil
+        case .value(let scale):
+            return ResolvedParameterScale(scale: scale, fromParameterSize: false)
+        }
+    }
+    #endif
 }
 
 public nonisolated struct OllamaChatMessage: Codable, Equatable, Sendable {
