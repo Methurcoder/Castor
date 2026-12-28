@@ -58,8 +58,33 @@ int32_t castor_conversation_wave_decode(const uint8_t *data, size_t data_length,
 int32_t castor_conversation_model_scale(const uint8_t *data, size_t data_length,
                                         uint8_t **out_blob, size_t *out_length);
 
+
+/* Loads tokenizer.json once. On success writes the new handle plus the `<s>`
+   and `</s>` token ids and returns OK; on error leaves all three outputs
+   untouched. Malformed JSON/shape returns MALFORMED, over-limit input returns
+   LIMIT, and allocation failure returns INTERNAL_ERROR. */
+int32_t castor_conversation_feeling_load(const uint8_t *data, size_t data_length,
+                                         CastorConversationHandle **out_handle,
+                                         int32_t *out_begin_id, int32_t *out_end_id);
+
+/* Token-id result, magic "CFTK", version 1:
+   u64 count, count i32 token ids. `castor_conversation_feeling_piece_ids`
+   returns the Viterbi segmentation without specials; `..._encode` wraps it
+   in begin/end ids with at most `max_tokens` total ids. */
+int32_t castor_conversation_feeling_piece_ids(CastorConversationHandle *handle,
+                                              const uint8_t *data, size_t data_length,
+                                              uint8_t **out_blob, size_t *out_length);
+
+int32_t castor_conversation_feeling_encode(CastorConversationHandle *handle,
+                                           const uint8_t *data, size_t data_length,
+                                           int64_t max_tokens,
+                                           uint8_t **out_blob, size_t *out_length);
+
 /// Releases a blob returned by a `castor_conversation_*` kernel.
 void castor_conversation_result_free(uint8_t *blob, size_t blob_length);
+
+/// Releases a conversation handle, including a poisoned one.
+void castor_conversation_handle_free(CastorConversationHandle *handle);
 
 #ifdef __cplusplus
 }

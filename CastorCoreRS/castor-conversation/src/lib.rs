@@ -7,6 +7,10 @@
 //! their comparisons pass.
 
 mod alloc;
+mod canonical;
+mod canonical_tables;
+mod space_tables;
+pub mod feeling;
 pub mod limits;
 pub mod model_names;
 pub mod text;

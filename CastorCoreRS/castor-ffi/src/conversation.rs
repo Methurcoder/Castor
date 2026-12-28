@@ -9,6 +9,7 @@ use std::ptr;
 use std::slice;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use castor_conversation::feeling::FeelingTokenizer;
 use castor_conversation::limits::{self, ConversationError};
 use castor_conversation::model_names::parameter_scale_text;
 use castor_conversation::wave::decode_wave;
@@ -22,17 +23,19 @@ pub const CASTOR_CONVERSATION_LIMIT: i32 = 5;
 
 const WAVE_RESULT_VERSION: u32 = 1;
 const MODEL_SCALE_RESULT_VERSION: u32 = 1;
+const TOKEN_RESULT_VERSION: u32 = 1;
 
 /// Reusable conversation/settings state. The poison flag is set when an FFI
 /// call on this handle panics; afterwards only destruction is allowed.
 pub struct CastorConversationHandle {
     poisoned: AtomicBool,
+    pub(crate) tokenizer: Option<FeelingTokenizer>,
 }
 
 impl CastorConversationHandle {
     #[cfg(test)]
     pub(crate) fn new_for_test() -> Self {
-        Self { poisoned: AtomicBool::new(false) }
+        Self { poisoned: AtomicBool::new(false), tokenizer: None }
     }
 }
 
@@ -151,6 +154,25 @@ fn utf8_input<'a>(data: *const u8, length: usize) -> Result<&'a str, Conversatio
     core::str::from_utf8(input).map_err(|_| ConversationError::Malformed("utf-8"))
 }
 
+
+fn token_ids_blob(ids: Vec<i32>) -> Result<Vec<u8>, ConversationError> {
+    let payload = ids
+        .len()
+        .checked_mul(4)
+        .ok_or(ConversationError::InvalidArgument)?;
+    let length = 16usize
+        .checked_add(payload)
+        .ok_or(ConversationError::InvalidArgument)?;
+    let mut bytes = allocate_blob(length)?;
+    bytes.extend_from_slice(b"CFTK");
+    bytes.extend_from_slice(&TOKEN_RESULT_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&(ids.len() as u64).to_le_bytes());
+    for id in ids {
+        bytes.extend_from_slice(&id.to_le_bytes());
+    }
+    Ok(bytes)
+}
+
 crate::castor_ffi! {
     /// Checks an ordinary conversation/settings text input length against the
     /// 4 MiB limit. Returns 0 on success and 1 (invalid argument) if over.
@@ -221,6 +243,109 @@ crate::castor_ffi! {
     }
 }
 
+
+crate::castor_ffi! {
+    /// Loads one `tokenizer.json` document (at most 64 MiB) into a new
+    /// conversation handle and reports the `<s>` and `</s>` token ids.
+    fn castor_conversation_feeling_load(
+        data: *const u8,
+        data_length: usize,
+        out_handle: *mut *mut CastorConversationHandle,
+        out_begin_id: *mut i32,
+        out_end_id: *mut i32,
+    ) -> i32 {
+        if data.is_null() || out_handle.is_null() || out_begin_id.is_null() || out_end_id.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        if let Err(error) = limits::check_tokenizer_len(data_length) {
+            return kernel_status_for(error);
+        }
+        let input = slice::from_raw_parts(data, data_length);
+        match FeelingTokenizer::load(input) {
+            Ok(tokenizer) => {
+                let begin_id = tokenizer.begin_id;
+                let end_id = tokenizer.end_id;
+                let boxed = Box::new(CastorConversationHandle {
+                    poisoned: AtomicBool::new(false),
+                    tokenizer: Some(tokenizer),
+                });
+                *out_handle = Box::into_raw(boxed);
+                *out_begin_id = begin_id;
+                *out_end_id = end_id;
+                CASTOR_OK
+            }
+            Err(error) => kernel_status_for(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// Segments UTF-8 text (at most 4 MiB) into `CFTK` token ids using the
+    /// loaded feeling tokenizer handle.
+    fn castor_conversation_feeling_piece_ids(
+        handle: *mut CastorConversationHandle,
+        data: *const u8,
+        data_length: usize,
+        out_blob: *mut *mut u8,
+        out_length: *mut usize,
+    ) handle(handle) -> i32 {
+        if handle.is_null() || data.is_null() || out_blob.is_null() || out_length.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        if let Err(error) = limits::check_input_len(data_length) {
+            return kernel_status_for(error);
+        }
+        let tokenizer = match unsafe { &*handle }.tokenizer.as_ref() {
+            Some(tokenizer) => tokenizer,
+            None => return CASTOR_INVALID_STATE,
+        };
+        let input = slice::from_raw_parts(data, data_length);
+        let text = match core::str::from_utf8(input) {
+            Ok(text) => text,
+            Err(_) => return CASTOR_CONVERSATION_MALFORMED,
+        };
+        let blob = match tokenizer.piece_ids(text).and_then(token_ids_blob) {
+            Ok(blob) => blob,
+            Err(error) => return kernel_status_for(error),
+        };
+        write_blob(blob, out_blob, out_length)
+    }
+}
+
+crate::castor_ffi! {
+    /// Encodes UTF-8 text (at most 4 MiB) wrapped in `<s> … </s>`, at most
+    /// `max_tokens` long, into a `CFTK` token-id result blob.
+    fn castor_conversation_feeling_encode(
+        handle: *mut CastorConversationHandle,
+        data: *const u8,
+        data_length: usize,
+        max_tokens: i64,
+        out_blob: *mut *mut u8,
+        out_length: *mut usize,
+    ) handle(handle) -> i32 {
+        if handle.is_null() || data.is_null() || out_blob.is_null() || out_length.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        if let Err(error) = limits::check_input_len(data_length) {
+            return kernel_status_for(error);
+        }
+        let tokenizer = match unsafe { &*handle }.tokenizer.as_ref() {
+            Some(tokenizer) => tokenizer,
+            None => return CASTOR_INVALID_STATE,
+        };
+        let input = slice::from_raw_parts(data, data_length);
+        let text = match core::str::from_utf8(input) {
+            Ok(text) => text,
+            Err(_) => return CASTOR_CONVERSATION_MALFORMED,
+        };
+        let blob = match tokenizer.encode(text, max_tokens).and_then(token_ids_blob) {
+            Ok(blob) => blob,
+            Err(error) => return kernel_status_for(error),
+        };
+        write_blob(blob, out_blob, out_length)
+    }
+}
+
 crate::castor_ffi! {
     /// Releases a result blob returned by a `castor_conversation_*` kernel.
     /// `blob_length` must be the length written by that call.
@@ -230,5 +355,16 @@ crate::castor_ffi! {
         }
         let slice = ptr::slice_from_raw_parts_mut(blob, blob_length);
         drop(Box::from_raw(slice));
+    }
+}
+
+crate::castor_ffi! {
+    /// Releases a conversation handle created by
+    /// `castor_conversation_feeling_load`, even when poisoned.
+    fn castor_conversation_handle_free(handle: *mut CastorConversationHandle) -> () {
+        if handle.is_null() {
+            return;
+        }
+        drop(Box::from_raw(handle));
     }
 }

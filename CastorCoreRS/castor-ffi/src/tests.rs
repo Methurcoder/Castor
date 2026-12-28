@@ -5271,3 +5271,118 @@ fn conversation_model_scale_statuses_and_blob_layout() {
         CASTOR_INVALID_ARGUMENT
     );
 }
+
+#[test]
+fn conversation_feeling_handle_load_encode_and_poison() {
+    let json = r#"{
+        "added_tokens": [{"id":1,"content":"<s>"},{"id":2,"content":"</s>"}],
+        "model": {"type":"Unigram","unk_id":0,"vocab":[
+            ["<unk>",0.0],["<s>",0.0],["</s>",0.0],["▁",-2.0],["あ",-3.0],["a",-1.0]
+        ]}
+    }"#;
+    let mut handle: *mut conversation::CastorConversationHandle = std::ptr::null_mut();
+    let mut begin_id = -1i32;
+    let mut end_id = -1i32;
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_feeling_load(
+                json.as_ptr(),
+                json.len(),
+                &mut handle,
+                &mut begin_id,
+                &mut end_id,
+            )
+        },
+        CASTOR_OK
+    );
+    assert!(!handle.is_null());
+    assert_eq!((begin_id, end_id), (1, 2));
+
+    let text = "a あ".as_bytes();
+    let mut blob: *mut u8 = std::ptr::null_mut();
+    let mut length = 0usize;
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_feeling_piece_ids(
+                handle,
+                text.as_ptr(),
+                text.len(),
+                &mut blob,
+                &mut length,
+            )
+        },
+        CASTOR_OK
+    );
+    let bytes = unsafe { std::slice::from_raw_parts(blob, length) };
+    assert_eq!(&bytes[0..4], b"CFTK");
+    assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 1);
+    assert_eq!(u64::from_le_bytes(bytes[8..16].try_into().unwrap()), 3);
+    assert_eq!(i32::from_le_bytes(bytes[16..20].try_into().unwrap()), 5);
+    assert_eq!(i32::from_le_bytes(bytes[20..24].try_into().unwrap()), 3);
+    assert_eq!(i32::from_le_bytes(bytes[24..28].try_into().unwrap()), 4);
+    unsafe { conversation::castor_conversation_result_free(blob, length) };
+
+    let mut encoded_blob: *mut u8 = std::ptr::null_mut();
+    let mut encoded_length = 0usize;
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_feeling_encode(
+                handle,
+                text.as_ptr(),
+                text.len(),
+                3,
+                &mut encoded_blob,
+                &mut encoded_length,
+            )
+        },
+        CASTOR_OK
+    );
+    let encoded = unsafe { std::slice::from_raw_parts(encoded_blob, encoded_length) };
+    assert_eq!(u64::from_le_bytes(encoded[8..16].try_into().unwrap()), 3);
+    assert_eq!(i32::from_le_bytes(encoded[16..20].try_into().unwrap()), 1);
+    assert_eq!(i32::from_le_bytes(encoded[20..24].try_into().unwrap()), 5);
+    assert_eq!(i32::from_le_bytes(encoded[24..28].try_into().unwrap()), 2);
+    unsafe { conversation::castor_conversation_result_free(encoded_blob, encoded_length) };
+
+    // Invalid tokenizer leaves outputs untouched and returns MALFORMED.
+    let bad = b"not json";
+    let mut untouched_handle: *mut conversation::CastorConversationHandle = 0x1 as *mut _;
+    let mut untouched_begin = 77i32;
+    let mut untouched_end = 88i32;
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_feeling_load(
+                bad.as_ptr(),
+                bad.len(),
+                &mut untouched_handle,
+                &mut untouched_begin,
+                &mut untouched_end,
+            )
+        },
+        conversation::CASTOR_CONVERSATION_MALFORMED
+    );
+    assert_eq!(untouched_handle as usize, 0x1);
+    assert_eq!((untouched_begin, untouched_end), (77, 88));
+
+    // Poisoning rejects further calls but still allows destruction.
+    unsafe { (&*handle).poison() };
+    let mut poisoned_blob: *mut u8 = 0x1 as *mut u8;
+    let mut poisoned_length = 9usize;
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_feeling_piece_ids(
+                handle,
+                text.as_ptr(),
+                text.len(),
+                &mut poisoned_blob,
+                &mut poisoned_length,
+            )
+        },
+        CASTOR_INTERNAL_ERROR
+    );
+    assert_eq!(poisoned_blob as usize, 0x1);
+    assert_eq!(poisoned_length, 9);
+    unsafe { conversation::castor_conversation_handle_free(handle) };
+    unsafe { conversation::castor_conversation_handle_free(std::ptr::null_mut()) };
+}
+
