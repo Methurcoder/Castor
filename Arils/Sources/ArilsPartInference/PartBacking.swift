@@ -36,9 +36,47 @@ public extension PartDecomposer {
         guard repairMask.width == source.width, repairMask.height == source.height else {
             throw PartDecompositionError.invalidImage
         }
+        #if CASTOR_RUST_CORE
+        if source.width > 0, source.height > 0, backend.runsRust(.partRepair) {
+            do {
+                let result = try Self.rustRepairBacking(decomposer: self, source: source, repairMask: repairMask,
+                                                        subjectMask: subjectMask, keepsDepthInput: keepsDepthInput,
+                                                        isCancelled: isCancelled)
+                RustCoreActivity.recordRust(.partRepair)
+                return result
+            } catch PartRustFailure.failed {
+                RustCoreActivity.recordFallback(.partRepair)
+            }
+            // Rust failed part-way: restart the whole public entry in Swift.
+            return try repairBackingInSwift(source: source, repairMask: repairMask, subjectMask: subjectMask,
+                                            keepsDepthInput: keepsDepthInput, isCancelled: isCancelled,
+                                            decomposeInSwiftOnly: true)
+        }
+        #endif
+        return try repairBackingInSwift(source: source, repairMask: repairMask, subjectMask: subjectMask,
+                                        keepsDepthInput: keepsDepthInput, isCancelled: isCancelled,
+                                        decomposeInSwiftOnly: false)
+    }
+
+    /// The original Swift path, unchanged: straight pixels, `decompose` (which
+    /// may select `partDecompose`'s Rust backend), then `repaired`. When the
+    /// Rust `partRepair` attempt failed, `decomposeInSwiftOnly` keeps the whole
+    /// retry in Swift so no partial Rust result is mixed in.
+    private func repairBackingInSwift(source: Bitmap, repairMask: Bitmap, subjectMask: FloatPlane?,
+                                      keepsDepthInput: Bool, isCancelled: @Sendable () -> Bool,
+                                      decomposeInSwiftOnly: Bool) throws -> (image: Bitmap, parts: PartLayers) {
+        guard repairMask.width == source.width, repairMask.height == source.height else {
+            throw PartDecompositionError.invalidImage
+        }
         let straight = Self.straightRGBA(source, subjectMask: subjectMask)
-        let parts = try decompose(rgba: straight, width: source.width, height: source.height,
+        let parts: PartLayers
+        if decomposeInSwiftOnly {
+            parts = try decomposeInSwift(rgba: straight, width: source.width, height: source.height,
+                                         keepsDepthInput: keepsDepthInput, isCancelled: isCancelled)
+        } else {
+            parts = try decompose(rgba: straight, width: source.width, height: source.height,
                                   keepsDepthInput: keepsDepthInput, isCancelled: isCancelled)
+        }
         return (Self.repaired(source: source, repairMask: repairMask, parts: parts, backing: backingTags), parts)
     }
 

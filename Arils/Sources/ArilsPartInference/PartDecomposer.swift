@@ -115,8 +115,8 @@ public final class PartDecomposer: @unchecked Sendable {
     }
 
     /// The original Swift implementation, unchanged.
-    private func decomposeInSwift(rgba: [UInt8], width: Int, height: Int, keepsDepthInput: Bool = false,
-                                  isCancelled: @Sendable () -> Bool = { false }) throws -> PartLayers {
+    func decomposeInSwift(rgba: [UInt8], width: Int, height: Int, keepsDepthInput: Bool = false,
+                          isCancelled: @Sendable () -> Bool = { false }) throws -> PartLayers {
         guard width > 0, height > 0, rgba.count == width * height * 4 else { throw PartDecompositionError.invalidImage }
         func checkCancellation() throws { if isCancelled() { throw CancellationError() } }
         let started = Date()

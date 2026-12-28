@@ -364,6 +364,37 @@ int32_t castor_infer_part_decompose_take_depth_alpha(CastorInferWork *work, uint
                                                      uint8_t *out_bytes,
                                                      size_t out_bytes_length);
 
+/// `PartDecomposer.straightRGBA`: writes straight RGBA of a premultiplied
+/// bitmap (`source_length` and `out_rgba_length` must both be
+/// `width * height * 4`) into caller storage. `subject_mask` may be NULL; when
+/// non-null and `mask_width * mask_height` matches the source, its values
+/// multiply alpha (clamped to 0...1), while a mask of another size is ignored
+/// as in Swift. Non-finite mask values, bad sizes or lengths return 1 without
+/// touching `out_rgba`; allocation failures return 3.
+int32_t castor_infer_part_repair_straight(const uint8_t *source, size_t source_length,
+                                          uint32_t width, uint32_t height,
+                                          const float *subject_mask, size_t subject_mask_length,
+                                          uint32_t mask_width, uint32_t mask_height,
+                                          uint8_t *out_rgba, size_t out_rgba_length);
+
+/// `PartDecomposer.repaired`: writes `width * height * 4` bytes of the opaque
+/// source colour everywhere except masked pixels (`repair_mask[i * 4] >= 128`)
+/// covered by the resolved backing layers. `layers` points to `layer_count`
+/// pointers (at most `CASTOR_INFER_MAX_PARTS`), each a straight RGBA canvas of
+/// `canvas_width * canvas_height * 4` bytes; the layers are read directly for
+/// the duration of the call. `mapping` is the decomposition's
+/// `PartCanvasMapping`. Bad sizes, lengths, mapping or layers return 1
+/// without touching `out_pixels`; allocation failures return 3.
+int32_t castor_infer_part_repair_repaired(const uint8_t *source, size_t source_length,
+                                          uint32_t width, uint32_t height,
+                                          const uint8_t *repair_mask,
+                                          size_t repair_mask_length,
+                                          uint32_t canvas_width, uint32_t canvas_height,
+                                          const CastorInferPartMapping *mapping,
+                                          const uint8_t *const *layers,
+                                          const size_t *layer_lengths, size_t layer_count,
+                                          uint8_t *out_pixels, size_t out_pixels_length);
+
 #ifdef __cplusplus
 }
 #endif

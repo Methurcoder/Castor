@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use castor_infer::face::{self, FaceError};
 use castor_infer::limits::{self, LimitError};
 use castor_infer::part::{self, PartError, PartMapping};
+use castor_infer::part_repair;
 use castor_infer::segmentation::{self, Letterbox};
 
 use crate::{
@@ -194,6 +195,7 @@ impl WorkState {
             _ => None,
         }
     }
+
 }
 
 /// Reusable per-picture state for the inference kernels. Each public entry
@@ -1300,3 +1302,169 @@ crate::castor_ffi! {
         }
     }
 }
+
+crate::castor_ffi! {
+    /// `PartDecomposer.straightRGBA`: straight RGBA of a premultiplied bitmap
+    /// (`source_length == width * height * 4`), with the subject mask when it
+    /// is non-null and has the same size (`mask_width * mask_height`). Writes
+    /// the straight RGBA bytes into `out_rgba`. Non-finite mask values, bad
+    /// sizes or lengths return 1 without touching `out_rgba`; allocation
+    /// failures return 3.
+    fn castor_infer_part_repair_straight(
+        source: *const u8,
+        source_length: usize,
+        width: u32,
+        height: u32,
+        subject_mask: *const f32,
+        subject_mask_length: usize,
+        mask_width: u32,
+        mask_height: u32,
+        out_rgba: *mut u8,
+        out_rgba_length: usize,
+    ) -> i32 {
+        if source.is_null() || out_rgba.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let (width, height) = (width as usize, height as usize);
+        if width == 0 || height == 0 {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let pixels = match limits::check_image_dimensions(width, height) {
+            Ok(pixels) => pixels,
+            Err(error) => return status_for(error),
+        };
+        let bytes = match limits::checked_mul(pixels, 4) {
+            Ok(bytes) => bytes,
+            Err(error) => return status_for(error),
+        };
+        if source_length != bytes || out_rgba_length != bytes {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let use_mask = !subject_mask.is_null()
+            && mask_width as usize == width
+            && mask_height as usize == height;
+        let mask_values = if use_mask {
+            if subject_mask_length != pixels {
+                return CASTOR_INVALID_ARGUMENT;
+            }
+            Some(unsafe { slice::from_raw_parts(subject_mask, subject_mask_length) })
+        } else {
+            None
+        };
+        let source_pixels = unsafe { slice::from_raw_parts(source, source_length) };
+        let out = unsafe { slice::from_raw_parts_mut(out_rgba, out_rgba_length) };
+        let mask = mask_values.map(|values| (values, width, height));
+        match part_repair::straight_rgba_into(source_pixels, width, height, mask, out) {
+            Ok(()) => CASTOR_OK,
+            Err(error) => status_for(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// `PartDecomposer.repaired`: opaque source colour everywhere except the
+    /// masked pixels (`repair_mask[i * 4] >= 128`) covered by the resolved
+    /// backing layers (`layers` point to `layer_count` straight RGBA canvases
+    /// of `canvas_width * canvas_height * 4` bytes, read without copying).
+    /// Writes `width * height * 4` RGBA bytes into `out_pixels`. Bad sizes,
+    /// lengths, mapping or layers return 1 without touching `out_pixels`;
+    /// allocation failures return 3.
+    fn castor_infer_part_repair_repaired(
+        source: *const u8,
+        source_length: usize,
+        width: u32,
+        height: u32,
+        repair_mask: *const u8,
+        repair_mask_length: usize,
+        canvas_width: u32,
+        canvas_height: u32,
+        mapping: *const CastorInferPartMapping,
+        layers: *const *const u8,
+        layer_lengths: *const usize,
+        layer_count: usize,
+        out_pixels: *mut u8,
+        out_pixels_length: usize,
+    ) -> i32 {
+        if source.is_null() || repair_mask.is_null() || mapping.is_null() || out_pixels.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        if layer_count > part_repair::MAX_LAYERS {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        if layer_count > 0 && (layers.is_null() || layer_lengths.is_null()) {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let (width, height) = (width as usize, height as usize);
+        let (canvas_width, canvas_height) = (canvas_width as usize, canvas_height as usize);
+        if width == 0 || height == 0 || canvas_width == 0 || canvas_height == 0 {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let pixels = match limits::check_image_dimensions(width, height) {
+            Ok(pixels) => pixels,
+            Err(error) => return status_for(error),
+        };
+        let bytes = match limits::checked_mul(pixels, 4) {
+            Ok(bytes) => bytes,
+            Err(error) => return status_for(error),
+        };
+        let canvas_pixels = match limits::check_image_dimensions(canvas_width, canvas_height) {
+            Ok(pixels) => pixels,
+            Err(error) => return status_for(error),
+        };
+        let canvas_bytes = match limits::checked_mul(canvas_pixels, 4) {
+            Ok(bytes) => bytes,
+            Err(error) => return status_for(error),
+        };
+        if source_length != bytes
+            || repair_mask_length != bytes
+            || out_pixels_length != bytes
+        {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let raw_mapping = unsafe { &*mapping };
+        let mapping = PartMapping {
+            source_width: raw_mapping.source_width,
+            source_height: raw_mapping.source_height,
+            crop_x: raw_mapping.crop_x,
+            crop_y: raw_mapping.crop_y,
+            pad_x: raw_mapping.pad_x,
+            pad_y: raw_mapping.pad_y,
+            padded_width: raw_mapping.padded_width,
+            padded_height: raw_mapping.padded_height,
+            canvas_width: raw_mapping.canvas_width,
+            canvas_height: raw_mapping.canvas_height,
+        };
+        let mut refs: Vec<&[u8]> = Vec::new();
+        if let Err(error) = limits::reserve_exact(&mut refs, layer_count) {
+            return status_for(error);
+        }
+        if layer_count > 0 {
+            let raw_layers = unsafe { slice::from_raw_parts(layers, layer_count) };
+            let raw_lengths = unsafe { slice::from_raw_parts(layer_lengths, layer_count) };
+            for index in 0..layer_count {
+                if raw_layers[index].is_null() || raw_lengths[index] != canvas_bytes {
+                    return CASTOR_INVALID_ARGUMENT;
+                }
+                refs.push(unsafe { slice::from_raw_parts(raw_layers[index], canvas_bytes) });
+            }
+        }
+        let source_pixels = unsafe { slice::from_raw_parts(source, source_length) };
+        let mask_pixels = unsafe { slice::from_raw_parts(repair_mask, repair_mask_length) };
+        let out = unsafe { slice::from_raw_parts_mut(out_pixels, out_pixels_length) };
+        match part_repair::repaired_into(
+            source_pixels,
+            width,
+            height,
+            mask_pixels,
+            canvas_width,
+            canvas_height,
+            &mapping,
+            &refs,
+            out,
+        ) {
+            Ok(()) => CASTOR_OK,
+            Err(error) => status_for(error),
+        }
+    }
+}
+

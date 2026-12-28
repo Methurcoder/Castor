@@ -120,7 +120,7 @@ private final class PartTestRefiner: InferenceModel, @unchecked Sendable {
     }
 }
 
-private func partTestDescription(tile: Int = 64, overlap: Int = 8, factor: Float = 4,
+func partTestDescription(tile: Int = 64, overlap: Int = 8, factor: Float = 4,
                                  longSide: Int = 256, multiple: Int = 64,
                                  missing: String? = nil) -> PartModelDescription {
     let body = ["front hair", "back hair", "head", "neck", "neckwear", "topwear", "handwear",
@@ -143,7 +143,7 @@ private func partTestDescription(tile: Int = 64, overlap: Int = 8, factor: Float
         drawOrder: order)
 }
 
-private func partTestPicture(width: Int = 60, height: Int = 80, seed: UInt64 = 17) -> [UInt8] {
+func partTestPicture(width: Int = 60, height: Int = 80, seed: UInt64 = 17) -> [UInt8] {
     var state = seed
     func next() -> UInt64 {
         state = state &* 6364136223846793005 &+ 1442695040888963407
@@ -164,7 +164,7 @@ private func partTestPicture(width: Int = 60, height: Int = 80, seed: UInt64 = 1
     return rgba
 }
 
-private func partBitsEqual(_ a: [Float], _ b: [Float]) -> Bool {
+func partBitsEqual(_ a: [Float], _ b: [Float]) -> Bool {
     guard a.count == b.count else { return false }
     for i in a.indices where a[i].bitPattern != b[i].bitPattern { return false }
     return true
@@ -290,11 +290,11 @@ private func runPartParityCase(label: String, description: PartModelDescription,
                           bodySize: (64, 32), headSize: (48, 48))
 }
 
-private enum PartTestError: Error, Equatable {
+enum PartTestError: Error, Equatable {
     case boom
 }
 
-private final class PartTestSparseStudent: InferenceModel, @unchecked Sendable {
+final class PartTestSparseStudent: InferenceModel, @unchecked Sendable {
     enum Behavior { case normal, failing, wrongSize, missingOutput, nanFirst, nanAlways }
     let parts: Int
     let active: Set<Int>
@@ -340,7 +340,7 @@ private final class PartTestSparseStudent: InferenceModel, @unchecked Sendable {
     }
 }
 
-private final class PartTestSparseRefiner: InferenceModel, @unchecked Sendable {
+final class PartTestSparseRefiner: InferenceModel, @unchecked Sendable {
     enum Behavior { case normal, failing, wrongSize, nanFirst }
     let behavior: Behavior
     private(set) var runs = 0
@@ -386,7 +386,7 @@ private final class PartTestSparseRefiner: InferenceModel, @unchecked Sendable {
     }
 }
 
-private func sparsePartDescription() -> PartModelDescription {
+func sparsePartDescription() -> PartModelDescription {
     var description = partTestDescription(tile: 64, overlap: 8, factor: 4, longSide: 256, multiple: 64)
     description.body.height = 16
     description.body.width = 16
@@ -395,12 +395,12 @@ private func sparsePartDescription() -> PartModelDescription {
     return description
 }
 
-private func sparsePicture() -> (rgba: [UInt8], width: Int, height: Int) {
+func sparsePicture() -> (rgba: [UInt8], width: Int, height: Int) {
     let rgba = partTestPicture(width: 12, height: 20, seed: 21)
     return (rgba, 12, 20)
 }
 
-private final class PartTestFlag: @unchecked Sendable {
+final class PartTestFlag: @unchecked Sendable {
     var value = false
 }
 
@@ -411,7 +411,7 @@ private func partCounts(_ body: () throws -> Void) rethrows -> (rust: Int, fallb
     return RustCoreActivity.threadCounts(.partDecompose)
 }
 
-private func expectPartOutputsEqual(_ a: PartLayers, _ b: PartLayers, _ label: String) {
+func expectPartOutputsEqual(_ a: PartLayers, _ b: PartLayers, _ label: String) {
     #expect(a.tags == b.tags, "\(label) tags")
     #expect(a.width == b.width && a.height == b.height, "\(label) size")
     #expect(a.layers == b.layers, "\(label) layers")

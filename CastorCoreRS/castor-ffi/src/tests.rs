@@ -186,8 +186,8 @@ fn minimal_rig_blob() -> Vec<u8> {
 // --------------------------------------------------------------- tests ---
 
 #[test]
-fn abi_version_is_fourteen() {
-    assert_eq!(unsafe { castor_core_abi_version() }, 14);
+fn abi_version_is_fifteen() {
+    assert_eq!(unsafe { castor_core_abi_version() }, 15);
 }
 
 #[test]
@@ -3673,5 +3673,224 @@ fn part_decompose_ffi_empty_and_no_head_states() {
         );
         assert_eq!(infer::castor_infer_work_destroy(poisoned), ());
         assert_eq!(infer::castor_infer_work_destroy(work), ());
+    }
+}
+
+fn part_repair_golden_source() -> Vec<u8> {
+    let pixels: [[u8; 4]; 16] = [
+        [200, 100, 50, 128], [255, 255, 255, 255], [10, 20, 30, 3], [0, 0, 0, 0],
+        [128, 64, 32, 64], [250, 0, 0, 250], [1, 2, 3, 1], [90, 180, 240, 200],
+        [7, 9, 11, 13], [255, 254, 253, 252], [0, 255, 128, 127], [64, 32, 16, 8],
+        [33, 66, 99, 132], [17, 34, 51, 68], [5, 10, 15, 20], [1, 1, 1, 1],
+    ];
+    let mut source = vec![0u8; 4 * 4 * 4];
+    for (i, pixel) in pixels.iter().enumerate() {
+        source[i * 4..i * 4 + 4].copy_from_slice(pixel);
+    }
+    source
+}
+
+fn part_repair_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[test]
+fn part_repair_ffi_straight_matches_swift_goldens_and_checks_inputs() {
+    unsafe {
+        let source = part_repair_golden_source();
+        let mut out = vec![0u8; source.len()];
+        assert_eq!(
+            infer::castor_infer_part_repair_straight(
+                source.as_ptr(), source.len(), 4, 4,
+                std::ptr::null(), 0, 0, 0, out.as_mut_ptr(), out.len()),
+            CASTOR_OK
+        );
+        assert_eq!(
+            part_repair_hex(&out),
+            "ffc76480ffffffffffffff0300000000ffff8040ff0000faffffff0173e6ffc889b1d80dfffffffc00ffff7fffffff084080bf844080bf444080bf14ffffff01"
+        );
+        let mask: Vec<f32> = (0..16).map(|i| (i as f32 - 2.0) / 10.0).collect();
+        let mut masked = vec![0u8; source.len()];
+        assert_eq!(
+            infer::castor_infer_part_repair_straight(
+                source.as_ptr(), source.len(), 4, 4,
+                mask.as_ptr(), mask.len(), 4, 4, masked.as_mut_ptr(), masked.len()),
+            CASTOR_OK
+        );
+        assert_eq!(
+            part_repair_hex(&masked),
+            "ffc76400ffffff00ffffff0000000000ffff800dff00004bffffff0073e6ff6489b1d808ffffffb000ffff66ffffff074080bf844080bf444080bf14ffffff01"
+        );
+        // A mask of another size is ignored, matching Swift.
+        let small = [0.0f32; 9];
+        let mut ignored = vec![0u8; source.len()];
+        assert_eq!(
+            infer::castor_infer_part_repair_straight(
+                source.as_ptr(), source.len(), 4, 4,
+                small.as_ptr(), small.len(), 3, 3, ignored.as_mut_ptr(), ignored.len()),
+            CASTOR_OK
+        );
+        assert_eq!(ignored, out);
+        // NaN/Infinity mask values and bad lengths fail without touching the output.
+        let mut sentinel = vec![7u8; source.len()];
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut mask = mask.clone();
+            mask[5] = bad;
+            assert_eq!(
+                infer::castor_infer_part_repair_straight(
+                    source.as_ptr(), source.len(), 4, 4,
+                    mask.as_ptr(), mask.len(), 4, 4, sentinel.as_mut_ptr(), sentinel.len()),
+                CASTOR_INVALID_ARGUMENT
+            );
+            assert!(sentinel.iter().all(|&byte| byte == 7));
+        }
+        assert_eq!(
+            infer::castor_infer_part_repair_straight(
+                source.as_ptr(), source.len() - 1, 4, 4,
+                std::ptr::null(), 0, 0, 0, sentinel.as_mut_ptr(), sentinel.len()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_part_repair_straight(
+                source.as_ptr(), source.len(), 4, 4,
+                mask.as_ptr(), mask.len() - 1, 4, 4, sentinel.as_mut_ptr(), sentinel.len()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_part_repair_straight(
+                source.as_ptr(), source.len(), 0, 4,
+                std::ptr::null(), 0, 0, 0, sentinel.as_mut_ptr(), sentinel.len()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_part_repair_straight(
+                source.as_ptr(), source.len(), 4, 4,
+                std::ptr::null(), 0, 0, 0, sentinel.as_mut_ptr(), sentinel.len() - 1),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_part_repair_straight(
+                std::ptr::null(), source.len(), 4, 4,
+                std::ptr::null(), 0, 0, 0, sentinel.as_mut_ptr(), sentinel.len()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(sentinel.iter().all(|&byte| byte == 7));
+    }
+}
+
+#[test]
+fn part_repair_ffi_repaired_matches_swift_goldens_and_checks_inputs() {
+    unsafe {
+        let mut source = vec![0u8; 4 * 4 * 4];
+        for i in 0..16 {
+            source[i * 4] = 100;
+            source[i * 4 + 1] = 150;
+            source[i * 4 + 2] = 200;
+            source[i * 4 + 3] = 128;
+        }
+        let mut repair_mask = vec![0u8; 4 * 4 * 4];
+        for i in 0..16 {
+            repair_mask[i * 4] = if i % 2 == 0 { 255 } else { 127 };
+        }
+        let mut layer = vec![0u8; 8 * 8 * 4];
+        for y in 0..8 {
+            for x in 0..8 {
+                let i = (y * 8 + x) * 4;
+                if x < 4 {
+                    layer[i] = 200;
+                    layer[i + 1] = 100;
+                    layer[i + 2] = 50;
+                    layer[i + 3] = 200;
+                } else {
+                    layer[i] = 20;
+                    layer[i + 1] = 220;
+                    layer[i + 2] = 120;
+                    layer[i + 3] = ((x + y) * 10) as u8;
+                }
+            }
+        }
+        let mut mapping = infer::CastorInferPartMapping {
+            source_width: 4, source_height: 4, crop_x: 0, crop_y: 0, pad_x: 0, pad_y: 0,
+            padded_width: 8, padded_height: 8, canvas_width: 8, canvas_height: 8,
+        };
+        let layers = [layer.as_ptr(), layer.as_ptr()];
+        let lengths = [layer.len(), layer.len()];
+        let mut out = vec![0u8; source.len()];
+        assert_eq!(
+            infer::castor_infer_part_repair_repaired(
+                source.as_ptr(), source.len(), 4, 4,
+                repair_mask.as_ptr(), repair_mask.len(), 8, 8,
+                &mapping, layers.as_ptr(), lengths.as_ptr(), 2,
+                out.as_mut_ptr(), out.len()),
+            CASTOR_OK
+        );
+        let expected: String = (0..16).map(|i| if i % 2 == 0 { "c86432ff" } else { "c7ffffff" }).collect();
+        assert_eq!(part_repair_hex(&out), expected);
+        // No backing layers: every pixel is the opaque straight source colour.
+        let mut none = vec![0u8; source.len()];
+        assert_eq!(
+            infer::castor_infer_part_repair_repaired(
+                source.as_ptr(), source.len(), 4, 4,
+                repair_mask.as_ptr(), repair_mask.len(), 8, 8,
+                &mapping, std::ptr::null(), std::ptr::null(), 0,
+                none.as_mut_ptr(), none.len()),
+            CASTOR_OK
+        );
+        assert_eq!(part_repair_hex(&none), "c7ffffff".repeat(16));
+        // Bad layers, mapping, sizes and counts fail without touching bytes.
+        let mut sentinel = vec![9u8; source.len()];
+        let bad_lengths = [layer.len() - 1, layer.len()];
+        assert_eq!(
+            infer::castor_infer_part_repair_repaired(
+                source.as_ptr(), source.len(), 4, 4,
+                repair_mask.as_ptr(), repair_mask.len(), 8, 8,
+                &mapping, layers.as_ptr(), bad_lengths.as_ptr(), 2,
+                sentinel.as_mut_ptr(), sentinel.len()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        let null_layers = [std::ptr::null::<u8>(), layer.as_ptr()];
+        assert_eq!(
+            infer::castor_infer_part_repair_repaired(
+                source.as_ptr(), source.len(), 4, 4,
+                repair_mask.as_ptr(), repair_mask.len(), 8, 8,
+                &mapping, null_layers.as_ptr(), lengths.as_ptr(), 2,
+                sentinel.as_mut_ptr(), sentinel.len()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        mapping.padded_width = 0;
+        assert_eq!(
+            infer::castor_infer_part_repair_repaired(
+                source.as_ptr(), source.len(), 4, 4,
+                repair_mask.as_ptr(), repair_mask.len(), 8, 8,
+                &mapping, layers.as_ptr(), lengths.as_ptr(), 2,
+                sentinel.as_mut_ptr(), sentinel.len()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        mapping.padded_width = 8;
+        assert_eq!(
+            infer::castor_infer_part_repair_repaired(
+                source.as_ptr(), source.len(), 4, 4,
+                repair_mask.as_ptr(), repair_mask.len(), 8, 8,
+                &mapping, layers.as_ptr(), lengths.as_ptr(), 2,
+                sentinel.as_mut_ptr(), sentinel.len() - 1),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_part_repair_repaired(
+                source.as_ptr(), source.len(), 4, 4,
+                repair_mask.as_ptr(), repair_mask.len(), 8, 8,
+                &mapping, layers.as_ptr(), lengths.as_ptr(), 2,
+                std::ptr::null_mut(), sentinel.len()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_part_repair_repaired(
+                source.as_ptr(), source.len(), 4, 4,
+                repair_mask.as_ptr(), repair_mask.len(), 8, 8,
+                &mapping, layers.as_ptr(), lengths.as_ptr(), 1025,
+                sentinel.as_mut_ptr(), sentinel.len()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(sentinel.iter().all(|&byte| byte == 9));
     }
 }

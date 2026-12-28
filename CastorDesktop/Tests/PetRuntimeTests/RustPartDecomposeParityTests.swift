@@ -5,7 +5,7 @@ import ArilsPartInference
 import Foundation
 import Testing
 
-private struct DesktopPartBits {
+struct DesktopPartBits {
     var hash: UInt64 = 0xcbf2_9ce4_8422_2325
     mutating func add(_ value: UInt64) {
         hash = (hash ^ value) &* 0x0000_0100_0000_01b3
@@ -19,15 +19,15 @@ private struct DesktopPartBits {
     mutating func bytes(_ bytes: [UInt8]) { for byte in bytes { add(UInt64(byte)) } }
 }
 
-private enum DesktopPartError: Error, Equatable {
+enum DesktopPartError: Error, Equatable {
     case boom
 }
 
-private enum DesktopPartFault {
+enum DesktopPartFault {
     case none, failing, wrongSize, nanFirst
 }
 
-private final class DesktopPartStudent: InferenceModel, @unchecked Sendable {
+final class DesktopPartStudent: InferenceModel, @unchecked Sendable {
     let parts: Int
     let active: Set<Int>
     let seed: Int
@@ -76,7 +76,7 @@ private final class DesktopPartStudent: InferenceModel, @unchecked Sendable {
     }
 }
 
-private final class DesktopPartRefiner: InferenceModel, @unchecked Sendable {
+final class DesktopPartRefiner: InferenceModel, @unchecked Sendable {
     let fault: DesktopPartFault
     private(set) var runs = 0
     private(set) var batchSizes: [Int] = []
@@ -126,7 +126,7 @@ private final class DesktopPartRefiner: InferenceModel, @unchecked Sendable {
     }
 }
 
-private struct DesktopPartRandom {
+struct DesktopPartRandom {
     var state: UInt64
     mutating func next() -> UInt64 {
         state = state &* 6364136223846793005 &+ 1442695040888963407
@@ -140,21 +140,21 @@ private struct DesktopPartRandom {
     }
 }
 
-private let desktopBodyTags = [
+let desktopBodyTags = [
     "front hair", "back hair", "head", "neck", "neckwear", "topwear", "handwear", "bottomwear",
     "legwear", "footwear", "tail", "wings", "objects",
 ]
-private let desktopHeadTags = [
+let desktopHeadTags = [
     "headwear", "face", "irides", "eyebrow", "eyewhite", "eyelash", "eyewear", "ears", "earwear",
     "nose", "mouth",
 ]
-private let desktopDrawOrder = [
+let desktopDrawOrder = [
     "wings", "back hair", "tail", "legwear", "footwear", "bottomwear", "topwear", "neck",
     "neckwear", "handwear", "head", "ears", "earwear", "face", "nose", "mouth", "eyewhite",
     "irides", "eyelash", "eyebrow", "eyewear", "front hair", "headwear", "objects",
 ]
 
-private func desktopPartDescription(
+func desktopPartDescription(
     bodyHeight: Int, bodyWidth: Int, headHeight: Int, headWidth: Int,
     tile: Int, overlap: Int, factor: Float, cull: Float,
     longSide: Int, multiple: Int, missing: String?
@@ -178,7 +178,7 @@ private func desktopPartDescription(
     return try JSONDecoder().decode(PartModelDescription.self, from: data)
 }
 
-private func desktopPartPicture(width: Int, height: Int, seed: UInt64, border: Int) -> [UInt8] {
+func desktopPartPicture(width: Int, height: Int, seed: UInt64, border: Int) -> [UInt8] {
     var random = DesktopPartRandom(state: seed)
     var rgba = [UInt8](repeating: 0, count: width * height * 4)
     for y in border..<(height - border) {
@@ -193,7 +193,7 @@ private func desktopPartPicture(width: Int, height: Int, seed: UInt64, border: I
     return rgba
 }
 
-private func desktopBitsEqual(_ a: [Float], _ b: [Float]) -> Bool {
+func desktopBitsEqual(_ a: [Float], _ b: [Float]) -> Bool {
     guard a.count == b.count else { return false }
     for i in a.indices where a[i].bitPattern != b[i].bitPattern { return false }
     return true

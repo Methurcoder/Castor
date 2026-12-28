@@ -10,6 +10,7 @@ pub mod description;
 pub mod face;
 pub mod limits;
 pub mod part;
+pub mod part_repair;
 pub mod resampler;
 pub mod segmentation;
 
