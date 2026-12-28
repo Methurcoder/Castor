@@ -62,7 +62,7 @@ OS 固有の薄いアダプタを残して、段階的に Rust へ移す。11/11
 | C の窓口 | `CastorCoreRS/castor-ffi` だけが静的ライブラリ（`castor_core`）。全部の C 関数をここに置き、アプリに Rust の標準ライブラリが1つだけ入るようにする |
 | C の取り決め（ヘッダー） | `CastorCoreRS/include/*.h`（`castor_core.h` がまとめ）。`scripts/build-castor-core-rs.py` が `Arils/Sources/CCastorCore/` へ写す |
 | SwiftPM の C ターゲット | `Arils` パッケージの `CCastorCore`。`CASTOR_RUST_CORE=1` のとき（または静的ライブラリが置いてあり `CASTOR_RUST_CORE` 未設定のとき）存在し、`CASTOR_RUST_CORE=0` で外せる。`CastorDesktop` は Arils の product として使う。Xcode（Mac アプリ）は変数を設定しないので、置いてある静的ライブラリをリンクする |
-| 切り替え | `ArilsCore` の `CoreBackend`（`.automatic` / `.swift` / `.rust`）と `CoreModule`。`.automatic` は `CoreModule.rustByDefault` に入っているモジュールだけ Rust（フェーズ4で6件足して40件、うち Rust 既定は全40件。フェーズ5で19件を足し、全59件。A-1〜A-9 と B-1 を追加して既定は50件、B-2〜B-6・C の9件は既定オフのまま）。`.swift` は常に Swift、`.rust` は常に Rust。Debug と `-DCASTOR_RUST_COMPARE` の Release だけ `CASTOR_RUST_MODULES` で既定を置き換えられる（空文字なら全部オフ）。通常の Release とアプリは環境を読まない |
+| 切り替え | `ArilsCore` の `CoreBackend`（`.automatic` / `.swift` / `.rust`）と `CoreModule`。`.automatic` は `CoreModule.rustByDefault` に入っているモジュールだけ Rust（フェーズ4で6件足して40件、うち Rust 既定は全40件。フェーズ5で19件を足し、全59件。A-1〜A-9 と B-1・B-2 を追加して既定は51件、B-3〜B-6・C の8件は既定オフのまま）。`.swift` は常に Swift、`.rust` は常に Rust。Debug と `-DCASTOR_RUST_COMPARE` の Release だけ `CASTOR_RUST_MODULES` で既定を置き換えられる（空文字なら全部オフ）。通常の Release とアプリは環境を読まない |
 | Swift の包み | 今の Swift ファイルの中。Rust がエラーを返したら Swift 版へ切り替えて続け、状態を持つもの（モーション、描画）は切り替えをログに残す |
 | Rust 単体のテスト | 各 crate の `tests` と `castor-ffi` の `#[cfg(test)]`。Swift 版で作った正解データ（golden）と比べる |
 | 同じ出力のテスト | 各 Swift テストターゲットの中。`#if CASTOR_RUST_CORE` のときだけ動く。不一致は `withKnownIssue` で理由を付けて残す |
@@ -947,7 +947,7 @@ SAME
 
 ## フェーズ5 準備（2026-12-29）
 
-フェーズ5の A/B/C の部品のうち、A-1〜A-9 を実装・比較・既定オンにした（下の「フェーズ5 A-1〜A-4」「フェーズ5 A-5〜A-9」と部品表）。B、C はまだ入れていない。ここには準備（1〜8）の記録も残す。
+フェーズ5の A/B/C の部品のうち、A-1〜A-9 と B-1・B-2 を実装・比較・既定オンにした（下の「フェーズ5 A-1〜A-4」「フェーズ5 A-5〜A-9」「フェーズ5 B-1」「フェーズ5 B-2」と部品表）。B-3〜B-6、C はまだ入れていない。ここには準備（1〜8）の記録も残す。
 
 ### 準備でやったこと
 
@@ -1047,10 +1047,11 @@ SAME
 | A-8 `speechSegments` | 実装済み・`rustByDefault` 有効。TalkCompare `text` seeds 13000..<16000 `SAME`（rust 30000、fallback 0）。読む行の上限22を21に変更は1件の違いで検出（専用テストでも確認） |
 | A-9 `aiAlignment` | 実装済み・`rustByDefault` 有効。TalkCompare `text` seeds 16000..<19000 `SAME`（rust 4576、fallback 0）。説明の上限600を100に変更は1315件の違いで検出。600→599は30,000比較では出なかったが、599/600/601の専用境界テストで確認 |
 | B-1 `packageCheck` | 実装済み・`rustByDefault` 有効。TalkCompare `install` seeds 0..<400 が `SAME`（rust 21995、fallback 0）。わざと入れた ZIP 名のバックスラッシュ検査除去は 2000 シードで 6 件の違いとして検出 |
-| B-2 `zipExtract`、B-3 `installFlow`、B-4 `inAppRecords`、B-5 `installLayout`、B-6 `modelFiles` | 未実装（`CoreModule` の枠のみ、既定オフ） |
+| B-2 `zipExtract` | 実装済み・`rustByDefault` 有効。`PackageZIP.extract` を追加し、TalkCompare `install` は `-DCASTOR_PHASE5_EXTRACT` で使う。`packageCheck,zipExtract` 同時で seeds 0..<400 が `SAME`（zipExtract rust 798、fallback 0）。わざと入れた権限無視は 340/4,036 件の違いとして検出 |
+| B-3 `installFlow`、B-4 `inAppRecords`、B-5 `installLayout`、B-6 `modelFiles` | 未実装（`CoreModule` の枠のみ、既定オフ） |
 | C-1 `localChat`、C-2 `neuralSpeech`、C-3 `claudeBridge`、C-4 `codexServer` | 未実装（同上） |
 
-`rustByDefault` は **50件**（フェーズ4の40件＋A-1〜A-9＋B-1、残り9件は既定オフ）。
+`rustByDefault` は **51件**（フェーズ4の40件＋A-1〜A-9＋B-1・B-2、残り8件は既定オフ）。
 
 ### フェーズ5 A-1〜A-4（2026-12-29）
 
@@ -1211,7 +1212,7 @@ A-5〜A-9 も A-1〜A-4 と同じく、Rust の失敗・panic・上限超過・�
   SeeThrough だけ・`CastorSeeThrough-<validVersion>-<platform>.zip`、固定リポジトリ
   `/Takenoko12345678/i-See-through/resolve/<40桁小文字16進>/castor/<asset>`、通常は Release URL の
   `https://github.com/Methurcoder/Castor/releases/download/<tag>/<asset>`（重複なし・サイズ一致）。
-  URL は Foundation の `URL(string:)` と `url.path` の百分号デコードに合わせ、scheme/host の大文字小文字を
+  URL は Foundation の `URL(string:)` と `url.path` のパーセントデコードに合わせ、scheme/host の大文字小文字を
   区別し、user/password/port/query/fragment を禁止し（空の `:` ポートだけは nil と同じ）、ホストの
   `%HH` デコードと、パス中の `%2e` 等のデコード後比較を行う。Swift へは `CPKG` v1 の詰めた要求
   （最大 8 MiB、Release asset 最大 65,536 件）を渡す。C ABI は
@@ -1240,15 +1241,76 @@ A-5〜A-9 も A-1〜A-4 と同じく、Rust の失敗・panic・上限超過・�
   揺れることがある（`failed 0` 等の即時失敗の場面）。この揺れはモジュールとは無関係で、単独シードの
   再実行では一致する。B-1 の比較は揺れのない実行で `SAME` を確認した。
 
+### フェーズ5 B-2 zipExtract（2026-12-29）
+
+`PackageZIP.extract(_ archive: URL, to folder: URL, fallback: @Sendable (URL, URL) async throws -> Void) async throws`
+を追加し、内部にテスト用の `backend:` 付き入口を置いた。`-Xswiftc -DCASTOR_PHASE5_EXTRACT` を付けると
+`TalkCompare` の `extract` クロージャがこの関数を使い、付けないときは従来どおり `ditto` を使う。
+
+- **Rust カーネル** (`castor-install/src/zip.rs`): EOCD の末尾最大 65,557 バイトを読み、`scan_zip` で全項目の
+  名前・型・境界・重複・4 GiB 合計を先に検査する。中央・ローカルのどちらかの名前に 0x80 以上のバイトがあれば
+  ZIP 全体を `CASTOR_INSTALL_DELEGATE` で Swift に渡し、書き込みも宛先作成もしない。それ以外は
+  64 KiB のバッファと `flate2` の `DeflateDecoder` で method 0（stored）と 8（raw deflate）を少しずつ展開し、
+  ZIP 全体も1項目もメモリに載せない。宣言した非圧縮サイズを予算とし、超えた瞬間に止める。終了時に
+  非圧縮サイズと CRC-32 が一致しなければ失敗。通常ファイルとディレクトリだけを作り、シンボリックリンク・
+  FIFO・ソケット等、通常ファイルに `/` が付いた名前、データを持つディレクトリ、格納項目のサイズ不一致は
+  書き込み前に断る。宛先は存在しない（Rust が作り、失敗時に消す）か、空の実ディレクトリ（シンボリック
+  リンク・ファイル・中身のあるフォルダーは `CASTOR_INSTALL_INVALID_STATE`、fallback を呼ばない）だけ。
+  ファイルは `create_new` で作り既存ファイルを上書きしない。親ディレクトリは `create_dir` で必要時に作り、
+  既存が実ディレクトリでなければ失敗する。
+- **権限・後片付け**: 通常ファイル／ディレクトリの種別と下9ビットが記録されていて下9ビットが 0 でない
+  ときだけ、その下9ビット（setuid・setgid・sticky は落とす）を設定する。記録がない・0 のときは ditto と
+  同じくファイル 0644、ディレクトリ 0755。明示ディレクトリの権限は全ファイルを書いた後に深い方から
+  適用する（読み取り専用ディレクトリの中にも書けるように）。作成したパスはすべて `CleanupGuard` に
+  記録し、通常のエラーでも unwind 中の panic でも逆順に削除し、Rust が作った宛先フォルダーも削除する。
+  読み取り専用にしたディレクトリは削除前に 0700 へ戻す。
+- **Swift の失敗規則**: 成功は `recordRust(.zipExtract)` 1回。Rust 側の失敗（panic/上限/確保失敗、
+  引数・内部/確保失敗・上限の 1/3/5）は Rust が書いた分を消した後 `recordFallback(.zipExtract)` を1回
+  記録して `fallback(archive, folder)` を呼ぶ（ditto / PowerShell）。非 ASCII 名（`DELEGATE`）と壊れた
+  ZIP・CRC/サイズ不一致・読めないアーカイブ（`INVALID`）は書き残しを消した後 `fallback` を呼ぶが、
+  fallback には数えない。`fallback` が投げたエラーはそのまま外へ投げる。宛先が空でない・リンク・
+  ファイルのときは `PackageZIP.ZIPError.invalid` を投げ、`fallback` を呼ばない（既存ファイルを守る）。
+  取り消しは入口と fallback 直前で調べ、`CancellationError` を投げて fallback も記録も増やさない
+  （Rust 実行中の取り消しは B-3 で扱う）。Rust 呼び出しは同期で、既存の Windows 展開と同じく
+  呼び出し元の async コンテキストを展開中ブロックする。Debug では
+  `RustPhase5TestHooks.failNext(.zipExtract)` が1回だけ失敗させる。
+- **C ABI**: `castor_install_zip_extract(archive_path, archive_path_length, destination_path,
+  destination_path_length)` を追加し、ABI を **19 から 20** に上げた。`zipExtract` は
+  `packageCheck` を通った ZIP だけに使う前提で、許容一覧（プラットフォーム・コンポーネント）は
+  `packageCheck` が担当する。Windows で動かすときは `scan_zip` が Windows 予約名も再確認する。
+- **上限**: アーカイブ 2 GiB、展開合計 4 GiB、項目 65,534、EOCD 末尾 65,557 バイト、コピー用 64 KiB。
+
+#### B-2 の確認結果
+
+- `phase5_compare.py install --modules packageCheck,zipExtract`（`-DCASTOR_PHASE5_EXTRACT` 付き TalkCompare、
+  seeds 0..<400、4,036 結果）: `SAME`、`packageCheck: rust 21995, fallback 0`、
+  `zipExtract: rust 798, fallback 0`。この実行は非 ASCII 名の ZIP を `DELEGATE` で Swift（ditto）に渡し、
+  ASCII のパッケージは Rust の展開で、ファイル内容と権限が ditto と一致した。
+- わざと入れた間違い: 一時コピーの `zip.rs` の `file_mode` が権限を無視して常に 0644 を返すように変えたところ、
+  同じ比較で **340 / 4,036 件の違い**（install step 0〜6）として検出された。確認後に一時コピーと差し替えた
+  ライブラリを削除し、元のライブラリで `SAME` を再確認した。
+- テスト: Rust `cargo test --offline --workspace` 261 passed（install 17、ffi 55 ほか）。
+  CastorDesktop Debug `=1` 183 passed、`=0` 122 passed、Release `=1` 168 passed。Arils の
+  `CoreBackendTests` は `=1` 5 passed、`=0` 4 passed。静的検査 `test_castor_core_rs.py` 32 passed。
+  B-2 の Swift テストは ditto との内容・権限比較、traversal/absolute/backslash/case 重複/非 ASCII
+  委譲/シンボリックリンク/CRC 不一致（予約名は windows の packageCheck 規則を検証）/サイズ超過・不足/切り詰め/圧縮方式/権限ビット/失敗時後片付け/
+  fallback 呼び出し/上書き禁止/シンボリックリンク先の保護、カウント、Debug フック、一時ルートへの
+  実インストールを含む。Rust テストは同じ境界を直接検査する。
+- 注意: `install` 比較の並列実行では、Swift どうしでも `DesktopInstaller.fetch` の `Task.detached` による
+  初回 `.downloading` 通知の到着がぶれて 4,036 件中 0〜2 件の差が出ることがある（既存のタイミング揺れで、
+  `--check-tool` でも再現する）。単独シードでは一致し、上の `SAME` は揺れのない実行のもの。`SAME` を
+  再確認する前に `swift test -c release` を走らせると `.build/release/talk-compare` が
+  `CASTOR_RUST_COMPARE` なしに作り直されるため、比較の前にフラグ付きで `talk-compare` を再ビルドする。
+
 ### 未確認・注意
 
-- B-2〜B-6・C の部品と比較はまだ無い。`rustByDefault` は50件（うち A-1〜A-9 と B-1）、残り9件は既定オフ。
+- B-3〜B-6・C の部品と比較はまだ無い。`rustByDefault` は51件（うち A-1〜A-9 と B-1・B-2）、残り8件は既定オフ。
 - Linux の `ArilsCore` / `CastorCore` ビルドは未確認（Linux は今回動かせる環境ではない）。
 - Windows CI・Windows 実機、Mac 画面での目視、Intel Mac、Xcode の UI テストは未確認。
 - `CastorAgentLauncher` の大きさ増加（上記は準備時の計測）は報告事項。A-1〜A-9 後の実行ファイルの大きさと
   ピークメモリは未計測（Mac アプリ Release バイナリは上記のとおり）。`FeelingTokenizer` は Rust ハンドルと
   並べて元の JSON データを遅延 fallback 用に保持する。
-- `PackageZIP.extract` はまだ無いため、`TalkCompare` を `-DCASTOR_PHASE5_EXTRACT` 付きでビルドすることはできない。
+- `TalkCompare` を `-DCASTOR_PHASE5_EXTRACT` 付きでビルドして `PackageZIP.extract` を通す比較は B-2 で確認した（上記）。アプリの `NativeInstall.extract` はまだ `PackageZIP.extract` に置き換えていない（B-3 で行う）。
 - 共通 JSON リーダーは知らないキーの範囲外の数を Swift より厳しく断る（上記の決定）。既存の
   `castor-format` の保存ペット読み取りは `serde` のままで、フェーズ5の新しいモジュールは共通リーダーを使う。
 - A-2 の正準等価・部分一致の表は Unicode 15.1.0 から生成した。より新しい文字の分解だけは Swift の

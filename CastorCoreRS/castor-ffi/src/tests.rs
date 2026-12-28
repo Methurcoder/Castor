@@ -186,8 +186,8 @@ fn minimal_rig_blob() -> Vec<u8> {
 // --------------------------------------------------------------- tests ---
 
 #[test]
-fn abi_version_is_nineteen() {
-    assert_eq!(unsafe { castor_core_abi_version() }, 19);
+fn abi_version_is_twenty() {
+    assert_eq!(unsafe { castor_core_abi_version() }, 20);
 }
 
 #[test]
@@ -6263,4 +6263,99 @@ fn phase5_install_b1_ffi_statuses_and_blobs() {
     );
     assert_eq!(untouched_now as usize, 0x1);
     assert_eq!(untouched_len, 999);
+}
+
+
+#[test]
+fn phase5_install_b2_ffi_zip_extract_statuses_and_cleanup() {
+    let base = std::env::temp_dir().join(format!(
+        "castor-ffi-extract-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    std::fs::create_dir_all(&base).unwrap();
+    let good = ffi_stored_zip(&["one.txt", "two.txt"]);
+    let archive = base.join("good.zip");
+    std::fs::write(&archive, &good).unwrap();
+    let archive_text = archive.to_string_lossy().into_owned();
+    let destination = base.join("out");
+    let destination_text = destination.to_string_lossy().into_owned();
+    assert_eq!(
+        unsafe {
+            install::castor_install_zip_extract(
+                archive_text.as_ptr(), archive_text.len(), destination_text.as_ptr(), destination_text.len())
+        },
+        CASTOR_OK
+    );
+    assert!(destination.join("one.txt").is_file());
+    assert!(destination.join("two.txt").is_file());
+    // A non-empty destination is refused without touching existing files.
+    std::fs::write(destination.join("keep.txt"), b"keep").unwrap();
+    assert_eq!(
+        unsafe {
+            install::castor_install_zip_extract(
+                archive_text.as_ptr(), archive_text.len(), destination_text.as_ptr(), destination_text.len())
+        },
+        CASTOR_INVALID_STATE
+    );
+    assert_eq!(std::fs::read(destination.join("keep.txt")).unwrap(), b"keep");
+    assert!(destination.join("one.txt").is_file());
+
+    // CRC mismatch: everything written is removed, an existing empty
+    // destination stays empty and a missing one is removed again.
+    let mut bad_crc = ffi_stored_zip(&["first.txt"]);
+    let central = bad_crc.windows(4).position(|window| window == b"PK\x01\x02").unwrap();
+    bad_crc[central + 16] = 1;
+    let bad_archive = base.join("bad-crc.zip");
+    std::fs::write(&bad_archive, &bad_crc).unwrap();
+    let bad_text = bad_archive.to_string_lossy().into_owned();
+    let empty_existing = base.join("empty-existing");
+    std::fs::create_dir(&empty_existing).unwrap();
+    let empty_text = empty_existing.to_string_lossy().into_owned();
+    assert_eq!(
+        unsafe {
+            install::castor_install_zip_extract(
+                bad_text.as_ptr(), bad_text.len(), empty_text.as_ptr(), empty_text.len())
+        },
+        install::CASTOR_INSTALL_INVALID
+    );
+    assert!(empty_existing.read_dir().unwrap().next().is_none());
+    let missing = base.join("missing-dest");
+    let missing_text = missing.to_string_lossy().into_owned();
+    assert_eq!(
+        unsafe {
+            install::castor_install_zip_extract(
+                bad_text.as_ptr(), bad_text.len(), missing_text.as_ptr(), missing_text.len())
+        },
+        install::CASTOR_INSTALL_INVALID
+    );
+    assert!(!missing.exists());
+
+    // Non-ASCII names delegate without creating anything.
+    let non_ascii = base.join("non-ascii.zip");
+    std::fs::write(&non_ascii, ffi_stored_zip(&["é.txt"])).unwrap();
+    let non_ascii_text = non_ascii.to_string_lossy().into_owned();
+    assert_eq!(
+        unsafe {
+            install::castor_install_zip_extract(
+                non_ascii_text.as_ptr(), non_ascii_text.len(), missing_text.as_ptr(), missing_text.len())
+        },
+        install::CASTOR_INSTALL_DELEGATE
+    );
+    assert!(!missing.exists());
+
+    // Missing archive and null arguments.
+    let absent_text = base.join("absent.zip").to_string_lossy().into_owned();
+    assert_eq!(
+        unsafe {
+            install::castor_install_zip_extract(
+                absent_text.as_ptr(), absent_text.len(), missing_text.as_ptr(), missing_text.len())
+        },
+        install::CASTOR_INSTALL_INVALID
+    );
+    assert_eq!(
+        unsafe { install::castor_install_zip_extract(std::ptr::null(), 1, missing_text.as_ptr(), missing_text.len()) },
+        CASTOR_INVALID_ARGUMENT
+    );
+    std::fs::remove_dir_all(&base).unwrap();
 }

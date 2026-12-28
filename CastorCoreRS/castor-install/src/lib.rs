@@ -11,6 +11,7 @@ pub mod limits;
 pub mod lock;
 pub mod package;
 pub mod version;
+pub mod zip;
 
 #[cfg(test)]
 mod tests;

@@ -94,6 +94,22 @@ int32_t castor_install_version_display_name(const uint8_t *version_data,
 /// the length written by that call.
 void castor_install_result_free(uint8_t *blob, size_t blob_length);
 
+/// Streams one package ZIP from archive_path into destination_path (a package
+/// that passed zip_validate, or the same archive during comparison). The
+/// destination must be absent (Rust creates it and removes it again on
+/// failure) or an empty real directory. Regular files and directories only;
+/// declared sizes are budgeted, CRC-32 and size are verified, permissions are
+/// the recorded lower 9 bits, and no existing file is overwritten. Returns
+/// CASTOR_INSTALL_OK on success; CASTOR_INSTALL_DELEGATE without writing when
+/// a filename is not ASCII; CASTOR_INSTALL_INVALID after removing everything
+/// written when the archive is corrupt, unsafe, or fails CRC/size checks;
+/// CASTOR_INSTALL_INVALID_STATE when the destination is not an empty real
+/// directory; and limit/allocation/argument statuses for Rust-side failures.
+int32_t castor_install_zip_extract(const uint8_t *archive_path,
+                                   size_t archive_path_length,
+                                   const uint8_t *destination_path,
+                                   size_t destination_path_length);
+
 #ifdef __cplusplus
 }
 #endif

@@ -215,7 +215,7 @@ class RustCoreContractTests(unittest.TestCase):
 
     def test_core_header_declares_abi_version(self):
         header = (RUST_HEADERS / "castor_core.h").read_text(encoding="utf-8")
-        self.assertIn("#define CASTOR_CORE_ABI_VERSION 19", header)
+        self.assertIn("#define CASTOR_CORE_ABI_VERSION 20", header)
         self.assertIn('#include "castor_infer.h"', header)
         self.assertIn('#include "castor_conversation.h"', header)
         self.assertIn('#include "castor_install.h"', header)
@@ -240,6 +240,8 @@ class RustCoreContractTests(unittest.TestCase):
             self.assertIn(define, install)
         for define in ("CASTOR_INSTALL_INVALID", "CASTOR_INSTALL_LIMIT", "CASTOR_INSTALL_DELEGATE"):
             self.assertIn(define, install)
+        self.assertIn("castor_install_zip_extract", install)
+        self.assertIn("castor_install_package_check", install)
 
     def test_every_export_goes_through_the_ffi_macro(self):
         lib, macro_start, macro_end = macro_definition()
@@ -348,7 +350,7 @@ class RustCoreContractTests(unittest.TestCase):
         self.assertNotRegex(core, r"\bvar runsRust\b")
         match = re.search(r"public static let rustByDefault: Set<CoreModule> = \[(.*?)\]", core, re.S)
         self.assertIsNotNone(match)
-        self.assertEqual(re.findall(r"\.([A-Za-z0-9_]+)", match.group(1)), ['gif', 'spring', 'sway', 'deformation', 'raster', 'motion', 'surfaceGrip', 'surfacePatch', 'surfaceMotion', 'archiveRead', 'savedPetRead', 'downscale', 'subjectMask', 'maskRefinement', 'maskFusion', 'subjectCandidates', 'faceEstimate', 'faceReview', 'holeFiller', 'silhouetteDepth', 'ribbonDepth', 'bindingDepth', 'pairColor', 'integrity', 'landmarkLayout', 'partPlan', 'mouthKeyforms', 'layers', 'matteCleanup', 'mascotFace', 'followingHair', 'poseSweep', 'lipSyncAnalyzer', 'lipSyncTimeline', 'segmentation', 'faceDetect', 'partDecompose', 'partRepair', 'partDepth', 'partParallax', 'waveDecode', 'modelNames', 'feelingTokens', 'agentRouting', 'desktopPreferences', 'replyParse', 'sentenceStream', 'speechSegments', 'aiAlignment', 'packageCheck'])
+        self.assertEqual(re.findall(r"\.([A-Za-z0-9_]+)", match.group(1)), ['gif', 'spring', 'sway', 'deformation', 'raster', 'motion', 'surfaceGrip', 'surfacePatch', 'surfaceMotion', 'archiveRead', 'savedPetRead', 'downscale', 'subjectMask', 'maskRefinement', 'maskFusion', 'subjectCandidates', 'faceEstimate', 'faceReview', 'holeFiller', 'silhouetteDepth', 'ribbonDepth', 'bindingDepth', 'pairColor', 'integrity', 'landmarkLayout', 'partPlan', 'mouthKeyforms', 'layers', 'matteCleanup', 'mascotFace', 'followingHair', 'poseSweep', 'lipSyncAnalyzer', 'lipSyncTimeline', 'segmentation', 'faceDetect', 'partDecompose', 'partRepair', 'partDepth', 'partParallax', 'waveDecode', 'modelNames', 'feelingTokens', 'agentRouting', 'desktopPreferences', 'replyParse', 'sentenceStream', 'speechSegments', 'aiAlignment', 'packageCheck', 'zipExtract'])
         self.assertIn('CASTOR_RUST_MODULES', core)
         self.assertIn("#if DEBUG || CASTOR_RUST_COMPARE", core)
         expected = {
@@ -579,7 +581,7 @@ class RustCoreContractTests(unittest.TestCase):
             "packageCheck", "zipExtract", "installFlow", "inAppRecords", "installLayout", "modelFiles",
             "localChat", "neuralSpeech", "claudeBridge", "codexServer",
         }
-        self.assertEqual(phase5 & defaults, {"waveDecode", "modelNames", "feelingTokens", "agentRouting", "desktopPreferences", "replyParse", "sentenceStream", "speechSegments", "aiAlignment", "packageCheck"})
+        self.assertEqual(phase5 & defaults, {"waveDecode", "modelNames", "feelingTokens", "agentRouting", "desktopPreferences", "replyParse", "sentenceStream", "speechSegments", "aiAlignment", "packageCheck", "zipExtract"})
         sources = list((ROOT / "Arils/Sources").rglob("*.swift")) + list((ROOT / "CastorCore/Sources").rglob("*.swift")) + list((ROOT / "CastorDesktop/Sources").rglob("*.swift"))
         selected, fallback = set(), set()
         for source in sources:

@@ -902,3 +902,315 @@ fn zip_validation_handles_deflate_and_large_declared_names() {
     assert_eq!(ZipPlatform::parse("macos_arm64"), Some(ZipPlatform::MacOsArm64));
     assert_eq!(ZipPlatform::parse("linux"), None);
 }
+
+// ------------------------------------------------------------- B-2 zipExtract ---
+
+fn unique_temp_dir(label: &str) -> std::path::PathBuf {
+    let base = std::env::temp_dir().join(format!(
+        "castor-install-{label}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&base).unwrap();
+    base
+}
+
+fn write_archive(base: &std::path::Path, bytes: &[u8]) -> std::path::PathBuf {
+    let path = base.join("archive.zip");
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+#[cfg(unix)]
+fn mode_of(path: &std::path::Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+#[test]
+fn zip_extract_writes_deflate_stored_directories_and_permission_bits() {
+    let base = unique_temp_dir("extract-ok");
+    let archive = write_archive(
+        &base,
+        &make_zip(
+            &[
+                ZipSpec::file("a/b/c.txt").data(b"hello deflate world hello deflate world").method(8).mode(0o100640),
+                ZipSpec::file("stored.txt").data(b"stored data").mode(0o100755),
+                ZipSpec::file("empty-stored").mode(0o100644),
+                ZipSpec::file("empty-deflate").method(8).mode(0o100644),
+                ZipSpec::file("rw/y.txt").data(b"rw").mode(0o104750), // setuid stripped to 0750
+                ZipSpec::file("zero-mode").data(b"zero").mode(0),
+                ZipSpec::file("no-type-mode").data(b"type0").mode(0o600),
+                ZipSpec::dir("ro/").mode(0o040555),
+                ZipSpec::file("ro/x.txt").data(b"read only").mode(0o100444),
+                ZipSpec::dir("d0/").mode(0o040000), // no permission bits: default 0755
+                ZipSpec::dir("seven/").mode(0o040700),
+            ],
+            b"comment",
+        ),
+    );
+    let destination = base.join("out");
+    assert_eq!(crate::zip::extract_zip(&archive, &destination), Ok(()));
+    assert_eq!(std::fs::read(destination.join("a/b/c.txt")).unwrap(), b"hello deflate world hello deflate world");
+    assert_eq!(std::fs::read(destination.join("stored.txt")).unwrap(), b"stored data");
+    assert_eq!(std::fs::read(destination.join("empty-stored")).unwrap(), b"");
+    assert_eq!(std::fs::read(destination.join("empty-deflate")).unwrap(), b"");
+    assert_eq!(std::fs::read(destination.join("rw/y.txt")).unwrap(), b"rw");
+    assert_eq!(std::fs::read(destination.join("zero-mode")).unwrap(), b"zero");
+    assert_eq!(std::fs::read(destination.join("no-type-mode")).unwrap(), b"type0");
+    assert_eq!(std::fs::read(destination.join("ro/x.txt")).unwrap(), b"read only");
+    assert!(std::fs::symlink_metadata(destination.join("ro")).unwrap().file_type().is_dir());
+    assert!(std::fs::symlink_metadata(destination.join("d0")).unwrap().file_type().is_dir());
+    assert!(std::fs::symlink_metadata(destination.join("seven")).unwrap().file_type().is_dir());
+    #[cfg(unix)]
+    {
+        assert_eq!(mode_of(&destination.join("a/b/c.txt")), 0o640);
+        assert_eq!(mode_of(&destination.join("stored.txt")), 0o755);
+        assert_eq!(mode_of(&destination.join("empty-stored")), 0o644);
+        assert_eq!(mode_of(&destination.join("rw/y.txt")), 0o750);
+        assert_eq!(mode_of(&destination.join("zero-mode")), 0o644);
+        assert_eq!(mode_of(&destination.join("no-type-mode")), 0o644);
+        assert_eq!(mode_of(&destination.join("ro")), 0o555);
+        assert_eq!(mode_of(&destination.join("ro/x.txt")), 0o444);
+        assert_eq!(mode_of(&destination.join("d0")), 0o755);
+        assert_eq!(mode_of(&destination.join("seven")), 0o700);
+    }
+    #[cfg(unix)]
+    {
+        let _ = crate::zip::set_mode(&destination.join("ro"), 0o700);
+    }
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn zip_extract_accepts_existing_empty_destination_and_refuses_unsafe_targets() {
+    let base = unique_temp_dir("extract-dest");
+    let archive = write_archive(&base, &make_zip(&[ZipSpec::file("a.txt").data(b"a")], &[]));
+
+    let empty = base.join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    assert_eq!(crate::zip::extract_zip(&archive, &empty), Ok(()));
+    assert_eq!(std::fs::read(empty.join("a.txt")).unwrap(), b"a");
+
+    let nonempty = base.join("nonempty");
+    std::fs::create_dir(&nonempty).unwrap();
+    std::fs::write(nonempty.join("keep.txt"), b"keep").unwrap();
+    assert_eq!(crate::zip::extract_zip(&archive, &nonempty), Err(KernelError::InvalidState));
+    assert_eq!(std::fs::read(nonempty.join("keep.txt")).unwrap(), b"keep");
+    assert!(!nonempty.join("a.txt").exists());
+
+    let file = base.join("plain-file");
+    std::fs::write(&file, b"file").unwrap();
+    assert_eq!(crate::zip::extract_zip(&archive, &file), Err(KernelError::InvalidState));
+    assert_eq!(std::fs::read(&file).unwrap(), b"file");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let target = base.join("target-empty");
+        std::fs::create_dir(&target).unwrap();
+        let link = base.join("link");
+        symlink(&target, &link).unwrap();
+        assert_eq!(crate::zip::extract_zip(&archive, &link), Err(KernelError::InvalidState));
+        assert!(target.read_dir().unwrap().next().is_none());
+    }
+    assert_eq!(crate::zip::extract_zip(&archive, &base.join("missing/parent/out")), Err(KernelError::InvalidState));
+    assert_eq!(crate::zip::extract_zip(&base.join("no-archive.zip"), &base.join("fresh")), Err(KernelError::Invalid));
+    assert!(!base.join("fresh").exists());
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+fn assert_clean_empty(path: &std::path::Path, expected_root_exists: bool) {
+    if expected_root_exists {
+        assert!(std::fs::symlink_metadata(path).is_ok(), "root should remain empty");
+        let meta = std::fs::symlink_metadata(path).unwrap();
+        assert!(meta.file_type().is_dir() && !meta.file_type().is_symlink());
+        assert!(std::fs::read_dir(path).unwrap().next().is_none(), "destination should be empty");
+    } else {
+        assert!(std::fs::symlink_metadata(path).is_err(), "destination created by Rust must be removed");
+    }
+}
+
+#[test]
+fn zip_extract_rejects_corrupt_entries_and_cleans_everything_it_wrote() {
+    let good_first = ZipSpec::file("first.txt").data(b"first data ok").method(8).mode(0o100644);
+    let second = ZipSpec::file("second.bin").data(b"second payload repeated second payload repeated").method(8).mode(0o100644);
+    let clean_zip = make_zip(&[good_first.clone(), second.clone()], &[]);
+    let central = central_offsets(&clean_zip);
+    let c1 = central[1];
+    let l1 = local_offset(&clean_zip, c1);
+
+    let cases: Vec<(&str, Vec<u8>)> = {
+        let mut cases: Vec<(&str, Vec<u8>)> = Vec::new();
+        // CRC mismatch on the second entry.
+        let mut crc_bad = clean_zip.clone();
+        let old_crc = u32::from_le_bytes([
+            crc_bad[c1 + 16], crc_bad[c1 + 17], crc_bad[c1 + 18], crc_bad[c1 + 19],
+        ]);
+        put_u32(&mut crc_bad, c1 + 16, old_crc ^ 1);
+        cases.push(("crc mismatch", crc_bad));
+        // Declared uncompressed larger than the stream (underrun).
+        let mut under = clean_zip.clone();
+        put_u32(&mut under, c1 + 24, 10_000);
+        cases.push(("size underrun", under));
+        // Declared uncompressed smaller than the stream (overrun must stop).
+        let mut over = clean_zip.clone();
+        put_u32(&mut over, c1 + 24, 5);
+        cases.push(("size overrun", over));
+        // Corrupt deflate bytes.
+        let mut bad_stream = clean_zip.clone();
+        let data_start = l1 + 30 + b"second.bin".len();
+        bad_stream[data_start] ^= 0xff;
+        bad_stream[data_start + 1] ^= 0xff;
+        cases.push(("bad deflate", bad_stream));
+        // Stored entry whose sizes disagree.
+        let stored_zip = make_zip(&[good_first.clone(), ZipSpec::file("s.bin").data(b"stored")], &[]);
+        let c = central_offsets(&stored_zip)[1];
+        let mut stored_mismatch = stored_zip;
+        put_u32(&mut stored_mismatch, c + 24, 99);
+        cases.push(("stored size mismatch", stored_mismatch));
+        // Path conflict: first file is "a", second entry needs directory "a".
+        let conflict = make_zip(
+            &[ZipSpec::file("a").data(b"file"), ZipSpec::file("a/b").data(b"child")],
+            &[],
+        );
+        cases.push(("file parent conflict", conflict));
+        let dir_conflict = make_zip(
+            &[ZipSpec::dir("a/").mode(0o040755), ZipSpec::file("a").data(b"file")],
+            &[],
+        );
+        cases.push(("directory file conflict", dir_conflict));
+        // Traversal, absolute, backslash, colon and control names.
+        cases.push(("traversal", make_zip(&[good_first.clone(), ZipSpec::file("../evil")], &[])));
+        cases.push(("absolute", make_zip(&[good_first.clone(), ZipSpec::file("/abs")], &[])));
+        cases.push(("backslash", make_zip(&[good_first.clone(), ZipSpec::file("a\\b")], &[])));
+        cases.push(("colon", make_zip(&[good_first.clone(), ZipSpec::file("c:evil")], &[])));
+        cases.push(("control", make_zip(&[good_first.clone(), ZipSpec::file("a\u{1}b")], &[])));
+        cases.push(("duplicate case", make_zip(&[ZipSpec::file("A.txt"), ZipSpec::file("a.txt")], &[])));
+        cases.push(("trailing dot segment", make_zip(&[ZipSpec::file("a/./b")], &[])));
+        cases.push(("double slash", make_zip(&[ZipSpec::file("a//b")], &[])));
+        // Links and other special types.
+        cases.push(("symlink", make_zip(&[ZipSpec::file("link").mode(0o120777)], &[])));
+        cases.push(("fifo", make_zip(&[ZipSpec::file("fifo").mode(0o010644)], &[])));
+        cases.push(("socket", make_zip(&[ZipSpec::file("sock").mode(0o140755)], &[])));
+        cases.push(("file with trailing slash", make_zip(
+            &[ZipSpec::file("a/").mode(0o100644)], &[])));
+        cases.push(("directory with data", make_zip(
+            &[ZipSpec::file("dir/").mode(0o040755).data(b"x")], &[])));
+        cases.push(("directory nonzero crc", {
+            let mut z = make_zip(&[ZipSpec::dir("dir/").mode(0o040755)], &[]);
+            let c = central_offsets(&z)[0];
+            put_u32(&mut z, c + 16, 123);
+            z
+        }));
+        // Unsupported method can only be crafted after validation; extraction
+        // still refuses it independently.
+        let mut unsupported = clean_zip.clone();
+        put_u16(&mut unsupported, c1 + 10, 12);
+        put_u16(&mut unsupported, l1 + 8, 12);
+        cases.push(("unsupported method", unsupported));
+        // A truncated archive and trailing garbage are rejected during scan.
+        cases.push(("truncated tail", clean_zip[..clean_zip.len() - 5].to_vec()));
+        let mut trailing = clean_zip.clone();
+        trailing.push(0);
+        cases.push(("trailing byte", trailing));
+        cases
+    };
+
+    for (index, (label, bytes)) in cases.iter().enumerate() {
+        for created_root in [false, true] {
+            let base = unique_temp_dir(&format!("extract-bad-{index}"));
+            let archive = write_archive(&base, bytes);
+            let destination = base.join("out");
+            if !created_root {
+                std::fs::create_dir(&destination).unwrap();
+            }
+            let result = crate::zip::extract_zip(&archive, &destination);
+            assert_eq!(result, Err(KernelError::Invalid), "{label} created_root={created_root}");
+            assert_clean_empty(&destination, !created_root);
+            assert!(!base.join("evil").exists());
+            assert!(!base.join("abs").exists());
+            std::fs::remove_dir_all(&base).unwrap();
+        }
+    }
+}
+
+#[test]
+fn zip_extract_delegates_non_ascii_names_without_touching_destination() {
+    let base = unique_temp_dir("extract-ascii");
+    for name in ["é.txt", "e\u{301}.txt", "日本.txt", "ß.txt"] {
+        let archive = write_archive(&base, &make_zip(&[ZipSpec::file("ok.txt").data(b"ok"), ZipSpec::file(name)], &[]));
+        let missing = base.join("missing-dest");
+        assert_eq!(crate::zip::extract_zip(&archive, &missing), Err(KernelError::Delegate), "{name}");
+        assert!(!missing.exists());
+        let existing = base.join("empty-dest");
+        std::fs::create_dir_all(&existing).unwrap();
+        assert_eq!(crate::zip::extract_zip(&archive, &existing), Err(KernelError::Delegate), "{name}");
+        assert_clean_empty(&existing, true);
+        std::fs::remove_dir(&existing).unwrap();
+    }
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn zip_extract_cleans_up_when_panicking_after_partial_writes() {
+    let bytes = make_zip(
+        &[
+            ZipSpec::file("one.txt").data(b"one").mode(0o100644),
+            ZipSpec::dir("dir/").mode(0o040755),
+            ZipSpec::file("dir/two.txt").data(b"two").method(8).mode(0o100644),
+        ],
+        &[],
+    );
+    for created_root in [false, true] {
+        let base = unique_temp_dir("extract-panic");
+        let archive = write_archive(&base, &bytes);
+        let destination = base.join("out");
+        if !created_root {
+            std::fs::create_dir(&destination).unwrap();
+        }
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::zip::extract_zip_impl(&archive, &destination, &mut |index| {
+                if index == 1 {
+                    panic!("injected panic after writing one.txt and dir/");
+                }
+            })
+        }));
+        assert!(outcome.is_err());
+        assert_clean_empty(&destination, !created_root);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+}
+
+#[test]
+fn zip_extract_cleans_up_unwritable_read_only_directory_on_later_failure() {
+    // The explicit read-only directory gets its mode deferred until the end;
+    // a failing chmod on a later directory must still clean up files inside it.
+    let bytes = make_zip(
+        &[
+            ZipSpec::file("ro/").mode(0o040555),
+            ZipSpec::file("ro/x.txt").data(b"x").mode(0o100444),
+            ZipSpec::file("README").data(b"readme"),
+        ],
+        &[],
+    );
+    let base = unique_temp_dir("extract-ro-cleanup");
+    let archive = write_archive(&base, &bytes);
+    let destination = base.join("out");
+    std::fs::create_dir(&destination).unwrap();
+    // Use the panic hook to fail after the files, before deferred chmod;
+    // cleanup still restores writable directory modes first.
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::zip::extract_zip_impl(&archive, &destination, &mut |index| {
+            if index == 2 {
+                panic!("injected panic before directory chmod");
+            }
+        })
+    }));
+    assert!(outcome.is_err());
+    assert_clean_empty(&destination, true);
+    std::fs::remove_dir_all(&base).unwrap();
+}

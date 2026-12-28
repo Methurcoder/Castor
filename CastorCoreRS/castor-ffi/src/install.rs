@@ -18,6 +18,7 @@ use castor_install::hash;
 use castor_install::limits::{self, InstallError, KernelError};
 use castor_install::package;
 use castor_install::version;
+use castor_install::zip;
 
 use crate::{FfiHandle, CASTOR_INTERNAL_ERROR, CASTOR_INVALID_ARGUMENT, CASTOR_INVALID_STATE, CASTOR_OK};
 
@@ -305,6 +306,44 @@ crate::castor_ffi! {
         };
         match version::display_name(text).and_then(|name| blob_with_magic(DISPLAY_MAGIC, name.as_bytes())) {
             Ok(blob) => write_blob(blob, out_blob, out_length),
+            Err(error) => kernel_status(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// Streams one validated package ZIP from `archive_path` into
+    /// `destination_path`. The destination must be absent (Rust creates and,
+    /// on failure, removes it) or an empty real directory. Returns
+    /// CASTOR_INSTALL_OK on success, CASTOR_INSTALL_DELEGATE (no writes) for a
+    /// non-ASCII filename, CASTOR_INSTALL_INVALID for corrupt/unsafe/CRC or
+    /// size-mismatched archives after removing everything written,
+    /// CASTOR_INSTALL_INVALID_STATE when the destination is not an empty real
+    /// directory, and limit/allocation/argument statuses otherwise.
+    fn castor_install_zip_extract(
+        archive_path: *const u8,
+        archive_path_length: usize,
+        destination_path: *const u8,
+        destination_path_length: usize,
+    ) -> i32 {
+        let archive_bytes = match unsafe { input_bytes(archive_path, archive_path_length) } {
+            Ok(bytes) => bytes,
+            Err(error) => return kernel_status(error),
+        };
+        let destination_bytes = match unsafe { input_bytes(destination_path, destination_path_length) } {
+            Ok(bytes) => bytes,
+            Err(error) => return kernel_status(error),
+        };
+        let archive = match path_from_utf8(archive_bytes) {
+            Ok(path) => path,
+            Err(error) => return kernel_status(error),
+        };
+        let destination = match path_from_utf8(destination_bytes) {
+            Ok(path) => path,
+            Err(error) => return kernel_status(error),
+        };
+        match zip::extract_zip(&archive, &destination) {
+            Ok(()) => CASTOR_OK,
             Err(error) => kernel_status(error),
         }
     }

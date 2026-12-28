@@ -21,6 +21,18 @@ enum RustInstallOutcome<Value> {
     case failed
 }
 
+/// Result of one `castor_install_zip_extract` call. `invalidDestination`
+/// means the destination was not an empty real directory and Rust touched
+/// nothing; `invalid` means a corrupt/unsafe archive (or CRC/size failure)
+/// after Rust removed everything it wrote.
+enum RustExtractOutcome: Sendable {
+    case success
+    case invalid
+    case delegate
+    case invalidDestination
+    case failed
+}
+
 enum Phase5InstallRust {
     private static let ok: Int32 = 0
     private static let invalid: Int32 = 4
@@ -142,6 +154,25 @@ enum Phase5InstallRust {
     /// Builds the packed `CPKG` v1 request from the already-decoded Swift
     /// values and runs `castor_install_package_check`. Oversized requests and
     /// asset lists return `.failed` (one fallback, then Swift handles them).
+    static func extractZIP(archive: URL, destination: URL) -> RustExtractOutcome {
+        let archiveBytes = Array(archive.path.utf8)
+        let destinationBytes = Array(destination.path.utf8)
+        let result: Int32 = archiveBytes.withUnsafeBufferPointer { archiveBuffer in
+            destinationBytes.withUnsafeBufferPointer { destinationBuffer in
+                castor_install_zip_extract(
+                    archiveBuffer.baseAddress, archiveBuffer.count,
+                    destinationBuffer.baseAddress, destinationBuffer.count)
+            }
+        }
+        switch result {
+        case ok: return .success
+        case invalid: return .invalid
+        case delegate: return .delegate
+        case 2: return .invalidDestination
+        default: return .failed
+        }
+    }
+
     static func packageCheck(
         platform: String,
         release: DesktopRelease,
