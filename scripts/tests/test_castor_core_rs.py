@@ -271,6 +271,7 @@ class RustCoreContractTests(unittest.TestCase):
             "integrity", "poseSweep",
             "faceEstimate", "landmarkLayout", "faceReview", "pairColor",
             "matteCleanup", "mascotFace", "followingHair",
+            "segmentation", "faceDetect", "partDecompose", "partRepair", "partDepth", "partParallax",
         }
         module_block = re.search(r"public enum CoreModule[^{]*\{(.*?)\n\}", core, re.S)
         self.assertIsNotNone(module_block)
@@ -476,6 +477,18 @@ class RustCoreContractTests(unittest.TestCase):
         self.assertIn('name: "CCastorCore"', arils)
         self.assertIn("libcastor_core.a", arils)
         self.assertIn("castor_core.lib", arils)
+        self.assertRegex(
+            arils,
+            r'(?s)name: "ArilsInference",\s*dependencies: \["ArilsCore"\] \+ rustDependency,\s*'
+            r'swiftSettings: \[\.unsafeFlags\(\["-O"\], \.when\(configuration: \.debug\)\)\] \+ rustSwiftSettings',
+        )
+        self.assertRegex(
+            arils,
+            r'(?s)name: "ArilsPartInference",\s*'
+            r'dependencies: \["ArilsInference", "ArilsRigPortable", "ArilsCore"\] \+ rustDependency,\s*'
+            r'swiftSettings: \[\.unsafeFlags\(\["-O"\], \.when\(configuration: \.debug\)\)\] \+ rustSwiftSettings',
+        )
+        self.assertTrue((ROOT / "Arils/Sources/ArilsInference/RustInferSupport.swift").is_file())
         desktop = DESKTOP_MANIFEST.read_text(encoding="utf-8")
         self.assertIn('.product(name: "CCastorCore", package: "Arils")', desktop)
         self.assertIn('.define("CASTOR_RUST_CORE")', desktop)

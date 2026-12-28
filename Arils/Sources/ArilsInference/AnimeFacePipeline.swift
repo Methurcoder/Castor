@@ -1,3 +1,4 @@
+import ArilsCore
 import Foundation
 
 /// The highest-scoring face with its 28 landmarks.
@@ -23,11 +24,15 @@ public final class AnimeFacePipeline: @unchecked Sendable {
     private let landmarkModel: any InferenceModel
     /// One face estimate already saturates the machine; run them one at a time.
     private let lock = NSLock()
+    /// Rust for `faceDetect` only when the module is enabled; otherwise Swift.
+    public let backend: CoreBackend
 
-    public init(features: any InferenceModel, boxHead: any InferenceModel, landmarks: any InferenceModel) {
+    public init(features: any InferenceModel, boxHead: any InferenceModel, landmarks: any InferenceModel,
+                backend: CoreBackend = .automatic) {
         self.features = features
         self.boxHead = boxHead
         self.landmarkModel = landmarks
+        self.backend = backend
     }
 
     /// The highest-scoring face with its landmarks, or nil. `rgb` is 8-bit

@@ -1,3 +1,4 @@
+import ArilsCore
 import Foundation
 
 /// Where the source image sits inside the letterboxed network input.
@@ -31,9 +32,12 @@ public final class AnimeSegmentationPipeline: @unchecked Sendable {
 
     private let model: any InferenceModel
     private let lock = NSLock()
+    /// Rust for `segmentation` only when the module is enabled; otherwise Swift.
+    public let backend: CoreBackend
 
-    public init(model: any InferenceModel) {
+    public init(model: any InferenceModel, backend: CoreBackend = .automatic) {
         self.model = model
+        self.backend = backend
     }
 
     /// Character probability (0...1) for every source pixel, row-major.

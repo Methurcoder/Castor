@@ -1,3 +1,4 @@
+import ArilsCore
 import ArilsInference
 import Foundation
 
@@ -203,14 +204,18 @@ public struct PartDepthDescription: Codable, Equatable, Sendable {
 public struct PartDepthModel: PartDepthEstimating, @unchecked Sendable {
     public let description: PartDepthDescription
     private let model: any InferenceModel
+    /// Rust for `partDepth` when enabled; otherwise Swift.
+    public let backend: CoreBackend
     public var source: PartDepthSource { .model }
 
     /// Fails when the depth model was made for other part models.
-    public init(description: PartDepthDescription, model: any InferenceModel, parts: PartModelDescription) throws {
+    public init(description: PartDepthDescription, model: any InferenceModel, parts: PartModelDescription,
+                backend: CoreBackend = .automatic) throws {
         try description.validate()
         try description.checkCompatible(with: parts)
         self.description = description
         self.model = model
+        self.backend = backend
     }
 
     public func estimate(_ parts: PartLayers) throws -> PartDepthMap {

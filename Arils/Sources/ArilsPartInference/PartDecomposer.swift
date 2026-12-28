@@ -1,3 +1,4 @@
+import ArilsCore
 import ArilsInference
 import Foundation
 
@@ -73,14 +74,17 @@ public final class PartDecomposer: @unchecked Sendable {
     private let refiner: any InferenceModel
     /// Time spent inside the refiner network during the last `decompose` (profiling).
     private var modelSeconds: Double = 0
+    /// Rust for `partDecompose`, `partRepair` and `partParallax` when enabled.
+    public let backend: CoreBackend
 
     public init(description: PartModelDescription, body: any InferenceModel, head: any InferenceModel,
-                refiner: any InferenceModel) throws {
+                refiner: any InferenceModel, backend: CoreBackend = .automatic) throws {
         try description.validate()
         self.description = description
         self.body = body
         self.head = head
         self.refiner = refiner
+        self.backend = backend
     }
 
     public var tags: [String] { description.tags }

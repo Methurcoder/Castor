@@ -80,7 +80,8 @@ let package = Package(
         // even in Debug for the per-pixel loops.
         .target(
             name: "ArilsInference",
-            swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]
+            dependencies: ["ArilsCore"] + rustDependency,
+            swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))] + rustSwiftSettings
         ),
 
         .target(
@@ -108,8 +109,8 @@ let package = Package(
         // Arils runs without them. Optimized even in Debug for the per-pixel loops.
         .target(
             name: "ArilsPartInference",
-            dependencies: ["ArilsInference", "ArilsRigPortable"],
-            swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]
+            dependencies: ["ArilsInference", "ArilsRigPortable", "ArilsCore"] + rustDependency,
+            swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))] + rustSwiftSettings
         ),
         // Developer check: one picture -> the 24 part PNGs and a repair preview (`swift run arils-parts`).
         .executableTarget(
