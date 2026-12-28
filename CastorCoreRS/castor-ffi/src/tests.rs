@@ -186,8 +186,8 @@ fn minimal_rig_blob() -> Vec<u8> {
 // --------------------------------------------------------------- tests ---
 
 #[test]
-fn abi_version_is_fifteen() {
-    assert_eq!(unsafe { castor_core_abi_version() }, 15);
+fn abi_version_is_sixteen() {
+    assert_eq!(unsafe { castor_core_abi_version() }, 16);
 }
 
 #[test]
@@ -3892,5 +3892,376 @@ fn part_repair_ffi_repaired_matches_swift_goldens_and_checks_inputs() {
             CASTOR_INVALID_ARGUMENT
         );
         assert!(sentinel.iter().all(|&byte| byte == 9));
+    }
+}
+
+struct DepthTestDescription {
+    model: std::ffi::CString,
+    onnx: std::ffi::CString,
+    input: std::ffi::CString,
+    output: std::ffi::CString,
+    input_tags: Vec<u8>,
+    depth_tags: Vec<u8>,
+    fallback: Vec<f32>,
+}
+
+impl DepthTestDescription {
+    fn new() -> Self {
+        Self {
+            model: std::ffi::CString::new("depth.mlmodelc").unwrap(),
+            onnx: std::ffi::CString::new("depth.onnx").unwrap(),
+            input: std::ffi::CString::new("x").unwrap(),
+            output: std::ffi::CString::new("depth").unwrap(),
+            input_tags: part_tags(&["head", "face", "neck"]),
+            depth_tags: part_tags(&["neck", "face"]),
+            fallback: vec![0.6, 0.5],
+        }
+    }
+
+    fn c(&self) -> infer::CastorInferDepthDescription {
+        infer::CastorInferDepthDescription {
+            format: 1,
+            model: self.model.as_ptr(),
+            onnx: self.onnx.as_ptr(),
+            input: self.input.as_ptr(),
+            output: self.output.as_ptr(),
+            height: 16,
+            width: 16,
+            input_tags: self.input_tags.as_ptr(),
+            input_tags_length: self.input_tags.len(),
+            input_tag_count: 3,
+            depth_tags: self.depth_tags.as_ptr(),
+            depth_tags_length: self.depth_tags.len(),
+            depth_tag_count: 2,
+            fallback: self.fallback.as_ptr(),
+            fallback_length: self.fallback.len(),
+        }
+    }
+}
+
+fn depth_picture() -> Vec<f32> {
+    (0..4 * 16 * 16).map(|i| (i % 89) as f32 / 89.0).collect()
+}
+
+fn depth_alphas() -> Vec<Vec<u8>> {
+    let plane = 16 * 16;
+    vec![
+        vec![255u8; plane],
+        vec![127u8; plane],
+        (0..plane).map(|i| (i % 256) as u8).collect(),
+    ]
+}
+
+fn depth_answer() -> Vec<f32> {
+    (0..2 * 16 * 16).map(|i| ((i * 13) % 251) as f32 / 251.0).collect()
+}
+
+#[test]
+fn part_depth_ffi_full_handoff_writes_input_and_means_directly() {
+    unsafe {
+        let description = DepthTestDescription::new();
+        let c_description = description.c();
+        let picture = depth_picture();
+        let alphas = depth_alphas();
+        let pointers: Vec<*const u8> = alphas.iter().map(Vec::as_ptr).collect();
+        let lengths: Vec<usize> = alphas.iter().map(Vec::len).collect();
+        let mut work: *mut infer::CastorInferWork = std::ptr::null_mut();
+        assert_eq!(infer::castor_infer_work_create(&mut work), CASTOR_OK);
+        // Null and bad-shape arguments are rejected before changing state.
+        assert_eq!(
+            infer::castor_infer_part_depth_begin(
+                work, std::ptr::null(), picture.as_ptr(), picture.len(),
+                pointers.as_ptr(), lengths.as_ptr(), pointers.len()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_part_depth_begin(
+                work, &c_description, picture.as_ptr(), picture.len() - 1,
+                pointers.as_ptr(), lengths.as_ptr(), pointers.len()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_part_depth_begin(
+                work, &c_description, picture.as_ptr(), picture.len(),
+                pointers.as_ptr(), lengths.as_ptr(), 2),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_part_depth_begin(
+                work, &c_description, picture.as_ptr(), picture.len(),
+                pointers.as_ptr(), lengths.as_ptr(), pointers.len()),
+            CASTOR_OK
+        );
+        assert_eq!(infer::castor_infer_work_request_batch_count(work), 1);
+        assert_eq!(part_request_name(infer::castor_infer_work_request_model(work)), "depth.mlmodelc");
+        assert_eq!(part_request_name(infer::castor_infer_work_request_input(work)), "x");
+        assert_eq!(part_request_name(infer::castor_infer_work_request_output(work)), "depth");
+        assert_eq!(infer::castor_infer_work_request_output_count(work), 1);
+        assert_eq!(part_request_name(infer::castor_infer_work_request_output_at(work, 0)), "depth");
+        assert!(infer::castor_infer_work_request_output_at(work, 1).is_null());
+        assert_eq!(part_request_shape(work), [1, 7, 16, 16]);
+        // Calling begin twice or finishing before the model input is written fails.
+        assert_eq!(
+            infer::castor_infer_part_depth_begin(
+                work, &c_description, picture.as_ptr(), picture.len(),
+                pointers.as_ptr(), lengths.as_ptr(), pointers.len()),
+            CASTOR_INVALID_STATE
+        );
+        let answer = depth_answer();
+        let mut plane0 = vec![9.0f32; 256];
+        let mut plane1 = vec![9.0f32; 256];
+        let mut planes = [plane0.as_mut_ptr(), plane1.as_mut_ptr()];
+        let plane_lengths = [256usize, 256usize];
+        let mut means = vec![9.0f32; 2];
+        assert_eq!(
+            infer::castor_infer_part_depth_finish(
+                work, answer.as_ptr(), answer.len(), pointers.as_ptr(), lengths.as_ptr(),
+                pointers.len(), planes.as_mut_ptr(), plane_lengths.as_ptr(), plane_lengths.len(),
+                means.as_mut_ptr(), means.len()),
+            CASTOR_INVALID_STATE
+        );
+        // Bad input lengths and non-finite picture values fail without writing.
+        let mut input = vec![9.0f32; 7 * 16 * 16];
+        assert_eq!(
+            infer::castor_infer_part_depth_write_input(
+                work, picture.as_ptr(), picture.len(), pointers.as_ptr(), lengths.as_ptr(),
+                pointers.len(), input.as_mut_ptr(), input.len() - 1),
+            CASTOR_INVALID_ARGUMENT
+        );
+        let mut bad_picture = picture.clone();
+        bad_picture[3] = f32::NAN;
+        assert_eq!(
+            infer::castor_infer_part_depth_write_input(
+                work, bad_picture.as_ptr(), bad_picture.len(), pointers.as_ptr(), lengths.as_ptr(),
+                pointers.len(), input.as_mut_ptr(), input.len()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        let mut bad_lengths = lengths.clone();
+        bad_lengths[1] = 16 * 16 - 1;
+        assert_eq!(
+            infer::castor_infer_part_depth_write_input(
+                work, picture.as_ptr(), picture.len(), pointers.as_ptr(), bad_lengths.as_ptr(),
+                pointers.len(), input.as_mut_ptr(), input.len()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(input.iter().all(|&value| value == 9.0));
+        // The failed write left the request active.
+        assert_eq!(part_request_name(infer::castor_infer_work_request_model(work)), "depth.mlmodelc");
+        assert_eq!(
+            infer::castor_infer_part_depth_write_input(
+                work, picture.as_ptr(), picture.len(), pointers.as_ptr(), lengths.as_ptr(),
+                pointers.len(), input.as_mut_ptr(), input.len()),
+            CASTOR_OK
+        );
+        assert_eq!(&input[..4 * 256], &picture[..]);
+        for (k, alpha) in alphas.iter().enumerate() {
+            for i in 0..256 {
+                assert_eq!(input[(4 + k) * 256 + i].to_bits(), (alpha[i] as f32 / 255.0).to_bits());
+            }
+        }
+        // The request is gone once the answer is expected.
+        assert!(infer::castor_infer_work_request_model(work).is_null());
+        assert_eq!(infer::castor_infer_work_request_output_count(work), 0);
+        assert_eq!(infer::castor_infer_work_request_batch_count(work), 0);
+        assert_eq!(
+            infer::castor_infer_part_depth_write_input(
+                work, picture.as_ptr(), picture.len(), pointers.as_ptr(), lengths.as_ptr(),
+                pointers.len(), input.as_mut_ptr(), input.len()),
+            CASTOR_INVALID_STATE
+        );
+        // Wrong answer lengths and NaN/Infinity are rejected without writing outputs.
+        assert_eq!(
+            infer::castor_infer_part_depth_finish(
+                work, answer.as_ptr(), answer.len() - 1, pointers.as_ptr(), lengths.as_ptr(),
+                pointers.len(), planes.as_mut_ptr(), plane_lengths.as_ptr(), plane_lengths.len(),
+                means.as_mut_ptr(), means.len()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut bad_answer = answer.clone();
+            bad_answer[17] = bad;
+            assert_eq!(
+                infer::castor_infer_part_depth_finish(
+                    work, bad_answer.as_ptr(), bad_answer.len(), pointers.as_ptr(), lengths.as_ptr(),
+                    pointers.len(), planes.as_mut_ptr(), plane_lengths.as_ptr(), plane_lengths.len(),
+                    means.as_mut_ptr(), means.len()),
+                CASTOR_INVALID_ARGUMENT
+            );
+        }
+        let bad_plane_lengths = [255usize, 256usize];
+        assert_eq!(
+            infer::castor_infer_part_depth_finish(
+                work, answer.as_ptr(), answer.len(), pointers.as_ptr(), lengths.as_ptr(),
+                pointers.len(), planes.as_mut_ptr(), bad_plane_lengths.as_ptr(), 2,
+                means.as_mut_ptr(), means.len()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        let mut null_plane = [std::ptr::null_mut::<f32>(), plane1.as_mut_ptr()];
+        assert_eq!(
+            infer::castor_infer_part_depth_finish(
+                work, answer.as_ptr(), answer.len(), pointers.as_ptr(), lengths.as_ptr(),
+                pointers.len(), null_plane.as_mut_ptr(), plane_lengths.as_ptr(), 2,
+                means.as_mut_ptr(), means.len()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_part_depth_finish(
+                work, answer.as_ptr(), answer.len(), pointers.as_ptr(), lengths.as_ptr(),
+                pointers.len(), planes.as_mut_ptr(), plane_lengths.as_ptr(), plane_lengths.len(),
+                means.as_mut_ptr(), 1),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_part_depth_finish(
+                work, answer.as_ptr(), answer.len(), pointers.as_ptr(), bad_lengths.as_ptr(),
+                pointers.len(), planes.as_mut_ptr(), plane_lengths.as_ptr(), plane_lengths.len(),
+                means.as_mut_ptr(), means.len()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(plane0.iter().all(|&value| value == 9.0));
+        assert!(plane1.iter().all(|&value| value == 9.0));
+        assert!(means.iter().all(|&value| value == 9.0));
+        // A rejected answer leaves the answer state intact; a valid answer succeeds.
+        assert_eq!(
+            infer::castor_infer_part_depth_finish(
+                work, answer.as_ptr(), answer.len(), pointers.as_ptr(), lengths.as_ptr(),
+                pointers.len(), planes.as_mut_ptr(), plane_lengths.as_ptr(), plane_lengths.len(),
+                means.as_mut_ptr(), means.len()),
+            CASTOR_OK
+        );
+        assert_eq!(&plane0[..], &answer[..256]);
+        assert_eq!(&plane1[..], &answer[256..]);
+        let neck = &alphas[2];
+        let mut sum = 0.0f32;
+        let mut weight = 0.0f32;
+        for i in 0..256 {
+            if neck[i] > 127 {
+                sum += answer[i];
+                weight += 1.0;
+            }
+        }
+        assert!(weight > 0.0);
+        assert_eq!(means[0].to_bits(), (sum / weight).to_bits());
+        assert_eq!(means[1].to_bits(), 0.5f32.to_bits());
+        // Finished: further calls are invalid state, and the next answer is refused.
+        assert_eq!(
+            infer::castor_infer_part_depth_finish(
+                work, answer.as_ptr(), answer.len(), pointers.as_ptr(), lengths.as_ptr(),
+                pointers.len(), planes.as_mut_ptr(), plane_lengths.as_ptr(), plane_lengths.len(),
+                means.as_mut_ptr(), means.len()),
+            CASTOR_INVALID_STATE
+        );
+        assert_eq!(
+            infer::castor_infer_part_depth_write_input(
+                work, picture.as_ptr(), picture.len(), pointers.as_ptr(), lengths.as_ptr(),
+                pointers.len(), input.as_mut_ptr(), input.len()),
+            CASTOR_INVALID_STATE
+        );
+        assert_eq!(infer::castor_infer_work_destroy(work), ());
+    }
+}
+
+#[test]
+fn part_depth_ffi_rejects_bad_descriptions_and_poisoned_handles() {
+    unsafe {
+        let picture = depth_picture();
+        let alphas = depth_alphas();
+        let pointers: Vec<*const u8> = alphas.iter().map(Vec::as_ptr).collect();
+        let lengths: Vec<usize> = alphas.iter().map(Vec::len).collect();
+        let mut work: *mut infer::CastorInferWork = std::ptr::null_mut();
+        assert_eq!(infer::castor_infer_work_create(&mut work), CASTOR_OK);
+        let base = DepthTestDescription::new();
+        let mut check_bad = |mutate: &dyn Fn(&mut DepthTestDescription)| {
+            let mut bad = DepthTestDescription::new();
+            bad.fallback = base.fallback.clone();
+            mutate(&mut bad);
+            let c = bad.c();
+            assert_eq!(
+                infer::castor_infer_part_depth_begin(
+                    work, &c, picture.as_ptr(), picture.len(),
+                    pointers.as_ptr(), lengths.as_ptr(), pointers.len()),
+                CASTOR_INVALID_ARGUMENT
+            );
+        };
+        check_bad(&|d| d.model = std::ffi::CString::new("../escape.mlmodelc").unwrap());
+        check_bad(&|d| d.onnx = std::ffi::CString::new("a/b.onnx").unwrap());
+        check_bad(&|d| d.input_tags = part_tags(&["head", "head", "neck"]));
+        check_bad(&|d| d.depth_tags = part_tags(&["neck", "missing"]));
+        check_bad(&|d| d.fallback = vec![f32::NAN, 0.5]);
+        check_bad(&|d| d.fallback = vec![1.5, 0.5]);
+        check_bad(&|d| d.fallback.clear());
+        // Format and frame size are read from the struct fields.
+        let mut bad_format = base.c();
+        bad_format.format = 2;
+        assert_eq!(
+            infer::castor_infer_part_depth_begin(
+                work, &bad_format, picture.as_ptr(), picture.len(),
+                pointers.as_ptr(), lengths.as_ptr(), pointers.len()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        let mut bad_height = base.c();
+        bad_height.height = 15;
+        assert_eq!(
+            infer::castor_infer_part_depth_begin(
+                work, &bad_height, picture.as_ptr(), picture.len(),
+                pointers.as_ptr(), lengths.as_ptr(), pointers.len()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        let mut null_fallback = base.c();
+        null_fallback.fallback = std::ptr::null();
+        assert_eq!(
+            infer::castor_infer_part_depth_begin(
+                work, &null_fallback, picture.as_ptr(), picture.len(),
+                pointers.as_ptr(), lengths.as_ptr(), pointers.len()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        let mut null_alpha = pointers.clone();
+        null_alpha[1] = std::ptr::null();
+        assert_eq!(
+            infer::castor_infer_part_depth_begin(
+                work, &base.c(), picture.as_ptr(), picture.len(),
+                null_alpha.as_ptr(), lengths.as_ptr(), null_alpha.len()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        // All failed begins left the handle empty and reusable.
+        let c_description = base.c();
+        assert_eq!(
+            infer::castor_infer_part_depth_begin(
+                work, &c_description, picture.as_ptr(), picture.len(),
+                pointers.as_ptr(), lengths.as_ptr(), pointers.len()),
+            CASTOR_OK
+        );
+        assert_eq!(infer::castor_infer_work_destroy(work), ());
+        // Poisoned handles reject depth calls until destroyed.
+        let mut poisoned: *mut infer::CastorInferWork = std::ptr::null_mut();
+        assert_eq!(infer::castor_infer_work_create(&mut poisoned), CASTOR_OK);
+        assert_eq!(castor_test_panic_on_infer_work(poisoned), CASTOR_INTERNAL_ERROR);
+        assert_eq!(
+            infer::castor_infer_part_depth_begin(
+                poisoned, &c_description, picture.as_ptr(), picture.len(),
+                pointers.as_ptr(), lengths.as_ptr(), pointers.len()),
+            CASTOR_INTERNAL_ERROR
+        );
+        let mut input = vec![0.0f32; 7 * 16 * 16];
+        assert_eq!(
+            infer::castor_infer_part_depth_write_input(
+                poisoned, picture.as_ptr(), picture.len(), pointers.as_ptr(), lengths.as_ptr(),
+                pointers.len(), input.as_mut_ptr(), input.len()),
+            CASTOR_INTERNAL_ERROR
+        );
+        let answer = depth_answer();
+        let mut plane0 = vec![0.0f32; 256];
+        let mut plane1 = vec![0.0f32; 256];
+        let mut planes = [plane0.as_mut_ptr(), plane1.as_mut_ptr()];
+        let plane_lengths = [256usize, 256usize];
+        let mut means = vec![0.0f32; 2];
+        assert_eq!(
+            infer::castor_infer_part_depth_finish(
+                poisoned, answer.as_ptr(), answer.len(), pointers.as_ptr(), lengths.as_ptr(),
+                pointers.len(), planes.as_mut_ptr(), plane_lengths.as_ptr(), plane_lengths.len(),
+                means.as_mut_ptr(), means.len()),
+            CASTOR_INTERNAL_ERROR
+        );
+        assert_eq!(infer::castor_infer_work_destroy(poisoned), ());
     }
 }

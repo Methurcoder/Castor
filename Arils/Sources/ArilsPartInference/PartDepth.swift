@@ -226,6 +226,31 @@ public struct PartDepthModel: PartDepthEstimating, @unchecked Sendable {
               input.picture.count == 4 * plane else {
             throw PartDepthError.incompatible("the parts were split on another frame")
         }
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.partDepth) {
+            do {
+                let map = try Self.rustEstimate(description: d, model: model, input: input)
+                RustCoreActivity.recordRust(.partDepth)
+                return map
+            } catch PartRustFailure.failed {
+                RustCoreActivity.recordFallback(.partDepth)
+            }
+            // Rust failed part-way: restart the whole estimate in Swift.
+            return try estimateInSwift(parts)
+        }
+        #endif
+        return try estimateInSwift(parts)
+    }
+
+    /// The original Swift implementation, unchanged.
+    private func estimateInSwift(_ parts: PartLayers) throws -> PartDepthMap {
+        guard let input = parts.depthInput else { throw PartDepthError.noDepthInput }
+        let d = description
+        let plane = d.width * d.height
+        guard input.frame.width == d.width, input.frame.height == d.height, input.alphas.count == d.inputTags.count,
+              input.picture.count == 4 * plane else {
+            throw PartDepthError.incompatible("the parts were split on another frame")
+        }
         var values = input.picture
         values.reserveCapacity((4 + d.inputTags.count) * plane)
         for alpha in input.alphas { values += alpha.map { Float($0) / 255 } }

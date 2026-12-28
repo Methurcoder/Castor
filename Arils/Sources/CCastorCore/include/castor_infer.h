@@ -127,6 +127,30 @@ typedef struct CastorInferPartInfo {
     uint32_t depth_canvas_height;
 } CastorInferPartInfo;
 
+/* `PartDepthDescription` (`depth.json`) as passed to `PartDepthModel.estimate`.
+   `onnx` may be NULL. `input_tags` and `depth_tags` point to NUL-terminated
+   UTF-8 buffers holding `input_tag_count` / `depth_tag_count` part names.
+   `fallback` points to `fallback_length` (== `depth_tag_count`) per-depth-tag
+   fixed depths resolved by Swift (`fixed` entry, then `FixedPartDepth.defaults`,
+   then `unknownDepth`). */
+typedef struct CastorInferDepthDescription {
+    int64_t format;
+    const char *model;
+    const char *onnx;
+    const char *input;
+    const char *output;
+    uint32_t height;
+    uint32_t width;
+    const uint8_t *input_tags;
+    size_t input_tags_length;
+    uint32_t input_tag_count;
+    const uint8_t *depth_tags;
+    size_t depth_tags_length;
+    uint32_t depth_tag_count;
+    const float *fallback;
+    size_t fallback_length;
+} CastorInferDepthDescription;
+
 /* Reusable per-picture state for the inference kernels. One handle walks the
    model hand-off: Rust asks for a named/shaped model input, Swift allocates
    and runs the model, and Swift lends the answer back for the rest of the
@@ -394,6 +418,52 @@ int32_t castor_infer_part_repair_repaired(const uint8_t *source, size_t source_l
                                           const uint8_t *const *layers,
                                           const size_t *layer_lengths, size_t layer_count,
                                           uint8_t *out_pixels, size_t out_pixels_length);
+
+/// `PartDepthModel.estimate`: starts the one-model depth hand-off for the
+/// validated `depth.json` description (`height`/`width` in 16...2048, tags
+/// unique and depth tags a subset of input tags, `fallback` finite in 0...1,
+/// model tensor values at most `CASTOR_INFER_MAX_MODEL_VALUES`). `picture`
+/// (`4 * height * width` floats) and `alphas` (`input_tag_count` planes of
+/// `height * width` bytes) are borrowed only for validation here and read
+/// again by `write_input` and `finish`; they are never retained. On success
+/// the handle holds the depth request (shape
+/// `[1, 4 + inputTagCount, height, width]`). Returns 0 on success, 1 on
+/// invalid arguments/limits or description, 2 in the wrong state, 3 on
+/// allocation failure.
+int32_t castor_infer_part_depth_begin(CastorInferWork *work,
+                                      const CastorInferDepthDescription *description,
+                                      const float *picture, size_t picture_length,
+                                      const uint8_t *const *alphas,
+                                      const size_t *alpha_lengths, size_t alpha_count);
+
+/// Writes the depth model input directly into `out_values` (`(4 +
+/// inputTagCount) * height * width` floats): the picture planes copied
+/// unchanged, then each alpha plane as `byte / 255` in `inputTags` order.
+/// Non-finite picture values, bad lengths or pointers return 1 without
+/// touching `out_values`; 2 in the wrong state; 3 on allocation failure.
+int32_t castor_infer_part_depth_write_input(CastorInferWork *work,
+                                            const float *picture, size_t picture_length,
+                                            const uint8_t *const *alphas,
+                                            const size_t *alpha_lengths, size_t alpha_count,
+                                            float *out_values, size_t out_values_length);
+
+/// Consumes the lent depth answer (`depthTagCount * height * width` finite
+/// floats), then writes each depth plane directly into `out_planes[k]`
+/// (`depthTagCount` caller buffers, each `height * width` floats, `depthTags`
+/// order) and the per-part means into `out_means` (`depthTagCount` floats; a
+/// part with no alpha byte above 127 gets its resolved fixed fallback).
+/// Pointers and lengths are all validated before anything is written. A wrong
+/// answer size, non-finite answer, bad alpha/plane/means lengths or pointers
+/// returns 1 without touching the outputs; 2 in the wrong state; 3 on
+/// allocation failure.
+int32_t castor_infer_part_depth_finish(CastorInferWork *work,
+                                       const float *answer, size_t answer_length,
+                                       const uint8_t *const *alphas,
+                                       const size_t *alpha_lengths, size_t alpha_count,
+                                       float *const *out_planes,
+                                       const size_t *out_plane_lengths,
+                                       size_t out_plane_count,
+                                       float *out_means, size_t out_means_length);
 
 #ifdef __cplusplus
 }

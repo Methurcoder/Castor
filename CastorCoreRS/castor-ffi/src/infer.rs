@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use castor_infer::face::{self, FaceError};
 use castor_infer::limits::{self, LimitError};
 use castor_infer::part::{self, PartError, PartMapping};
+use castor_infer::part_depth::{self, DepthError};
 use castor_infer::part_repair;
 use castor_infer::segmentation::{self, Letterbox};
 
@@ -120,6 +121,25 @@ impl From<PartMapping> for CastorInferPartMapping {
 }
 
 #[repr(C)]
+pub struct CastorInferDepthDescription {
+    pub format: i64,
+    pub model: *const c_char,
+    pub onnx: *const c_char,
+    pub input: *const c_char,
+    pub output: *const c_char,
+    pub height: u32,
+    pub width: u32,
+    pub input_tags: *const u8,
+    pub input_tags_length: usize,
+    pub input_tag_count: u32,
+    pub depth_tags: *const u8,
+    pub depth_tags_length: usize,
+    pub depth_tag_count: u32,
+    pub fallback: *const f32,
+    pub fallback_length: usize,
+}
+
+#[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct CastorInferPartInfo {
     pub canvas_width: u32,
@@ -154,6 +174,7 @@ enum WorkState {
     },
     Face(face::FaceSession),
     Part(part::PartSession),
+    PartDepth(part_depth::DepthSession),
     Finished,
 }
 
@@ -196,6 +217,19 @@ impl WorkState {
         }
     }
 
+    fn depth_request(&self) -> Option<part_depth::DepthRequest<'_>> {
+        match self {
+            WorkState::PartDepth(session) => session.request(),
+            _ => None,
+        }
+    }
+
+    fn depth(&mut self) -> Option<&mut part_depth::DepthSession> {
+        match self {
+            WorkState::PartDepth(session) => Some(session),
+            _ => None,
+        }
+    }
 }
 
 /// Reusable per-picture state for the inference kernels. Each public entry
@@ -243,6 +277,14 @@ fn part_status(error: PartError) -> i32 {
         PartError::InvalidState => CASTOR_INVALID_STATE,
         PartError::Allocation => CASTOR_INTERNAL_ERROR,
         PartError::EmptyImage => CASTOR_INFER_PART_EMPTY,
+    }
+}
+
+fn depth_status(error: DepthError) -> i32 {
+    match error {
+        DepthError::InvalidArgument => CASTOR_INVALID_ARGUMENT,
+        DepthError::InvalidState => CASTOR_INVALID_STATE,
+        DepthError::Allocation => CASTOR_INTERNAL_ERROR,
     }
 }
 
@@ -464,6 +506,8 @@ crate::castor_ffi! {
             request.model.as_ptr()
         } else if let Some(request) = work.state.part_request() {
             request.model.as_ptr() as *const u8
+        } else if let Some(request) = work.state.depth_request() {
+            request.model.as_ptr() as *const u8
         } else {
             ptr::null()
         }
@@ -482,6 +526,8 @@ crate::castor_ffi! {
         } else if let Some(request) = work.state.face_request() {
             request.input.as_ptr()
         } else if let Some(request) = work.state.part_request() {
+            request.input.as_ptr() as *const u8
+        } else if let Some(request) = work.state.depth_request() {
             request.input.as_ptr() as *const u8
         } else {
             ptr::null()
@@ -504,6 +550,8 @@ crate::castor_ffi! {
             request.outputs.first().map(|name| name.as_ptr()).unwrap_or(ptr::null())
         } else if let Some(request) = work.state.part_request() {
             request.output.as_ptr() as *const u8
+        } else if let Some(request) = work.state.depth_request() {
+            request.output.as_ptr() as *const u8
         } else {
             ptr::null()
         }
@@ -522,7 +570,7 @@ crate::castor_ffi! {
             1
         } else if let Some(request) = work.state.face_request() {
             request.outputs.len() as u32
-        } else if work.state.part_request().is_some() {
+        } else if work.state.part_request().is_some() || work.state.depth_request().is_some() {
             1
         } else {
             0
@@ -545,6 +593,8 @@ crate::castor_ffi! {
             1
         } else if let Some(request) = work.state.part_request() {
             request.batch_count
+        } else if work.state.depth_request().is_some() {
+            1
         } else {
             0
         }
@@ -572,6 +622,12 @@ crate::castor_ffi! {
         } else if let Some(request) = work.state.face_request() {
             request.outputs.get(index).map(|name| name.as_ptr()).unwrap_or(ptr::null())
         } else if let Some(request) = work.state.part_request() {
+            if index == 0 {
+                request.output.as_ptr() as *const u8
+            } else {
+                ptr::null()
+            }
+        } else if let Some(request) = work.state.depth_request() {
             if index == 0 {
                 request.output.as_ptr() as *const u8
             } else {
@@ -625,6 +681,16 @@ crate::castor_ffi! {
             unsafe {
                 ptr::copy_nonoverlapping(request.shape.as_ptr(), out_dims, request.rank);
                 *out_rank = request.rank as u32;
+            }
+            return CASTOR_OK;
+        }
+        if let Some(request) = work.state.depth_request() {
+            if capacity < request.shape.len() as u32 {
+                return CASTOR_INVALID_ARGUMENT;
+            }
+            unsafe {
+                ptr::copy_nonoverlapping(request.shape.as_ptr(), out_dims, request.shape.len());
+                *out_rank = request.shape.len() as u32;
             }
             return CASTOR_OK;
         }
@@ -1468,3 +1534,269 @@ crate::castor_ffi! {
     }
 }
 
+unsafe fn parse_depth_description(
+    description: *const CastorInferDepthDescription,
+) -> Result<part_depth::OwnedDepthDescription, DepthError> {
+    if description.is_null() {
+        return Err(DepthError::InvalidArgument);
+    }
+    let description = &*description;
+    let model = c_string(description.model).map_err(DepthError::from)?;
+    let onnx = optional_c_string(description.onnx).map_err(DepthError::from)?;
+    let input = c_string(description.input).map_err(DepthError::from)?;
+    let output = c_string(description.output).map_err(DepthError::from)?;
+    let input_tags = tag_list(
+        description.input_tags,
+        description.input_tags_length,
+        description.input_tag_count,
+    )
+    .map_err(DepthError::from)?;
+    let depth_tags = tag_list(
+        description.depth_tags,
+        description.depth_tags_length,
+        description.depth_tag_count,
+    )
+    .map_err(DepthError::from)?;
+    let count = description.depth_tag_count as usize;
+    if description.fallback_length != count || count > limits::MAX_PARTS {
+        return Err(DepthError::InvalidArgument);
+    }
+    let fallback = if count == 0 {
+        Vec::new()
+    } else {
+        if description.fallback.is_null() {
+            return Err(DepthError::InvalidArgument);
+        }
+        let raw = slice::from_raw_parts(description.fallback, count);
+        let mut values = limits::alloc_values::<f32>(count).map_err(DepthError::from)?;
+        values.extend_from_slice(raw);
+        values
+    };
+    let spec = part_depth::DepthSpec {
+        format: description.format,
+        model,
+        onnx,
+        input,
+        output,
+        height: description.height as usize,
+        width: description.width as usize,
+        input_tags,
+        depth_tags,
+        fallback,
+    };
+    part_depth::OwnedDepthDescription::new(spec)
+}
+
+crate::castor_ffi! {
+    /// `PartDepthModel.estimate`: starts the one-model depth hand-off for the
+    /// validated `depth.json` description. `picture` (`4 * height * width`
+    /// finite floats) and `alphas` (`input_tag_count` planes of
+    /// `height * width` bytes, borrowed only for validation here and read
+    /// again by `write_input`/`finish`) are not retained. On success the
+    /// handle holds the depth request (model, input, output and shape
+    /// `[1, 4 + inputTagCount, height, width]`). Returns 0 on success, 1 on
+    /// invalid arguments/limits or a description that fails validation, 2 in
+    /// the wrong state, 3 on allocation failure.
+    fn castor_infer_part_depth_begin(
+        work: *mut CastorInferWork,
+        description: *const CastorInferDepthDescription,
+        picture: *const f32,
+        picture_length: usize,
+        alphas: *const *const u8,
+        alpha_lengths: *const usize,
+        alpha_count: usize,
+    ) handle(work) -> i32 {
+        if work.is_null()
+            || description.is_null()
+            || picture.is_null()
+            || alphas.is_null()
+            || alpha_lengths.is_null()
+            || alpha_count == 0
+            || alpha_count > limits::MAX_PARTS
+        {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let work = unsafe { &mut *work };
+        if !matches!(work.state, WorkState::Empty) {
+            return CASTOR_INVALID_STATE;
+        }
+        let desc = match unsafe { parse_depth_description(description) } {
+            Ok(desc) => desc,
+            Err(error) => return depth_status(error),
+        };
+        if alpha_count != desc.input_tag_count {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let lengths = unsafe { slice::from_raw_parts(alpha_lengths, alpha_count) };
+        if let Err(error) = part_depth::check_input_lengths(picture_length, lengths, &desc) {
+            return status_for(error);
+        }
+        let raw_alphas = unsafe { slice::from_raw_parts(alphas, alpha_count) };
+        if raw_alphas.iter().any(|pointer| pointer.is_null()) {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        work.state = WorkState::PartDepth(part_depth::DepthSession::new(desc));
+        CASTOR_OK
+    }
+}
+
+crate::castor_ffi! {
+    /// Writes the `[1, 4 + inputTagCount, height, width]` depth model input
+    /// directly into `out_values`: the picture planes copied unchanged and
+    /// each alpha plane as `byte / 255`, in `inputTags` order. Validates
+    /// lengths, pointers and finite picture values before writing. Returns 0
+    /// on success, 1 on invalid arguments/limits or non-finite values, 2 in
+    /// the wrong state, 3 on allocation failure; `out_values` is untouched on
+    /// failure.
+    fn castor_infer_part_depth_write_input(
+        work: *mut CastorInferWork,
+        picture: *const f32,
+        picture_length: usize,
+        alphas: *const *const u8,
+        alpha_lengths: *const usize,
+        alpha_count: usize,
+        out_values: *mut f32,
+        out_values_length: usize,
+    ) handle(work) -> i32 {
+        if work.is_null()
+            || picture.is_null()
+            || alphas.is_null()
+            || alpha_lengths.is_null()
+            || out_values.is_null()
+            || alpha_count == 0
+            || alpha_count > limits::MAX_PARTS
+        {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let work = unsafe { &mut *work };
+        let Some(session) = work.state.depth() else {
+            return CASTOR_INVALID_STATE;
+        };
+        if !session.is_request() {
+            return CASTOR_INVALID_STATE;
+        }
+        let plane = session.desc.plane();
+        let expected_picture = match limits::checked_mul(4, plane) {
+            Ok(values) => values,
+            Err(error) => return status_for(error),
+        };
+        if alpha_count != session.desc.input_tag_count
+            || picture_length != expected_picture
+            || out_values_length != session.desc.input_values()
+        {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let raw_alphas = unsafe { slice::from_raw_parts(alphas, alpha_count) };
+        let raw_lengths = unsafe { slice::from_raw_parts(alpha_lengths, alpha_count) };
+        let mut refs: Vec<&[u8]> = Vec::new();
+        if let Err(error) = limits::reserve_exact(&mut refs, alpha_count) {
+            return status_for(error);
+        }
+        for index in 0..alpha_count {
+            if raw_alphas[index].is_null() || raw_lengths[index] != plane {
+                return CASTOR_INVALID_ARGUMENT;
+            }
+            refs.push(unsafe { slice::from_raw_parts(raw_alphas[index], plane) });
+        }
+        let picture_slice = unsafe { slice::from_raw_parts(picture, picture_length) };
+        let out = unsafe { slice::from_raw_parts_mut(out_values, out_values_length) };
+        match session.write_input(picture_slice, &refs, out) {
+            Ok(()) => CASTOR_OK,
+            Err(error) => depth_status(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// Consumes the lent depth answer (`depthTagCount * height * width`
+    /// finite floats), then writes each depth plane directly into
+    /// `out_planes[k]` (`depthTagCount` planes of `height * width` floats,
+    /// `depthTags` order) and the per-part means into `out_means`
+    /// (`depthTagCount` floats; a part with no alpha byte above 127 gets its
+    /// resolved fixed fallback). The pointers and lengths are all validated
+    /// before anything is written. A wrong answer size, non-finite answer,
+    /// bad alpha/plane/means lengths or pointers returns 1 without touching
+    /// the outputs; 2 in the wrong state; 3 on allocation failure.
+    fn castor_infer_part_depth_finish(
+        work: *mut CastorInferWork,
+        answer: *const f32,
+        answer_length: usize,
+        alphas: *const *const u8,
+        alpha_lengths: *const usize,
+        alpha_count: usize,
+        out_planes: *const *mut f32,
+        out_plane_lengths: *const usize,
+        out_plane_count: usize,
+        out_means: *mut f32,
+        out_means_length: usize,
+    ) handle(work) -> i32 {
+        if work.is_null()
+            || answer.is_null()
+            || alphas.is_null()
+            || alpha_lengths.is_null()
+            || out_planes.is_null()
+            || out_plane_lengths.is_null()
+            || out_means.is_null()
+            || alpha_count == 0
+            || alpha_count > limits::MAX_PARTS
+            || out_plane_count == 0
+            || out_plane_count > limits::MAX_PARTS
+        {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let work = unsafe { &mut *work };
+        let result = {
+            let Some(session) = work.state.depth() else {
+                return CASTOR_INVALID_STATE;
+            };
+            if !session.is_answer() {
+                return CASTOR_INVALID_STATE;
+            }
+            let plane = session.desc.plane();
+            if alpha_count != session.desc.input_tag_count
+                || answer_length != session.desc.output_values()
+                || out_plane_count != session.desc.depth_tag_count
+                || out_means_length != session.desc.depth_tag_count
+            {
+                return CASTOR_INVALID_ARGUMENT;
+            }
+            let raw_alphas = unsafe { slice::from_raw_parts(alphas, alpha_count) };
+            let raw_lengths = unsafe { slice::from_raw_parts(alpha_lengths, alpha_count) };
+            let mut refs: Vec<&[u8]> = Vec::new();
+            if let Err(error) = limits::reserve_exact(&mut refs, alpha_count) {
+                return status_for(error);
+            }
+            for index in 0..alpha_count {
+                if raw_alphas[index].is_null() || raw_lengths[index] != plane {
+                    return CASTOR_INVALID_ARGUMENT;
+                }
+                refs.push(unsafe { slice::from_raw_parts(raw_alphas[index], plane) });
+            }
+            let raw_planes = unsafe { slice::from_raw_parts(out_planes, out_plane_count) };
+            let raw_plane_lengths =
+                unsafe { slice::from_raw_parts(out_plane_lengths, out_plane_count) };
+            for index in 0..out_plane_count {
+                if raw_planes[index].is_null() || raw_plane_lengths[index] != plane {
+                    return CASTOR_INVALID_ARGUMENT;
+                }
+            }
+            let mut planes: Vec<&mut [f32]> = Vec::new();
+            if let Err(error) = limits::reserve_exact(&mut planes, out_plane_count) {
+                return status_for(error);
+            }
+            for index in 0..out_plane_count {
+                planes.push(unsafe { slice::from_raw_parts_mut(raw_planes[index], plane) });
+            }
+            let answer_slice = unsafe { slice::from_raw_parts(answer, answer_length) };
+            let means = unsafe { slice::from_raw_parts_mut(out_means, out_means_length) };
+            session.finish(answer_slice, &refs, &mut planes, means)
+        };
+        match result {
+            Ok(()) => {
+                work.state = WorkState::Finished;
+                CASTOR_OK
+            }
+            Err(error) => depth_status(error),
+        }
+    }
+}
