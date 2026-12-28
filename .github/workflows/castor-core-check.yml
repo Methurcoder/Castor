@@ -4,10 +4,14 @@ on:
   pull_request:
     paths:
       - "CastorCore/**"
+      - "Arils/**"
+      - "CastorCoreRS/**"
       - ".github/workflows/castor-core-check.yml"
   push:
     paths:
       - "CastorCore/**"
+      - "Arils/**"
+      - "CastorCoreRS/**"
       - ".github/workflows/castor-core-check.yml"
   workflow_dispatch:
 

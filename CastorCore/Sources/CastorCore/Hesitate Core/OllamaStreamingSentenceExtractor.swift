@@ -12,7 +12,7 @@ import Foundation
 /// Used only by the pipelined on-device streaming path added for TTFA. The structured JSON
 /// fallback chain in `OllamaClient.chat(...)` and `OllamaResponseParser` are unrelated and
 /// unchanged by this type.
-public struct OllamaStreamingSentenceExtractor {
+public nonisolated struct OllamaStreamingSentenceExtractor {
     private static let sentenceEndings: Set<Character> = [".", "!", "?", "。", "！", "？"]
     private static let closingCharacters: Set<Character> = ["\"", "'", "”", "’", "」", "』", "）", ")", "]", "】"]
 

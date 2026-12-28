@@ -42,6 +42,8 @@ let package = Package(
     products: [
         // Single umbrella product so the host app (Pomegranate) only ever links one library.
         .library(name: "Arils", targets: ["Arils"]),
+        // Core math, switchboard, activity counters and ABI check, shared with CastorCore.
+        .library(name: "ArilsCore", targets: ["ArilsCore"]),
         .executable(name: "arils-demo", targets: ["ArilsDemo"]),
         .executable(name: "arils-corpus", targets: ["ArilsCorpus"]),
         // The platform-independent part (no Apple frameworks): what a

@@ -1,6 +1,6 @@
 import Foundation
 
-public enum PetSpeechSegmenter {
+public nonisolated enum PetSpeechSegmenter {
     /// The segment tuning used for spoken replies. Shared by the full-reply path
     /// (`PetSpeechOutput.speak`) and the streamed-sentence path
     /// (`PetSpeechOutput.appendStreamedSentence`) so both produce identical granularity for the
@@ -258,7 +258,7 @@ public enum PetSpeechSegmenter {
 /// Attack is fast (the mouth should open quickly once sound starts) and release is slower (the
 /// mouth should ease closed rather than snapping shut between syllables), matching how a real
 /// audio envelope follower is typically tuned.
-public struct SpeechEnergyEnvelope: Equatable {
+public nonisolated struct SpeechEnergyEnvelope: Equatable {
     public private(set) var value: Double = 0
 
     /// How quickly `value` approaches a *larger* raw level, per second of `deltaTime` (as a
@@ -311,7 +311,7 @@ public struct SpeechEnergyEnvelope: Equatable {
 /// `CherryConnection.applyContextOverlay` and tests can use it without needing a `CherryConnection`
 /// instance. Monotonic in `energy` and stays near-closed for low energy, opening smoothly as
 /// energy rises — tuned so quiet speech still shows a little mouth movement but silence closes it.
-public enum SpeechEnergyMouthMapping {
+public nonisolated enum SpeechEnergyMouthMapping {
     /// mouthOpen value when `energy == 0` (a relaxed, nearly-closed mouth rather than a hard 0,
     /// matching the idle/thinking resting mouthOpen baselines elsewhere in `CherryConnection`).
     public static let closedFloor = 0.06

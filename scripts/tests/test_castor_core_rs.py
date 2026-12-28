@@ -530,9 +530,10 @@ class RustCoreContractTests(unittest.TestCase):
 
     def test_packages_gate_the_rust_target(self):
         arils = ARILS_MANIFEST.read_text(encoding="utf-8")
+        core = (ROOT / "CastorCore" / "Package.swift").read_text(encoding="utf-8")
         # A staged archive is linked (Xcode passes no environment), "1" requires
-        # it and "0" opts out, identically in both manifests.
-        for manifest in (arils, DESKTOP_MANIFEST.read_text(encoding="utf-8")):
+        # it and "0" opts out, identically in every manifest.
+        for manifest in (arils, DESKTOP_MANIFEST.read_text(encoding="utf-8"), core):
             self.assertIn('switch Context.environment["CASTOR_RUST_CORE"]', manifest)
             self.assertIn('case "1": return true', manifest)
             self.assertIn('case "0": return false', manifest)
@@ -540,6 +541,15 @@ class RustCoreContractTests(unittest.TestCase):
         self.assertIn('name: "CCastorCore"', arils)
         self.assertIn("libcastor_core.a", arils)
         self.assertIn("castor_core.lib", arils)
+        self.assertIn('.library(name: "ArilsCore", targets: ["ArilsCore"])', arils)
+        self.assertIn('.product(name: "ArilsCore", package: "Arils")', core)
+        self.assertIn('.product(name: "CCastorCore", package: "Arils")', core)
+        self.assertIn('../Arils/Sources/CCastorCore/lib/', core)
+        self.assertIn('.define("CASTOR_RUST_CORE")', core)
+        self.assertRegex(core, r"coreSwiftSettings \+ rustSwiftSettings")
+        workflow = (ROOT / ".github/workflows/castor-core-check.yml").read_text(encoding="utf-8")
+        self.assertGreaterEqual(workflow.count('"Arils/**"'), 2)
+        self.assertGreaterEqual(workflow.count('"CastorCoreRS/**"'), 2)
         self.assertRegex(
             arils,
             r'(?s)name: "ArilsInference",\s*dependencies: \["ArilsCore"\] \+ rustDependency,\s*'

@@ -4,7 +4,7 @@ import Foundation
 /// a whole reply as one segment, longer than the small reader can show, so
 /// each spoken segment is cut into short lines and the reader follows the
 /// line being spoken, estimated from how far playback has come.
-public enum PetReaderLines {
+public nonisolated enum PetReaderLines {
     /// Short enough for about two lines of the small reader.
     public static let targetLength = 16
     public static let maximumLength = 22
