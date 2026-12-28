@@ -4,7 +4,7 @@
 //! are part of the release static library.
 
 use super::*;
-use crate::{format, gif, infer, motion, player, raster, surface};
+use crate::{conversation, format, gif, infer, install, motion, player, raster, surface};
 
 // --------------------------------------------------- test-only probes ---
 
@@ -186,8 +186,8 @@ fn minimal_rig_blob() -> Vec<u8> {
 // --------------------------------------------------------------- tests ---
 
 #[test]
-fn abi_version_is_seventeen() {
-    assert_eq!(unsafe { castor_core_abi_version() }, 17);
+fn abi_version_is_eighteen() {
+    assert_eq!(unsafe { castor_core_abi_version() }, 18);
 }
 
 #[test]
@@ -5031,4 +5031,63 @@ fn part_parallax_ffi_rejects_bad_inputs_and_poisoned_handles() {
         );
         assert_eq!(infer::castor_infer_work_destroy(poisoned), ());
     }
+}
+
+// ------------------------------------------------- phase 5 scaffold ---
+
+#[test]
+fn phase5_limit_checks_return_status_codes() {
+    assert_eq!(
+        unsafe { conversation::castor_conversation_check_input(4 * 1024 * 1024) },
+        CASTOR_OK
+    );
+    assert_eq!(
+        unsafe { conversation::castor_conversation_check_input(4 * 1024 * 1024 + 1) },
+        CASTOR_INVALID_ARGUMENT
+    );
+    assert_eq!(
+        unsafe { conversation::castor_conversation_check_tokenizer(64 * 1024 * 1024) },
+        CASTOR_OK
+    );
+    assert_eq!(
+        unsafe { conversation::castor_conversation_check_tokenizer(64 * 1024 * 1024 + 1) },
+        CASTOR_INVALID_ARGUMENT
+    );
+    assert_eq!(
+        unsafe { install::castor_install_check_archive_size(2 * 1024 * 1024 * 1024) },
+        CASTOR_OK
+    );
+    assert_eq!(
+        unsafe { install::castor_install_check_archive_size(2 * 1024 * 1024 * 1024 + 1) },
+        CASTOR_INVALID_ARGUMENT
+    );
+    assert_eq!(unsafe { install::castor_install_check_request_size(8192) }, CASTOR_OK);
+    assert_eq!(unsafe { install::castor_install_check_request_size(8193) }, CASTOR_INVALID_ARGUMENT);
+}
+
+#[test]
+fn phase5_handle_scaffolds_poison_and_keep_destroy_usable() {
+    let talk = conversation::CastorConversationHandle::new_for_test();
+    assert!(!talk.is_poisoned());
+    let fallback = unsafe {
+        crate::ffi_guard_handle_or(&talk, 7i32, || -> i32 {
+            panic!("conversation handle probe");
+        })
+    };
+    assert_eq!(fallback, 7);
+    assert!(talk.is_poisoned());
+    let rejected = unsafe { crate::ffi_guard_handle_or(&talk, 7i32, || 0) };
+    assert_eq!(rejected, 7);
+
+    let work = install::CastorInstallHandle::new_for_test();
+    assert!(!work.is_poisoned());
+    let fallback = unsafe {
+        crate::ffi_guard_handle_or(&work, 9i32, || -> i32 {
+            panic!("install handle probe");
+        })
+    };
+    assert_eq!(fallback, 9);
+    assert!(work.is_poisoned());
+    let rejected = unsafe { crate::ffi_guard_handle_or(&work, 9i32, || 0) };
+    assert_eq!(rejected, 9);
 }

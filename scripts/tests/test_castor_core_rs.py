@@ -215,8 +215,10 @@ class RustCoreContractTests(unittest.TestCase):
 
     def test_core_header_declares_abi_version(self):
         header = (RUST_HEADERS / "castor_core.h").read_text(encoding="utf-8")
-        self.assertIn("#define CASTOR_CORE_ABI_VERSION 17", header)
+        self.assertIn("#define CASTOR_CORE_ABI_VERSION 18", header)
         self.assertIn('#include "castor_infer.h"', header)
+        self.assertIn('#include "castor_conversation.h"', header)
+        self.assertIn('#include "castor_install.h"', header)
         self.assertRegex(
             strip_rust_comments(header),
             r"\buint32_t\s+castor_core_abi_version\s*\(\s*void\s*\)\s*;",
@@ -226,6 +228,16 @@ class RustCoreContractTests(unittest.TestCase):
                        "CASTOR_INFER_MAX_MODEL_VALUES", "CASTOR_INFER_MAX_PARTS",
                        "CASTOR_INFER_MAX_CANDIDATES", "CASTOR_INFER_MAX_TILES"):
             self.assertIn(define, infer)
+        conversation = (RUST_HEADERS / "castor_conversation.h").read_text(encoding="utf-8")
+        for define in ("CASTOR_CONVERSATION_MAX_INPUT_BYTES", "CASTOR_CONVERSATION_MAX_TOKENIZER_BYTES",
+                       "CastorConversationHandle"):
+            self.assertIn(define, conversation)
+        install = (RUST_HEADERS / "castor_install.h").read_text(encoding="utf-8")
+        for define in ("CASTOR_INSTALL_MAX_ARCHIVE_BYTES", "CASTOR_INSTALL_MAX_EXPANDED_BYTES",
+                       "CASTOR_INSTALL_MAX_ENTRIES", "CASTOR_INSTALL_MAX_FILES",
+                       "CASTOR_INSTALL_MAX_PATH_BYTES", "CASTOR_INSTALL_MAX_REQUEST_BYTES",
+                       "CASTOR_INSTALL_REQUEST_LIFETIME_SECONDS", "CastorInstallHandle"):
+            self.assertIn(define, install)
 
     def test_every_export_goes_through_the_ffi_macro(self):
         lib, macro_start, macro_end = macro_definition()
@@ -348,6 +360,10 @@ class RustCoreContractTests(unittest.TestCase):
             "faceEstimate", "landmarkLayout", "faceReview", "pairColor",
             "matteCleanup", "mascotFace", "followingHair",
             "segmentation", "faceDetect", "partDecompose", "partRepair", "partDepth", "partParallax",
+            "waveDecode", "modelNames", "feelingTokens", "agentRouting", "desktopPreferences",
+            "replyParse", "sentenceStream", "speechSegments", "aiAlignment",
+            "packageCheck", "zipExtract", "installFlow", "inAppRecords", "installLayout", "modelFiles",
+            "localChat", "neuralSpeech", "claudeBridge", "codexServer",
         }
         module_block = re.search(r"public enum CoreModule[^{]*\{(.*?)\n\}", core, re.S)
         self.assertIsNotNone(module_block)

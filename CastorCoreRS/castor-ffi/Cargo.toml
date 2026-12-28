@@ -18,3 +18,5 @@ castor-motion = { path = "../castor-motion" }
 castor-player = { path = "../castor-player" }
 castor-format = { path = "../castor-format" }
 castor-infer = { path = "../castor-infer" }
+castor-conversation = { path = "../castor-conversation" }
+castor-install = { path = "../castor-install" }

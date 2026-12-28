@@ -20,6 +20,22 @@ import Testing
     }
 }
 
+@Test func phase5ModulesAreScaffoldedOffByDefault() {
+    let phase5: [CoreModule] = [
+        .waveDecode, .modelNames, .feelingTokens, .agentRouting, .desktopPreferences,
+        .replyParse, .sentenceStream, .speechSegments, .aiAlignment,
+        .packageCheck, .zipExtract, .installFlow, .inAppRecords, .installLayout, .modelFiles,
+        .localChat, .neuralSpeech, .claudeBridge, .codexServer,
+    ]
+    #expect(phase5.count == 19)
+    for module in phase5 {
+        #expect(!CoreModule.rustByDefault.contains(module), "\(module)")
+        #expect(CoreBackend.automatic.runsRust(module) == (CoreModule.debugOverrides?.contains(module) ?? false), "\(module)")
+        #expect(CoreBackend.rust.runsRust(module), "\(module)")
+        #expect(!CoreBackend.swift.runsRust(module), "\(module)")
+    }
+}
+
 @Test func explicitBackendsSelectOneImplementation() {
     for module in CoreModule.allCases {
         #expect(!CoreBackend.swift.runsRust(module))
