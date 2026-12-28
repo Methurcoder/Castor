@@ -304,6 +304,7 @@ class RustCoreContractTests(unittest.TestCase):
         for relative in ("CastorDesktop/Sources/PetRig/main.swift",
                          "CastorDesktop/Sources/PetSnapshot/main.swift",
                          "CastorDesktop/Sources/RandomCompare/main.swift",
+                         "CastorDesktop/Sources/InferCompare/main.swift",
                          "Arils/Tools/ArilsMotionEval/main.swift"):
             text = (ROOT / relative).read_text(encoding="utf-8")
             self.assertIn("RustCoreActivity.reportToStandardError()", text, relative)
@@ -501,21 +502,26 @@ class RustCoreContractTests(unittest.TestCase):
             r'(?s)rustCoreEnabled \? \[.*?\.executableTarget\(name: "RandomCompare", dependencies: \["PetRuntime"\]\).*?\] : \[\]',
             r'(?s)rustCoreEnabled \? \[.*?\.executable\(name: "rig-compare", targets: \["RigCompare"\]\).*?\] : \[\]',
             r'(?s)rustCoreEnabled \? \[.*?\.executableTarget\(name: "RigCompare", dependencies: \["PetRuntime", \.product\(name: "ArilsPortable", package: "Arils"\)\]\).*?\] : \[\]',
+            r'(?s)rustCoreEnabled \? \[.*?\.executable\(name: "infer-compare", targets: \["InferCompare"\]\).*?\] : \[\]',
+            r'(?s)rustCoreEnabled \? \[.*?\.executableTarget\(name: "InferCompare", dependencies: \["PetRuntime", \.product\(name: "ArilsPortable", package: "Arils"\)\]\).*?\] : \[\]',
         ):
             self.assertRegex(desktop, declaration)
         ungated = re.sub(r"rustCoreEnabled \? \[.*?\] : \[\]", "", desktop, flags=re.S)
-        for name in ("random-compare", "RandomCompare", "rig-compare", "RigCompare"):
+        for name in ("random-compare", "RandomCompare", "rig-compare", "RigCompare",
+                     "infer-compare", "InferCompare"):
             self.assertNotIn(name, ungated)
         for name in ("main.swift", "surface.swift", "extra.swift"):
             self.assertTrue((ROOT / "CastorDesktop/Sources/RandomCompare" / name).is_file(), name)
         self.assertTrue((ROOT / "CastorDesktop/Sources/RigCompare/main.swift").is_file())
+        self.assertTrue((ROOT / "CastorDesktop/Sources/InferCompare/main.swift").is_file())
         shipping = [ROOT / "scripts" / name for name in (
             "build-castor-app.py", "build-castor-setup.py", "build-castor-dmg.py", "prepare-castor-release.py")]
         shipping.append(ROOT / "Castor/Castor.xcodeproj/project.pbxproj")
         shipping += sorted((ROOT / ".github/workflows").glob("*.yml"))
         for path in shipping:
             text = path.read_text(errors="ignore")
-            for name in ("random-compare", "RandomCompare", "rig-compare", "RigCompare"):
+            for name in ("random-compare", "RandomCompare", "rig-compare", "RigCompare",
+                         "infer-compare", "InferCompare"):
                 self.assertNotIn(name, text, str(path))
 
 

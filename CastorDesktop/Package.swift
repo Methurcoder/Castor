@@ -43,6 +43,7 @@ let package = Package(
         // Developer-only randomized Swift-vs-Rust comparison tools.
         .executable(name: "random-compare", targets: ["RandomCompare"]),
         .executable(name: "rig-compare", targets: ["RigCompare"]),
+        .executable(name: "infer-compare", targets: ["InferCompare"]),
     ] : []),
     dependencies: [
         .package(path: "../Arils"),
@@ -109,6 +110,7 @@ let package = Package(
         // Developer-only randomized Swift-vs-Rust comparison tools; never shipped.
         .executableTarget(name: "RandomCompare", dependencies: ["PetRuntime"]),
         .executableTarget(name: "RigCompare", dependencies: ["PetRuntime", .product(name: "ArilsPortable", package: "Arils")]),
+        .executableTarget(name: "InferCompare", dependencies: ["PetRuntime", .product(name: "ArilsPortable", package: "Arils")]),
     ] : []) + [
         .testTarget(name: "PetRuntimeTests", dependencies: ["PetRuntime", .product(name: "ArilsPortable", package: "Arils")],
                     exclude: ["Fixtures"], swiftSettings: rustSwiftSettings),
