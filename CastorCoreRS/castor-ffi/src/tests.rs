@@ -5868,3 +5868,175 @@ fn conversation_speech_segments_and_reader_blobs() {
         CASTOR_INVALID_ARGUMENT
     );
 }
+
+#[test]
+fn conversation_ai_alignment_parse_validate_and_request_blobs() {
+    let valid = br#"{"operation":"POME_ARILS_FACE_LAYOUT_V1","head":{"x":0.2,"y":0.1,"width":0.6,"height":0.5},"eye_left":{"x":0.3,"y":0.25,"width":0.1,"height":0.1},"eye_right":{"x":0.6,"y":0.25,"width":0.1,"height":0.1},"mouth":{"x":0.4,"y":0.45,"width":0.2,"height":0.05},"confidence":0.8,"explanation":"Review this proposal"}"#;
+    let mut blob: *mut u8 = std::ptr::null_mut();
+    let mut length = 0usize;
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_ai_alignment_parse(
+                valid.as_ptr(), valid.len(), 100.0, 200.0, &mut blob, &mut length)
+        },
+        CASTOR_OK
+    );
+    let bytes = unsafe { std::slice::from_raw_parts(blob, length) };
+    assert_eq!(&bytes[0..4], b"CAIA");
+    assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 1);
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 0);
+    let payload_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    assert_eq!(length, 16 + payload_len);
+    assert_eq!(f64::from_le_bytes(bytes[16..24].try_into().unwrap()), 20.0);
+    assert_eq!(f64::from_le_bytes(bytes[24..32].try_into().unwrap()), 20.0);
+    assert_eq!(f64::from_le_bytes(bytes[32..40].try_into().unwrap()), 60.0);
+    assert_eq!(f64::from_le_bytes(bytes[40..48].try_into().unwrap()), 100.0);
+    let layout_conf = f32::from_bits(u32::from_le_bytes(bytes[16 + 128..16 + 132].try_into().unwrap()));
+    assert_eq!(layout_conf, 0.8f32);
+    let conf = f64::from_bits(u64::from_le_bytes(bytes[16 + 132..16 + 140].try_into().unwrap()));
+    assert_eq!(conf, 0.8);
+    let expl_len = u32::from_le_bytes(bytes[16 + 140..16 + 144].try_into().unwrap()) as usize;
+    assert_eq!(&bytes[16 + 144..16 + 144 + expl_len], b"Review this proposal");
+    unsafe { conversation::castor_conversation_result_free(blob, length) };
+
+    // Wrong operation outcome.
+    let wrong = std::str::from_utf8(valid).unwrap().replace("POME_ARILS_FACE_LAYOUT_V1", "OTHER");
+    let mut wrong_blob: *mut u8 = std::ptr::null_mut();
+    let mut wrong_length = 0usize;
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_ai_alignment_parse(
+                wrong.as_ptr(), wrong.len(), 100.0, 200.0, &mut wrong_blob, &mut wrong_length)
+        },
+        CASTOR_OK
+    );
+    let bytes = unsafe { std::slice::from_raw_parts(wrong_blob, wrong_length) };
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 2);
+    assert_eq!(wrong_length, 16);
+    unsafe { conversation::castor_conversation_result_free(wrong_blob, wrong_length) };
+
+    // Invalid geometry returns outcome 3 with the exact reason.
+    let bad = std::str::from_utf8(valid).unwrap().replace("\"x\":0.2", "\"x\":-0.2");
+    let mut bad_blob: *mut u8 = std::ptr::null_mut();
+    let mut bad_length = 0usize;
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_ai_alignment_parse(
+                bad.as_ptr(), bad.len(), 100.0, 200.0, &mut bad_blob, &mut bad_length)
+        },
+        CASTOR_OK
+    );
+    let bytes = unsafe { std::slice::from_raw_parts(bad_blob, bad_length) };
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 3);
+    assert_eq!(&bytes[16..], b"head has invalid normalized coordinates.");
+    unsafe { conversation::castor_conversation_result_free(bad_blob, bad_length) };
+
+    // Over the 65,536-byte response limit is invalidResponse (outcome 1).
+    let huge_response = vec![b' '; 65_537];
+    let mut resp_blob: *mut u8 = std::ptr::null_mut();
+    let mut resp_length = 0usize;
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_ai_alignment_parse(
+                huge_response.as_ptr(), huge_response.len(), 100.0, 200.0, &mut resp_blob, &mut resp_length)
+        },
+        CASTOR_OK
+    );
+    let bytes = unsafe { std::slice::from_raw_parts(resp_blob, resp_length) };
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 1);
+    assert_eq!(resp_length, 16);
+    unsafe { conversation::castor_conversation_result_free(resp_blob, resp_length) };
+
+    // Validate: valid and invalid layout blobs.
+    let rects: [f64; 16] = [
+        20.0, 20.0, 60.0, 100.0,
+        30.0, 50.0, 10.0, 20.0,
+        60.0, 50.0, 10.0, 20.0,
+        40.0, 90.0, 20.0, 10.0,
+    ];
+    let mut v_blob: *mut u8 = std::ptr::null_mut();
+    let mut v_length = 0usize;
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_ai_alignment_validate(
+                rects.as_ptr(), rects.len(), 100.0, 200.0, &mut v_blob, &mut v_length)
+        },
+        CASTOR_OK
+    );
+    let bytes = unsafe { std::slice::from_raw_parts(v_blob, v_length) };
+    assert_eq!(&bytes[0..4], b"CAIV");
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 1);
+    assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 0);
+    unsafe { conversation::castor_conversation_result_free(v_blob, v_length) };
+    let mut tiny = rects;
+    tiny[14] = 1.0; // mouth height 1 pixel
+    let mut t_blob: *mut u8 = std::ptr::null_mut();
+    let mut t_length = 0usize;
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_ai_alignment_validate(
+                tiny.as_ptr(), tiny.len(), 100.0, 200.0, &mut t_blob, &mut t_length)
+        },
+        CASTOR_OK
+    );
+    let bytes = unsafe { std::slice::from_raw_parts(t_blob, t_length) };
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 0);
+    let reason_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    assert_eq!(&bytes[16..16 + reason_len], b"mouth is outside the image bounds.");
+    unsafe { conversation::castor_conversation_result_free(t_blob, t_length) };
+
+    // Request markdown blob with one issue string.
+    let issue = b"eyesMisaligned";
+    let mut packed = Vec::new();
+    packed.extend_from_slice(&1u32.to_le_bytes());
+    packed.extend_from_slice(&(issue.len() as u32).to_le_bytes());
+    packed.extend_from_slice(issue);
+    let mut r_blob: *mut u8 = std::ptr::null_mut();
+    let mut r_length = 0usize;
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_ai_alignment_request(
+                100.0, 200.0, rects.as_ptr(), rects.len(), 0.5f32.to_bits(),
+                packed.as_ptr(), packed.len(), &mut r_blob, &mut r_length)
+        },
+        CASTOR_OK
+    );
+    let bytes = unsafe { std::slice::from_raw_parts(r_blob, r_length) };
+    assert_eq!(&bytes[0..4], b"CAIM");
+    assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 1);
+    let markdown_len = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+    assert_eq!(markdown_len + 12, r_length);
+    let markdown = std::str::from_utf8(&bytes[12..]).unwrap();
+    assert!(markdown.starts_with("# Castor Arils AI operation\n\nOperation: `POME_ARILS_FACE_LAYOUT_V1`\n"));
+    assert!(markdown.contains("Image size: 100 x 200\nExisting review confidence: 0.5\nExisting geometric warnings: eyesMisaligned\n"));
+    unsafe { conversation::castor_conversation_result_free(r_blob, r_length) };
+
+    // Invalid UTF-8 and limit statuses leave outputs untouched.
+    let invalid = [0xFFu8];
+    let mut untouched_blob = 0x1 as *mut u8;
+    let mut untouched_length = 999usize;
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_ai_alignment_parse(
+                invalid.as_ptr(), invalid.len(), 100.0, 200.0, &mut untouched_blob, &mut untouched_length)
+        },
+        conversation::CASTOR_CONVERSATION_MALFORMED
+    );
+    let huge = vec![b' '; 4 * 1024 * 1024 + 1];
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_ai_alignment_parse(
+                huge.as_ptr(), huge.len(), 100.0, 200.0, &mut untouched_blob, &mut untouched_length)
+        },
+        conversation::CASTOR_CONVERSATION_LIMIT
+    );
+    assert_eq!(untouched_blob as usize, 0x1);
+    assert_eq!(untouched_length, 999);
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_ai_alignment_validate(
+                std::ptr::null(), 16, 100.0, 200.0, &mut untouched_blob, &mut untouched_length)
+        },
+        CASTOR_INVALID_ARGUMENT
+    );
+}

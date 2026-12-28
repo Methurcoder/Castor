@@ -8,6 +8,7 @@
 
 mod alloc;
 pub mod agent_routing;
+pub mod ai_alignment;
 mod canonical;
 mod canonical_tables;
 mod space_tables;

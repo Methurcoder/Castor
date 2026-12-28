@@ -114,6 +114,30 @@ int32_t castor_conversation_reply_parse(const uint8_t *data, size_t data_length,
                                         uint32_t fallback_motion,
                                         uint8_t **out_blob, size_t *out_length);
 
+/* AI alignment parse result, magic "CAIA", version 1: u32 outcome (0 accepted,
+   1 invalidResponse, 2 wrongOperation, 3 invalidGeometry), u32 payload_length,
+   then payload. Accepted payload: 16 f64 rect fields (head, eye_left,
+   eye_right, mouth; each x, y, width, height in pixels), f32 layout
+   confidence bits, f64 confidence bits, u32 explanation_length, UTF-8
+   explanation. InvalidGeometry payload is the UTF-8 reason; other outcomes
+   have an empty payload. Responses over 65,536 bytes produce invalidResponse.
+   `validate` takes 16 layout doubles and returns magic "CAIV", version 1:
+   u32 valid (0/1), u32 reason_length, UTF-8 reason. `request` takes the same
+   16 doubles, image size, review confidence f32 bits and a packed string list
+   of issue raw values, returning magic "CAIM", version 1: u32 length, then
+   UTF-8 request markdown. */
+int32_t castor_conversation_ai_alignment_parse(const uint8_t *data, size_t data_length,
+                                               double image_width, double image_height,
+                                               uint8_t **out_blob, size_t *out_length);
+int32_t castor_conversation_ai_alignment_validate(const double *rects, size_t rect_count,
+                                                  double image_width, double image_height,
+                                                  uint8_t **out_blob, size_t *out_length);
+int32_t castor_conversation_ai_alignment_request(double image_width, double image_height,
+                                                 const double *rects, size_t rect_count,
+                                                 uint32_t review_confidence_bits,
+                                                 const uint8_t *issues_data, size_t issues_length,
+                                                 uint8_t **out_blob, size_t *out_length);
+
 /* Speech segmentation result, magic "CSEG", version 1: u32 count, then for
    each segment u32 byte_length + UTF-8 bytes. The general entry takes an
    optional target length (has_target 0/1), maximum length, and shrink_first

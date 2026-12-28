@@ -10,6 +10,9 @@ use std::slice;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use castor_conversation::agent_routing::prompt_needs_external_agent;
+use castor_conversation::ai_alignment::{
+    parse_alignment, request_markdown, validate_layout, AlignmentOutcome, PixelLayout, Rect,
+};
 use castor_conversation::desktop_preferences::{read_preferences, write_preferences};
 use castor_conversation::feeling::FeelingTokenizer;
 use castor_conversation::limits::{self, ConversationError};
@@ -39,6 +42,9 @@ const SENTENCE_STREAM_RESULT_VERSION: u32 = 1;
 const SPEECH_SEGMENTS_RESULT_VERSION: u32 = 1;
 const NEURAL_JOIN_RESULT_VERSION: u32 = 1;
 const READER_LAYOUT_RESULT_VERSION: u32 = 1;
+const ALIGNMENT_RESULT_VERSION: u32 = 1;
+const ALIGNMENT_VALIDATE_RESULT_VERSION: u32 = 1;
+const ALIGNMENT_REQUEST_RESULT_VERSION: u32 = 1;
 
 /// Reusable conversation/settings state. The poison flag is set when an FFI
 /// call on this handle panics; afterwards only destruction is allowed.
@@ -467,6 +473,104 @@ fn parse_layout_blob(data: &[u8]) -> Result<ReaderLayout, ConversationError> {
         return Err(bad());
     }
     Ok(ReaderLayout { lines, segment_of_line: owners })
+}
+
+fn alignment_parse_blob(outcome: &AlignmentOutcome) -> Result<Vec<u8>, ConversationError> {
+    let (code, payload_length): (u32, usize) = match outcome {
+        AlignmentOutcome::Accepted(proposal) => {
+            let explanation = usize::try_from(
+                u32::try_from(proposal.explanation.len())
+                    .map_err(|_| ConversationError::Limit("explanation"))?,
+            )
+            .map_err(|_| ConversationError::Limit("explanation"))?;
+            (0u32, 144usize.checked_add(explanation).ok_or(ConversationError::InvalidArgument)?)
+        }
+        AlignmentOutcome::InvalidResponse => (1u32, 0usize),
+        AlignmentOutcome::WrongOperation => (2u32, 0usize),
+        AlignmentOutcome::InvalidGeometry(reason) => {
+            (3u32, usize::try_from(u32::try_from(reason.len()).map_err(|_| ConversationError::Limit("reason"))?)
+                .map_err(|_| ConversationError::Limit("reason"))?)
+        }
+    };
+    let payload_u32 = u32::try_from(payload_length).map_err(|_| ConversationError::Limit("alignment result"))?;
+    let total = 16usize
+        .checked_add(payload_length)
+        .ok_or(ConversationError::InvalidArgument)?;
+    let mut bytes = allocate_blob(total)?;
+    bytes.extend_from_slice(b"CAIA");
+    bytes.extend_from_slice(&ALIGNMENT_RESULT_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&code.to_le_bytes());
+    bytes.extend_from_slice(&payload_u32.to_le_bytes());
+    match outcome {
+        AlignmentOutcome::Accepted(proposal) => {
+            let layout = &proposal.layout;
+            for rect in [&layout.head, &layout.eye_left, &layout.eye_right, &layout.mouth] {
+                for value in [rect.x, rect.y, rect.width, rect.height] {
+                    bytes.extend_from_slice(&value.to_le_bytes());
+                }
+            }
+            bytes.extend_from_slice(&proposal.layout_confidence.to_bits().to_le_bytes());
+            bytes.extend_from_slice(&proposal.confidence.to_bits().to_le_bytes());
+            let explanation_len = u32::try_from(proposal.explanation.len())
+                .map_err(|_| ConversationError::Limit("explanation"))?;
+            bytes.extend_from_slice(&explanation_len.to_le_bytes());
+            bytes.extend_from_slice(proposal.explanation.as_bytes());
+        }
+        AlignmentOutcome::InvalidGeometry(reason) => {
+            bytes.extend_from_slice(reason.as_bytes());
+        }
+        AlignmentOutcome::InvalidResponse | AlignmentOutcome::WrongOperation => {}
+    }
+    Ok(bytes)
+}
+
+fn alignment_validate_blob(result: Result<(), &'static str>) -> Result<Vec<u8>, ConversationError> {
+    let (valid, reason) = match result {
+        Ok(()) => (1u32, ""),
+        Err(reason) => (0u32, reason),
+    };
+    let reason_len = u32::try_from(reason.len()).map_err(|_| ConversationError::Limit("reason"))?;
+    let total = 16usize
+        .checked_add(reason.len())
+        .ok_or(ConversationError::InvalidArgument)?;
+    let mut bytes = allocate_blob(total)?;
+    bytes.extend_from_slice(b"CAIV");
+    bytes.extend_from_slice(&ALIGNMENT_VALIDATE_RESULT_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&valid.to_le_bytes());
+    bytes.extend_from_slice(&reason_len.to_le_bytes());
+    bytes.extend_from_slice(reason.as_bytes());
+    Ok(bytes)
+}
+
+fn alignment_request_blob(markdown: &str) -> Result<Vec<u8>, ConversationError> {
+    let length = u32::try_from(markdown.len()).map_err(|_| ConversationError::Limit("markdown"))?;
+    let total = 12usize
+        .checked_add(markdown.len())
+        .ok_or(ConversationError::InvalidArgument)?;
+    let mut bytes = allocate_blob(total)?;
+    bytes.extend_from_slice(b"CAIM");
+    bytes.extend_from_slice(&ALIGNMENT_REQUEST_RESULT_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&length.to_le_bytes());
+    bytes.extend_from_slice(markdown.as_bytes());
+    Ok(bytes)
+}
+
+fn rects_from_slice(values: &[f64]) -> Result<PixelLayout, ConversationError> {
+    if values.len() != 16 {
+        return Err(ConversationError::InvalidArgument);
+    }
+    let rect = |offset: usize| Rect {
+        x: values[offset],
+        y: values[offset + 1],
+        width: values[offset + 2],
+        height: values[offset + 3],
+    };
+    Ok(PixelLayout {
+        head: rect(0),
+        eye_left: rect(4),
+        eye_right: rect(8),
+        mouth: rect(12),
+    })
 }
 
 crate::castor_ffi! {
@@ -995,6 +1099,115 @@ crate::castor_ffi! {
         let line = reader_current_line(&layout, segment_index, f64::from_bits(progress_bits));
         unsafe { *out_line = line };
         CASTOR_OK
+    }
+}
+
+crate::castor_ffi! {
+    /// Parses and validates one AI alignment response (UTF-8, at most 4 MiB;
+    /// the kernel itself rejects responses over 65,536 bytes as
+    /// invalidResponse) into a `CAIA` result blob.
+    fn castor_conversation_ai_alignment_parse(
+        data: *const u8,
+        data_length: usize,
+        image_width: f64,
+        image_height: f64,
+        out_blob: *mut *mut u8,
+        out_length: *mut usize,
+    ) -> i32 {
+        if out_blob.is_null() || out_length.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let text = match utf8_input(data, data_length) {
+            Ok(text) => text,
+            Err(error) => return kernel_status_for(error),
+        };
+        let blob = match parse_alignment(text, image_width, image_height)
+            .and_then(|outcome| alignment_parse_blob(&outcome))
+        {
+            Ok(blob) => blob,
+            Err(error) => return kernel_status_for(error),
+        };
+        write_blob(blob, out_blob, out_length)
+    }
+}
+
+crate::castor_ffi! {
+    /// Validates 16 layout doubles (head, eye_left, eye_right, mouth; each
+    /// x, y, width, height in pixels) against an image size, returning a
+    /// `CAIV` result blob.
+    fn castor_conversation_ai_alignment_validate(
+        rects: *const f64,
+        rect_count: usize,
+        image_width: f64,
+        image_height: f64,
+        out_blob: *mut *mut u8,
+        out_length: *mut usize,
+    ) -> i32 {
+        if rects.is_null() || out_blob.is_null() || out_length.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let values = unsafe { slice::from_raw_parts(rects, rect_count) };
+        let layout = match rects_from_slice(values) {
+            Ok(layout) => layout,
+            Err(error) => return kernel_status_for(error),
+        };
+        let blob = match alignment_validate_blob(validate_layout(&layout, image_width, image_height)) {
+            Ok(blob) => blob,
+            Err(error) => return kernel_status_for(error),
+        };
+        write_blob(blob, out_blob, out_length)
+    }
+}
+
+crate::castor_ffi! {
+    /// Builds the alignment request markdown (layout rects, image size,
+    /// review confidence f32 bits, packed issue strings) into a `CAIM` blob.
+    fn castor_conversation_ai_alignment_request(
+        image_width: f64,
+        image_height: f64,
+        rects: *const f64,
+        rect_count: usize,
+        review_confidence_bits: u32,
+        issues_data: *const u8,
+        issues_length: usize,
+        out_blob: *mut *mut u8,
+        out_length: *mut usize,
+    ) -> i32 {
+        if rects.is_null() || out_blob.is_null() || out_length.is_null()
+            || (issues_length > 0 && issues_data.is_null())
+        {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        if let Err(error) = limits::check_input_len(issues_length) {
+            return kernel_status_for(error);
+        }
+        let values = unsafe { slice::from_raw_parts(rects, rect_count) };
+        let layout = match rects_from_slice(values) {
+            Ok(layout) => layout,
+            Err(error) => return kernel_status_for(error),
+        };
+        let issues_bytes = if issues_length == 0 {
+            &[][..]
+        } else {
+            unsafe { slice::from_raw_parts(issues_data, issues_length) }
+        };
+        let issues = match parse_packed_strings(issues_bytes) {
+            Ok(issues) => issues,
+            Err(error) => return kernel_status_for(error),
+        };
+        let blob = match request_markdown(
+            image_width,
+            image_height,
+            &layout,
+            f32::from_bits(review_confidence_bits),
+            &issues,
+        )
+        .and_then(|text| alignment_request_blob(&text))
+        {
+            Ok(blob) => blob,
+            Err(error) => return kernel_status_for(error),
+        };
+        write_blob(blob, out_blob, out_length)
     }
 }
 

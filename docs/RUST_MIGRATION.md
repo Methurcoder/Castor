@@ -62,7 +62,7 @@ OS 固有の薄いアダプタを残して、段階的に Rust へ移す。11/11
 | C の窓口 | `CastorCoreRS/castor-ffi` だけが静的ライブラリ（`castor_core`）。全部の C 関数をここに置き、アプリに Rust の標準ライブラリが1つだけ入るようにする |
 | C の取り決め（ヘッダー） | `CastorCoreRS/include/*.h`（`castor_core.h` がまとめ）。`scripts/build-castor-core-rs.py` が `Arils/Sources/CCastorCore/` へ写す |
 | SwiftPM の C ターゲット | `Arils` パッケージの `CCastorCore`。`CASTOR_RUST_CORE=1` のとき（または静的ライブラリが置いてあり `CASTOR_RUST_CORE` 未設定のとき）存在し、`CASTOR_RUST_CORE=0` で外せる。`CastorDesktop` は Arils の product として使う。Xcode（Mac アプリ）は変数を設定しないので、置いてある静的ライブラリをリンクする |
-| 切り替え | `ArilsCore` の `CoreBackend`（`.automatic` / `.swift` / `.rust`）と `CoreModule`。`.automatic` は `CoreModule.rustByDefault` に入っているモジュールだけ Rust（フェーズ4で6件足して40件、うち Rust 既定は全40件: フェーズ3までの34件と A-1 の `segmentation`、A-2 の `faceDetect`、B-1 の `partDecompose`、B-2 の `partRepair`、B-3 の `partDepth`、C の `partParallax`。フェーズ5の準備で19件を足し、全59件・既定は40件のまま。新しい19件は全部オフ）。`.swift` は常に Swift、`.rust` は常に Rust。Debug と `-DCASTOR_RUST_COMPARE` の Release だけ `CASTOR_RUST_MODULES` で既定を置き換えられる（空文字なら全部オフ）。通常の Release とアプリは環境を読まない |
+| 切り替え | `ArilsCore` の `CoreBackend`（`.automatic` / `.swift` / `.rust`）と `CoreModule`。`.automatic` は `CoreModule.rustByDefault` に入っているモジュールだけ Rust（フェーズ4で6件足して40件、うち Rust 既定は全40件。フェーズ5で19件を足し、全59件。A-1〜A-9 を追加して既定は49件、B・C の10件は既定オフのまま）。`.swift` は常に Swift、`.rust` は常に Rust。Debug と `-DCASTOR_RUST_COMPARE` の Release だけ `CASTOR_RUST_MODULES` で既定を置き換えられる（空文字なら全部オフ）。通常の Release とアプリは環境を読まない |
 | Swift の包み | 今の Swift ファイルの中。Rust がエラーを返したら Swift 版へ切り替えて続け、状態を持つもの（モーション、描画）は切り替えをログに残す |
 | Rust 単体のテスト | 各 crate の `tests` と `castor-ffi` の `#[cfg(test)]`。Swift 版で作った正解データ（golden）と比べる |
 | 同じ出力のテスト | 各 Swift テストターゲットの中。`#if CASTOR_RUST_CORE` のときだけ動く。不一致は `withKnownIssue` で理由を付けて残す |
@@ -947,7 +947,7 @@ SAME
 
 ## フェーズ5 準備（2026-12-29）
 
-フェーズ5の A/B/C の部品のうち、A-1〜A-4 を実装・比較・既定オンにした（下の「フェーズ5 A-1〜A-4」と部品表）。A-5〜A-9、B、C はまだ入れていない。ここには準備（1〜8）の記録も残す。
+フェーズ5の A/B/C の部品のうち、A-1〜A-9 を実装・比較・既定オンにした（下の「フェーズ5 A-1〜A-4」「フェーズ5 A-5〜A-9」と部品表）。B、C はまだ入れていない。ここには準備（1〜8）の記録も残す。
 
 ### 準備でやったこと
 
@@ -1033,7 +1033,7 @@ SAME
    使う前提で、静的検査は「19件が既定オフのまま」「`runsRust` を付けたら `recordFallback` も必要」を準備した
    （まだどの部品も `runsRust` にはつないでいない）。
 
-### フェーズ5の部品（2026-12-29 A-1〜A-4 終了時）
+### フェーズ5の部品（2026-12-29 A-1〜A-9 終了時）
 
 | 部品 | 状態 |
 |---|---|
@@ -1041,11 +1041,15 @@ SAME
 | A-2 `modelNames` | 実装済み・`rustByDefault` 有効。TalkCompare `text` 3000シード `SAME`（rust 12000、fallback 0）。わざと入れた M の倍率変更は326件の違いで検出 |
 | A-3 `feelingTokens` | 実装済み・`rustByDefault` 有効。TalkCompare `text` 3000シード `SAME`（rust 14456、fallback 0）。わざと入れた byte 名の16進小文字化は4649件の違いで検出。モデル本体は Swift のまま |
 | A-4 `agentRouting` | 実装済み・`rustByDefault` 有効。TalkCompare `text` 3000シード `SAME`（rust 3000、fallback 0）。わざと入れた書記素境界チェック除去は2件の違いで検出 |
-| A-5 `desktopPreferences`、A-6 `replyParse`、A-7 `sentenceStream`、A-8 `speechSegments`、A-9 `aiAlignment` | 未実装（`CoreModule` の枠のみ、既定オフ） |
-| B-1 `packageCheck`、B-2 `zipExtract`、B-3 `installFlow`、B-4 `inAppRecords`、B-5 `installLayout`、B-6 `modelFiles` | 未実装（同上） |
+| A-5 `desktopPreferences` | 実装済み・`rustByDefault` 有効。TalkCompare `text` seeds 4000..<7000 `SAME`（rust 1491、fallback 0）。わざと書くキーを `naturalFaceMotion2` から変更は590件の違いで検出 |
+| A-6 `replyParse` | 実装済み・`rustByDefault` 有効。TalkCompare `text` seeds 7000..<10000 `SAME`（rust 3000、fallback 0）。response の点数を100から50に変更は2件の違いで検出 |
+| A-7 `sentenceStream` | 実装済み・`rustByDefault` 有効。TalkCompare `text` seeds 10000..<13000 `SAME`（rust 54086、fallback 0）。終わり `。` を外す変更は520件の違いで検出 |
+| A-8 `speechSegments` | 実装済み・`rustByDefault` 有効。TalkCompare `text` seeds 13000..<16000 `SAME`（rust 30000、fallback 0）。読む行の上限22を21に変更は1件の違いで検出（専用テストでも確認） |
+| A-9 `aiAlignment` | 実装済み・`rustByDefault` 有効。TalkCompare `text` seeds 16000..<19000 `SAME`（rust 4576、fallback 0）。説明の上限600を100に変更は1315件の違いで検出。600→599は30,000比較では出なかったが、599/600/601の専用境界テストで確認 |
+| B-1 `packageCheck`、B-2 `zipExtract`、B-3 `installFlow`、B-4 `inAppRecords`、B-5 `installLayout`、B-6 `modelFiles` | 未実装（`CoreModule` の枠のみ、既定オフ） |
 | C-1 `localChat`、C-2 `neuralSpeech`、C-3 `claudeBridge`、C-4 `codexServer` | 未実装（同上） |
 
-`rustByDefault` は40件から **44件** になった（A-1〜A-4 を追加、残り15件は既定オフ）。
+`rustByDefault` は **49件**（フェーズ4の40件＋A-1〜A-9、残り10件は既定オフ）。
 
 ### フェーズ5 A-1〜A-4（2026-12-29）
 
@@ -1090,20 +1094,20 @@ Debug では `RustPhase5TestHooks.failNext(_:after:)` で何回目の受け渡�
 `castor_conversation_result_free(blob, blob_length)` で解放する。失敗時は出力に触らない。
 C ABI の追加だけで既存の形は変えていないため、ABI は **18 のまま**。
 
-### テスト件数（A-1〜A-4 終了時、2026-12-29）
+### テスト件数（A-1〜A-9 終了時、2026-12-29）
 
 | 対象 | 結果 |
 |---|---|
-| Rust `cargo test --offline --workspace` | 209 passed（ffi 48、format 52、conversation 32、install 2、gif 3、infer 31、motion 7、player 17、raster 7、rig 10） |
-| CastorCore Debug | `=0` 172 passed、`=1` 190 passed（macOS の全スカラー表テストを含む） |
-| CastorCore Release | `=1` 186 passed（Debug 専用フックテストを除く） |
+| Rust `cargo test --offline --workspace` | 244 passed（ffi 53、format 52、conversation 62、install 2、gif 3、infer 31、motion 7、player 17、raster 7、rig 10） |
+| CastorCore Debug | `=0` 172 passed、`=1` 201 passed（macOS の全スカラー表テストを含む） |
+| CastorCore Release | `=1` 194 passed（Debug 専用フックテストを除く） |
 | Arils Debug | `=0` 357 passed、`=1` 467 passed |
 | Arils Release | `=1` 426 passed（Debug 専用フックテストを除く） |
-| CastorDesktop Debug | `=0` 112 passed、`=1` 162 passed |
-| CastorDesktop Release | `=1` 151 passed |
+| CastorDesktop Debug | `=0` 117 passed、`=1` 171 passed |
+| CastorDesktop Release | `=1` 158 passed |
 | Python 4 本 | 88 run / 83 passed / 5 skipped（core 32、distribution 40 中 5 skipped、bridge 6、windows neural 10） |
-| Mac アプリ | 今回は再実行していない（準備時の記録: Xcode Debug（arm64、`CastorTests` のみ、UI テストなし）Rust あり/なし 49 passed） |
-| TalkCompare | Release `-DCASTOR_RUST_COMPARE` 成功。A-1〜A-4 はそれぞれ `text` 3000シードで `SAME`、fallback 0（上の部品行の rust 回数）。`all` と30,000シードの最終比較はまだ |
+| Mac アプリ | Xcode Release（arm64、`CODE_SIGNING_ALLOWED=NO`、Rust あり）ビルド成功。`Castor.app/Contents/MacOS/Castor` は 23,538,840 bytes、`nm -gU` の `_castor_*` は 181 個で、新しい `_castor_conversation_*` を含む。配布時と同じ `strip -S -x` 後のコピーに `/Users/` のパスなし。Xcode Debug `CastorTests` のみ（UI テストなし、Rust あり）を `xcresulttool` で 49 passed / 0 failed（`totalTestCount` 49） |
+| TalkCompare | Release `-DCASTOR_RUST_COMPARE` 成功。部品ごとの3,000シードと A 終了ゲートの30,000シードは下記のとおりすべて `SAME`、fallback 0 |
 
 大きさ（Release arm64、`swift build -c release` / Xcode Release、Rust あり、変更前 a9af29a と同じ方法で計測）:
 
@@ -1117,22 +1121,83 @@ Rust が1つも入っていなかった。変更後は指示どおり `CastorCor
 Xcode のリンクで Rust 静的ライブラリのオブジェクトが残る（`nm -gU` の `castor_*` は 542、`__TEXT` が約 +1.97MB）。
 `CastorNeuralTTS` は 1MB 未満（`castor_*` 3個）で、どちらも動作は確認していない（起動・画面は未確認）。
 
+### フェーズ5 A-5〜A-9 と A 終了ゲート（2026-12-29）
+
+A-5〜A-9 も A-1〜A-4 と同じく、Rust の失敗・panic・上限超過・確保失敗は公開入口の中で1回だけ
+`recordFallback` して Swift で最初からやり直し、成功は1回だけ `recordRust` する。Swift も断る入力
+（壊れた設定・範囲外・不正な応答など）は Rust が結果または `MALFORMED` を返し、Swift と同じエラーを
+投げて fallback に数えない。Debug では `RustPhase5TestHooks.failNext(_:after:)` で失敗させる。ABI は
+追加のみで既存の形を変えていないため **18 のまま**（`castor_conversation.h` の関数と blob を追加）。
+
+- **A-5 `desktopPreferences`** (`castor-conversation/src/desktop_preferences.rs`): 共通 JSON リーダーで
+  `DesktopPreferences` の `decodeIfPresent` と同じく null・欠落を Swift の既定に任せ、明示された項目だけを
+  正規化した名前順 JSON にする。`naturalFaceMotion2` のキーは変えない。範囲（`scale` 0.5...3、
+  `petOpacity` 0.2...1、`neuralSpeed` 0.5...2）と URL（LM Studio/Ollama/Neural は loopback、Codex は ws/wss、
+  Claude は http/https の loopback と `/` まで）を Swift と同じく調べ、性格 8,000・指示 4,000・モデル 1,024・
+  声 256・言語 32 はすべて Swift Character で数える。C ABI は `castor_conversation_preferences_read` と
+  `_write`（`CPRF` v1: u32 json_length + UTF-8 JSON）。Swift は `DesktopPreferenceStore.load(backend:)` /
+  `save(_:backend:)` で、`PreferenceHistory/` への退避と `atomic` 書き込みは従来どおり Swift が行う。
+- **A-6 `replyParse`** (`castor-conversation/src/reply_parse.rs`): 最初に全体を JSON として読み、だめなら
+  Swift `Character` 単位で `{`..`}` の候補を順に試す。点数は response 100・message 90・motion_state 10・
+  tts 5 で、同じ点数は先の候補を残す（`>`）。`tts` の中は項目ごとに読むので壊れた項目があっても他は残り、
+  `tts` の外の形が違えばその JSON 全体を捨てる。`trimmingCharacters`・小文字化・clamp は Swift の
+  min/max（-0.0 と 0.0 の順序を含む）に合わせる。C ABI は `castor_conversation_reply_parse`（`CRPY` v1:
+  motion, emotion, intensity bits, speaking_rate bits, note_present, text/note 長と UTF-8）。数値の厳しさで
+  `MALFORMED` のときは Swift の decoder に戻し、fallback に数えない。
+- **A-7 `sentenceStream`** (`castor-conversation/src/sentence_stream.rs`): 途中の状態を 1 つの
+  `CastorConversationHandle`（`castor_conversation_sentence_stream_create/append/flush`、panic で poison）に持つ。
+  `.` `!` `?` `。` `！` `？`、閉じ記号の取り込み、数字の後・バッファ末尾の `.` を保留する規則、
+  `Character.isLetter/isNumber` と `trimmingCharacters` は Swift と同じ。blob は `CSST` v1（件数・残り長・
+  各文の長さ+UTF-8・残りテキスト）と `CSFL` v1（present・長さ・残り）。Swift は受け取った差分と flush の列を
+  保持し、Rust 失敗時は最初から Swift で流し直して、既に返した文の数だけ飛ばす。最初・途中・最後・flush の
+  失敗で重複も欠落も無いことをテストした。
+- **A-8 `speechSegments`** (`castor-conversation/src/speech_segments.rs`): 文字数はすべて Swift Character
+  （14/18、16/22、400）。改行・空白の正規化、文の分割、長い文の自然な区切り（優先記号・空白・日本語の
+  助詞）、最初の1回だけの短縮、`neuralJoin` と 400 文字の結合を移植した。Swift の `Set<Character>` は
+  正準等価なので U+037E（`;` と同じ）や分解された が/で も区切りとして扱い、
+  `CharacterSet(charactersIn: "…")` は範囲ではなく文字列の文字そのもの（`-` を含む）だけを含む癖も再現した。
+  C ABI は `castor_conversation_speech_segments` / `_spoken` / `_neural` / `_neural_join` /
+  `reader_layout` / `reader_current_line`（`CSEG`・`CSJN`・`CLAY` v1）。Swift の `PetSpeechSegmenter` と
+  `PetReaderLines` の各入口に `backend:` を足した。
+- **A-9 `aiAlignment`** (`castor-conversation/src/ai_alignment.rs`): 応答は 65,536 バイトまで（超えたら
+  `invalidResponse`、4 MiB 超は Rust の上限で fallback）。空白で trim した全体を最初の候補にし、続けて
+  `{`..`}` の候補を読み、最初に形が合った JSON だけを使う。操作名、正規化値の 0...1・幅高さ>0・
+  1.000001 の許容、画像内・2 画素以上の枠、頭の中（半開区間）に目と口の中心、目の左右、口が目より下、
+  説明は trim 後 600 Character、を Swift と同じ順で調べる。`requestMarkdown` はテンプレート・
+  `[.prettyPrinted, .sortedKeys]` の JSON・Swift の Float 表記まで Rust で作る。C ABI は
+  `castor_conversation_ai_alignment_parse` / `_validate` / `_request`（`CAIA`・`CAIV`・`CAIM` v1）。
+  Swift の `ArilsAIAdjustmentParser.parse/validate/requestMarkdown` に `backend:` を足した。
+
+#### A 終了ゲートの結果
+
+- `phase5_compare.py text --first 50000 --seeds 30000`（9部品すべて、529,996 結果）: `SAME`、全 fallback 0。
+  rust 回数は waveDecode 13782、modelNames 120000、feelingTokens 144067、agentRouting 30000、
+  desktopPreferences 14323、replyParse 30000、sentenceStream 544806、speechSegments 300000、aiAlignment 45506。
+- 89 出力比較: 通常 Release（`CASTOR_RUST_CORE=1`、既定49部品、`-DCASTOR_RUST_COMPARE` なし）の
+  `pet-rig`・`pet-snapshot`・`arils-motion-eval` を保存済み `baseline-bin` の全オフと
+  `rust-module-compare.py --jobs 2 --modules default --baseline-bin-dir <baseline-bin>` で比較し、
+  `default: same; activity={}`、`report.json` の `differences = []`。
+- Mac アプリの Debug `CastorTests` は Rust ありで 49 passed / 0 failed（UI テストは未実行）、
+  Release（arm64、Rust あり）ビルド成功（上表）。
+
 ### 未確認・注意
 
-- A-5〜A-9・B・C の部品と比較はまだ無い。`rustByDefault` は44件（うち A-1〜A-4）。
+- B・C の部品と比較はまだ無い。`rustByDefault` は49件（うち A-1〜A-9）、残り10件は既定オフ。
 - Linux の `ArilsCore` / `CastorCore` ビルドは未確認（Linux は今回動かせる環境ではない）。
-- Windows CI・Windows 実機、Mac 画面での目視、Intel Mac、Xcode の UI テストは未確認。Mac アプリのテストも
-  A-1〜A-4 では再実行していない。
-- `CastorAgentLauncher` の大きさ増加（上記は準備時の計測）は報告事項。A-1〜A-4 後の実行ファイルの大きさと
-  ピークメモリは未計測。`FeelingTokenizer` は Rust ハンドルと並べて元の JSON データを遅延 fallback 用に保持する。
+- Windows CI・Windows 実機、Mac 画面での目視、Intel Mac、Xcode の UI テストは未確認。
+- `CastorAgentLauncher` の大きさ増加（上記は準備時の計測）は報告事項。A-1〜A-9 後の実行ファイルの大きさと
+  ピークメモリは未計測（Mac アプリ Release バイナリは上記のとおり）。`FeelingTokenizer` は Rust ハンドルと
+  並べて元の JSON データを遅延 fallback 用に保持する。
 - `PackageZIP.extract` はまだ無いため、`TalkCompare` を `-DCASTOR_PHASE5_EXTRACT` 付きでビルドすることはできない。
 - 共通 JSON リーダーは知らないキーの範囲外の数を Swift より厳しく断る（上記の決定）。既存の
   `castor-format` の保存ペット読み取りは `serde` のままで、フェーズ5の新しいモジュールは共通リーダーを使う。
 - A-2 の正準等価・部分一致の表は Unicode 15.1.0 から生成した。より新しい文字の分解だけは Swift の
   Foundation と差がありうる（準備の文字表と同じ許容範囲）。A-3 の空白保護表はこの Mac の Swift Foundation で
   実測した2237スカラー（384範囲）で、Windows Foundation での同じ境界挙動は未確認。
-- `--check-tool` は準備時に text/install/local で `SAME`。今回の A-1〜A-4 は `phase5_compare.py text` の
-  3000シードを部品ごとに実行し、すべて `SAME`（fallback 0）。`all` と30,000シードの最終ゲートは未実行。
+- 会話の通常入力上限は 4 MiB（`tokenizer.json` は 64 MiB）。A-9 の応答は 65,536 バイトまで、説明は
+  600 Character まで。A-7 は1回の差分 4 MiB まで（残りテキスト全体の合計上限は別に設けていない）。
+- `--check-tool` は準備時に text/install/local で `SAME`。A の部品ごとの3,000シードと A 終了の30,000シードは
+  すべて `SAME`（fallback 0）。`all` は C の終わりに実行する。
 - CastorCore Debug `=0` の1回目に既存の `cherryConnectionUsesEnergyMappingWhenSpeechEnergyIsSupplied` が
   0.000847 の差で落ち、再実行で通った（今回の変更と無関係な既存の揺れ）。
 
