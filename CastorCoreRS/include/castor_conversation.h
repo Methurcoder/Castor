@@ -85,6 +85,17 @@ int32_t castor_conversation_feeling_encode(CastorConversationHandle *handle,
 int32_t castor_conversation_agent_routing(const uint8_t *data, size_t data_length,
                                           uint8_t **out_blob, size_t *out_length);
 
+/* Desktop preferences result, magic "CPRF", version 1: u32 json_length, then
+   UTF-8 canonical preferences JSON (explicit fields only, sorted keys). The
+   `_read` entry parses one Preferences.json document; `_write` validates and
+   canonicalizes preferences JSON supplied for saving. Malformed JSON, wrong
+   field types or out-of-range/invalid values return MALFORMED (Swift retries
+   its own decoder/validator without counting a fallback). */
+int32_t castor_conversation_preferences_read(const uint8_t *data, size_t data_length,
+                                             uint8_t **out_blob, size_t *out_length);
+int32_t castor_conversation_preferences_write(const uint8_t *data, size_t data_length,
+                                              uint8_t **out_blob, size_t *out_length);
+
 /// Releases a blob returned by a `castor_conversation_*` kernel.
 void castor_conversation_result_free(uint8_t *blob, size_t blob_length);
 

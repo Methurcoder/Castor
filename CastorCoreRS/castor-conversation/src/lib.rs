@@ -11,6 +11,7 @@ pub mod agent_routing;
 mod canonical;
 mod canonical_tables;
 mod space_tables;
+pub mod desktop_preferences;
 pub mod feeling;
 pub mod limits;
 pub mod model_names;

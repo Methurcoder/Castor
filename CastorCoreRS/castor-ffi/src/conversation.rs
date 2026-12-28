@@ -10,6 +10,7 @@ use std::slice;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use castor_conversation::agent_routing::prompt_needs_external_agent;
+use castor_conversation::desktop_preferences::{read_preferences, write_preferences};
 use castor_conversation::feeling::FeelingTokenizer;
 use castor_conversation::limits::{self, ConversationError};
 use castor_conversation::model_names::parameter_scale_text;
@@ -26,6 +27,7 @@ const WAVE_RESULT_VERSION: u32 = 1;
 const MODEL_SCALE_RESULT_VERSION: u32 = 1;
 const TOKEN_RESULT_VERSION: u32 = 1;
 const ROUTING_RESULT_VERSION: u32 = 1;
+const PREFERENCES_RESULT_VERSION: u32 = 1;
 
 /// Reusable conversation/settings state. The poison flag is set when an FFI
 /// call on this handle panics; afterwards only destruction is allowed.
@@ -181,6 +183,19 @@ fn routing_blob(needs_external: bool) -> Result<Vec<u8>, ConversationError> {
     bytes.extend_from_slice(b"CAGT");
     bytes.extend_from_slice(&ROUTING_RESULT_VERSION.to_le_bytes());
     bytes.extend_from_slice(&(if needs_external { 1u32 } else { 0u32 }).to_le_bytes());
+    Ok(bytes)
+}
+
+fn preferences_blob(json: &str) -> Result<Vec<u8>, ConversationError> {
+    let length = u32::try_from(json.len()).map_err(|_| ConversationError::Limit("preferences"))?;
+    let total = 12usize
+        .checked_add(json.len())
+        .ok_or(ConversationError::InvalidArgument)?;
+    let mut bytes = allocate_blob(total)?;
+    bytes.extend_from_slice(b"CPRF");
+    bytes.extend_from_slice(&PREFERENCES_RESULT_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&length.to_le_bytes());
+    bytes.extend_from_slice(json.as_bytes());
     Ok(bytes)
 }
 
@@ -375,6 +390,54 @@ crate::castor_ffi! {
             Err(error) => return kernel_status_for(error),
         };
         let blob = match prompt_needs_external_agent(text).and_then(routing_blob) {
+            Ok(blob) => blob,
+            Err(error) => return kernel_status_for(error),
+        };
+        write_blob(blob, out_blob, out_length)
+    }
+}
+
+crate::castor_ffi! {
+    /// Reads, validates and canonicalizes one desktop preferences document
+    /// (at most 4 MiB) into a `CPRF` JSON result blob.
+    fn castor_conversation_preferences_read(
+        data: *const u8,
+        data_length: usize,
+        out_blob: *mut *mut u8,
+        out_length: *mut usize,
+    ) -> i32 {
+        if data.is_null() || out_blob.is_null() || out_length.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        if let Err(error) = limits::check_input_len(data_length) {
+            return kernel_status_for(error);
+        }
+        let input = slice::from_raw_parts(data, data_length);
+        let blob = match read_preferences(input).and_then(|json| preferences_blob(&json)) {
+            Ok(blob) => blob,
+            Err(error) => return kernel_status_for(error),
+        };
+        write_blob(blob, out_blob, out_length)
+    }
+}
+
+crate::castor_ffi! {
+    /// Validates and canonicalizes preferences supplied for saving (at most
+    /// 4 MiB) into a `CPRF` JSON result blob.
+    fn castor_conversation_preferences_write(
+        data: *const u8,
+        data_length: usize,
+        out_blob: *mut *mut u8,
+        out_length: *mut usize,
+    ) -> i32 {
+        if data.is_null() || out_blob.is_null() || out_length.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        if let Err(error) = limits::check_input_len(data_length) {
+            return kernel_status_for(error);
+        }
+        let input = slice::from_raw_parts(data, data_length);
+        let blob = match write_preferences(input).and_then(|json| preferences_blob(&json)) {
             Ok(blob) => blob,
             Err(error) => return kernel_status_for(error),
         };

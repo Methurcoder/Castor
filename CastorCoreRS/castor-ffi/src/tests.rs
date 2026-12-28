@@ -5450,3 +5450,68 @@ fn conversation_agent_routing_statuses_and_blob_layout() {
         CASTOR_INVALID_ARGUMENT
     );
 }
+
+#[test]
+fn conversation_preferences_read_write_blob_and_errors() {
+    let input = br#"{"personality":"hello","naturalFaceMotion2":false,"scale":1.5,"unknown":1}"#;
+    for write in [false, true] {
+        let mut blob: *mut u8 = std::ptr::null_mut();
+        let mut length = 0usize;
+        let status = unsafe {
+            if write {
+                conversation::castor_conversation_preferences_write(
+                    input.as_ptr(), input.len(), &mut blob, &mut length)
+            } else {
+                conversation::castor_conversation_preferences_read(
+                    input.as_ptr(), input.len(), &mut blob, &mut length)
+            }
+        };
+        assert_eq!(status, CASTOR_OK);
+        let bytes = unsafe { std::slice::from_raw_parts(blob, length) };
+        assert_eq!(&bytes[0..4], b"CPRF");
+        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 1);
+        let json_length = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+        assert_eq!(json_length + 12, length);
+        let json = std::str::from_utf8(&bytes[12..]).unwrap();
+        assert!(json.contains(r#""naturalFaceMotion2":false"#));
+        assert!(!json.contains("naturalFaceMotion\""));
+        assert!(!json.contains("unknown"));
+        unsafe { conversation::castor_conversation_result_free(blob, length) };
+    }
+
+    let bad = br#"{"scale":9}"#;
+    let mut untouched_blob = 0x1 as *mut u8;
+    let mut untouched_length = 999usize;
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_preferences_read(
+                bad.as_ptr(), bad.len(), &mut untouched_blob, &mut untouched_length)
+        },
+        conversation::CASTOR_CONVERSATION_MALFORMED
+    );
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_preferences_write(
+                bad.as_ptr(), bad.len(), &mut untouched_blob, &mut untouched_length)
+        },
+        conversation::CASTOR_CONVERSATION_MALFORMED
+    );
+    assert_eq!(untouched_blob as usize, 0x1);
+    assert_eq!(untouched_length, 999);
+
+    let huge = vec![b' '; 4 * 1024 * 1024 + 1];
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_preferences_read(
+                huge.as_ptr(), huge.len(), &mut untouched_blob, &mut untouched_length)
+        },
+        conversation::CASTOR_CONVERSATION_LIMIT
+    );
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_preferences_read(
+                std::ptr::null(), 0, &mut untouched_blob, &mut untouched_length)
+        },
+        CASTOR_INVALID_ARGUMENT
+    );
+}

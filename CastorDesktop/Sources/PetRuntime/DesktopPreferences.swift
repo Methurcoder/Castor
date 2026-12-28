@@ -1,6 +1,10 @@
+import ArilsCore
 import ArilsPlayer
 import CastorCore
 import Foundation
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
 
 /// Desktop settings are separate from versioned app files. Old Mac keys and
 /// existing pet archives are retained; this DTO is the Windows host's store.
@@ -145,8 +149,34 @@ public struct DesktopPreferenceStore {
     public let root: URL
     public init(root: URL) { self.root = root }
     private var file: URL { root.appendingPathComponent("Preferences.json") }
-    public func load() throws -> DesktopPreferences {
+    public func load(backend: CoreBackend = .automatic) throws -> DesktopPreferences {
         guard FileManager.default.fileExists(atPath: file.path) else { return DesktopPreferences() }
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.desktopPreferences) {
+            if rustPhase5ShouldFail(.desktopPreferences) {
+                RustCoreActivity.recordFallback(.desktopPreferences)
+            } else {
+                let data = try Data(contentsOf: file)
+                switch Self.rustPreferences(data, write: false) {
+                case .success(let canonical):
+                    if let preferences = try? JSONDecoder().decode(DesktopPreferences.self, from: canonical) {
+                        RustCoreActivity.recordRust(.desktopPreferences)
+                        return preferences
+                    }
+                    RustCoreActivity.recordFallback(.desktopPreferences)
+                case .malformed:
+                    // Corrupt or out-of-range file: retry Swift without counting
+                    // a fallback so the thrown Swift error stays the same.
+                    break
+                case .failed:
+                    RustCoreActivity.recordFallback(.desktopPreferences)
+                }
+            }
+        }
+        #endif
+        return try swiftLoad()
+    }
+    private func swiftLoad() throws -> DesktopPreferences {
         let preferences = try JSONDecoder().decode(DesktopPreferences.self, from: Data(contentsOf: file))
         try validate(preferences)
         return preferences
@@ -166,9 +196,44 @@ public struct DesktopPreferenceStore {
         guard CodexAppServerSession.isAllowedServerURL(preferences.codexEndpoint),
               ClaudeCodeBridgeSession.isAllowedBridgeURL(preferences.claudeEndpoint) else { throw StoreError.invalidPreferences }
     }
-    public func save(_ preferences: DesktopPreferences) throws {
+    public func save(_ preferences: DesktopPreferences, backend: CoreBackend = .automatic) throws {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.desktopPreferences) {
+            if rustPhase5ShouldFail(.desktopPreferences) {
+                RustCoreActivity.recordFallback(.desktopPreferences)
+            } else {
+                let encoded: Data
+                do {
+                    encoded = try JSONEncoder().encode(preferences)
+                } catch {
+                    // JSONEncoder rejects non-finite numbers; Swift validation
+                    // reports them as invalidPreferences before encoding.
+                    throw StoreError.invalidPreferences
+                }
+                switch Self.rustPreferences(encoded, write: true) {
+                case .success(let canonical):
+                    RustCoreActivity.recordRust(.desktopPreferences)
+                    try saveEncoded(canonical)
+                    return
+                case .malformed:
+                    // Invalid preferences: retry the Swift save without counting
+                    // a fallback; it throws StoreError.invalidPreferences and
+                    // leaves the original file untouched.
+                    break
+                case .failed:
+                    RustCoreActivity.recordFallback(.desktopPreferences)
+                }
+            }
+        }
+        #endif
+        try swiftSave(preferences)
+    }
+    private func swiftSave(_ preferences: DesktopPreferences) throws {
         try validate(preferences)
         let data = try JSONEncoder().encode(preferences)
+        try saveEncoded(data)
+    }
+    private func saveEncoded(_ data: Data) throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         if FileManager.default.fileExists(atPath: file.path) {
             let backups = root.appendingPathComponent("PreferenceHistory", isDirectory: true)
@@ -177,6 +242,47 @@ public struct DesktopPreferenceStore {
         }
         try data.write(to: file, options: .atomic)
     }
+    #if CASTOR_RUST_CORE
+    private enum RustPreferencesResult {
+        case success(Data)
+        case malformed
+        case failed
+    }
+    private static func rustPreferences(_ data: Data, write: Bool) -> RustPreferencesResult {
+        var pointer: UnsafeMutablePointer<UInt8>?
+        var length = 0
+        let status: Int32 = data.withUnsafeBytes { raw in
+            if let base = raw.bindMemory(to: UInt8.self).baseAddress {
+                return write
+                    ? castor_conversation_preferences_write(base, raw.count, &pointer, &length)
+                    : castor_conversation_preferences_read(base, raw.count, &pointer, &length)
+            }
+            var dummy: UInt8 = 0
+            return withUnsafePointer(to: &dummy) {
+                write
+                    ? castor_conversation_preferences_write($0, 0, &pointer, &length)
+                    : castor_conversation_preferences_read($0, 0, &pointer, &length)
+            }
+        }
+        if status == Int32(CASTOR_CONVERSATION_MALFORMED) { return .malformed }
+        guard status == Int32(CASTOR_CONVERSATION_OK), let pointer, length >= 12 else {
+            return .failed
+        }
+        defer { castor_conversation_result_free(pointer, length) }
+        let blob = UnsafeRawBufferPointer(start: pointer, count: length)
+        func u32(_ offset: Int) -> UInt32 {
+            UInt32(blob[offset]) | UInt32(blob[offset + 1]) << 8
+                | UInt32(blob[offset + 2]) << 16 | UInt32(blob[offset + 3]) << 24
+        }
+        guard blob[0] == 0x43, blob[1] == 0x50, blob[2] == 0x52, blob[3] == 0x46,
+              u32(4) == 1 else { return .failed }
+        let jsonLength = Int(u32(8))
+        guard jsonLength == length - 12 else { return .failed }
+        let bytes = UnsafeRawBufferPointer(rebasing: blob[12..<length])
+        guard String(bytes: bytes, encoding: .utf8) != nil else { return .failed }
+        return .success(Data(bytes))
+    }
+    #endif
     public enum StoreError: LocalizedError {
         case invalidPreferences
         public var errorDescription: String? { "表示設定・性格の長さを確認してください。既存の設定は保持しています。" }

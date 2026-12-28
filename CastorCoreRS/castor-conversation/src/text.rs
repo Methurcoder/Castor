@@ -51,6 +51,86 @@ pub fn is_whitespace_and_newline(character: char) -> bool {
     in_ranges(&TRIMMED, character as u32)
 }
 
+/// Swift `Character.isWhitespace`: the first scalar of a grapheme belongs to
+/// Unicode `White_Space` (unlike `CharacterSet.whitespacesAndNewlines`, this
+/// excludes U+200B).
+pub fn is_swift_whitespace_scalar(character: char) -> bool {
+    matches!(
+        character as u32,
+        0x0009..=0x000D
+            | 0x0020
+            | 0x0085
+            | 0x00A0
+            | 0x1680
+            | 0x2000..=0x200A
+            | 0x2028
+            | 0x2029
+            | 0x202F
+            | 0x205F
+            | 0x3000
+    )
+}
+
+/// Swift `Character.isWhitespace` on one grapheme cluster (first-scalar rule).
+pub fn is_swift_whitespace(grapheme: &str) -> bool {
+    first_scalar(grapheme).map(is_swift_whitespace_scalar).unwrap_or(false)
+}
+
+/// Swift `trimmingCharacters(in: .whitespacesAndNewlines)`: strips scalars in
+/// the generated `TRIMMED` table (which includes U+200B) from both ends.
+pub fn trim_swift_whitespace_and_newlines(text: &str) -> &str {
+    let mut start = 0usize;
+    let mut end = text.len();
+    for (index, character) in text.char_indices() {
+        if is_whitespace_and_newline(character) {
+            start = index + character.len_utf8();
+        } else {
+            break;
+        }
+    }
+    for (index, character) in text.char_indices().rev() {
+        if index < start {
+            break;
+        }
+        if is_whitespace_and_newline(character) {
+            end = index;
+        } else {
+            break;
+        }
+    }
+    if start >= end {
+        ""
+    } else {
+        &text[start..end]
+    }
+}
+
+/// Swift `Character.isASCII`: every scalar in the grapheme is ASCII.
+pub fn is_swift_ascii(text: &str) -> bool {
+    text.is_ascii()
+}
+
+/// Whether `grapheme` equals `target` under Swift `Character`/`String`
+/// comparison (Unicode canonical equivalence). Both operands are grapheme
+/// clusters; comparing their NFD forms matches Swift for common text.
+pub fn swift_character_equals(grapheme: &str, target: &str) -> bool {
+    if grapheme == target {
+        return true;
+    }
+    if grapheme.is_ascii() || target.is_ascii() {
+        // ASCII graphemes only equal ASCII strings without extra scalars.
+        return false;
+    }
+    let mut left = String::new();
+    let mut right = String::new();
+    if crate::canonical::normalize_nfd_into(grapheme, &mut left).is_err()
+        || crate::canonical::normalize_nfd_into(target, &mut right).is_err()
+    {
+        return false;
+    }
+    left == right
+}
+
 /// The first Unicode scalar of a Swift `Character`/grapheme cluster.
 /// Classification helpers take this scalar so combining marks inside one
 /// grapheme never split the character.
