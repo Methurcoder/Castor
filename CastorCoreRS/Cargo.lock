@@ -29,9 +29,11 @@ dependencies = [
 name = "castor-ffi"
 version = "0.2.0"
 dependencies = [
+ "castor-conversation",
  "castor-format",
  "castor-gif",
  "castor-infer",
+ "castor-install",
  "castor-motion",
  "castor-player",
  "castor-raster",
