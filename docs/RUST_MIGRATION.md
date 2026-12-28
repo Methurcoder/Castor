@@ -622,7 +622,7 @@ RigCompare 500シード（10 cutouts）で対象行はすべて `different=0 / n
 | Arils | 352 passed | **429 passed（known issues 0）** |
 | CastorCore | 168 passed | 168 passed |
 | CastorDesktop | 111 passed | 145 passed |
-| Mac アプリ `CastorTests` | — | 53 passed |
+| Mac アプリ `CastorTests` | — | 49 passed |
 | Rust `cargo test --offline --workspace` | — | **105 passed**（ffi 26、format 37、gif 3、motion 7、player 17、raster 7、rig 8） |
 | Python 4本 | 82 run / 77 passed / 5 skipped（core 26） | 同左 |
 
@@ -830,9 +830,9 @@ SAME
 | CastorDesktop Release（`-Xswiftc -enable-testing`） | `=1` 148 passed、`=0` 111 passed |
 | CastorCore Debug | `=1` 168 passed、`=0` 168 passed |
 | Python 4 本 | 82 run / 77 passed / 5 skipped（core 26、distribution 40 中 5 skipped、bridge 6、windows neural 10） |
-| Mac アプリ | Xcode Release（arm64、`CODE_SIGNING_ALLOWED=NO`）ビルド成功。`Castor.app/Contents/MacOS/Castor` は 20,857,896 bytes、`nm -gU` の `_castor_*` は 143 個で、`_castor_infer_part_repair_straight`・`_castor_infer_part_repair_repaired`・`_castor_infer_part_depth_begin`・`_castor_infer_part_depth_write_input`・`_castor_infer_part_depth_finish` を含む。配布時と同じ `strip -S -x` 後のコピーに `/Users/` のパスなし。`xcodebuild test -only-testing:CastorTests` 成功（48 テストケース passed、0 failed） |
+| Mac アプリ | Xcode Release（arm64、`CODE_SIGNING_ALLOWED=NO`）ビルド成功。`Castor.app/Contents/MacOS/Castor` は 20,857,896 bytes、`nm -gU` の `_castor_*` は 143 個で、`_castor_infer_part_repair_straight`・`_castor_infer_part_repair_repaired`・`_castor_infer_part_depth_begin`・`_castor_infer_part_depth_write_input`・`_castor_infer_part_depth_finish` を含む。配布時と同じ `strip -S -x` 後のコピーに `/Users/` のパスなし。`CastorTests` は `xcodebuild test -only-testing:CastorTests -resultBundlePath ...` の `xcrun xcresulttool get test-results summary` で 49 passed / 0 failed（`totalTestCount` 49）を確認した（UI テストは未実行）。 |
 
-`CASTOR_RUST_CORE=1` の Arils・CastorDesktop 全ターゲットの Release ビルドも成功。手元の引き渡し表の Mac アプリ 53 件とは数え方が違い、今回は `CastorTests` の 48 テストケースだけを実行した（UI テストは未実行）。
+`CASTOR_RUST_CORE=1` の Arils・CastorDesktop 全ターゲットの Release ビルドも成功。Mac アプリの `@Test` は 49 件で、`CastorTests` だけを実行した（UI テストは未実行）。
 
 6. 後片付け: 作業場所は clean。ステージ済みヘッダーと `libcastor_core.a` は ABI 16 の最終版。一時フォルダー・ビルド用フォルダー・`infer_real.py` の作業フォルダーとモデルへのリンクは削除済み。
 - 未確認: C（`partParallax`）は未実装。Windows 実機・Windows CI（push なし）、Mac 画面での目視、Intel Mac は今回確認していない。
@@ -913,13 +913,13 @@ SAME
 | 対象 | 結果 |
 |---|---|
 | Rust `cargo test --offline --workspace` | 153 passed（ffi 41、format 37、gif 3、infer 31、motion 7、player 17、raster 7、rig 10） |
-| Arils Debug | `CASTOR_RUST_CORE=1` 462 passed（37+5+241+58+86+9+26）、`=0` 353 passed（37+3+177+31+75+6+24） |
+| Arils Debug | `CASTOR_RUST_CORE=1` 463 passed（37+5+241+59+86+9+26）、`=0` 353 passed（37+3+177+31+75+6+24） |
 | Arils Release（`-c release -Xswiftc -enable-testing`） | `=1` 425 passed（37+4+222+47+83+7+25）、`=0` 352 passed（37+3+177+31+75+6+23） |
 | CastorDesktop Debug | `=1` 161 passed、`=0` 111 passed |
 | CastorDesktop Release（`-Xswiftc -enable-testing`） | `=1` 150 passed、`=0` 111 passed |
 | CastorCore Debug / Release | `=1` / `=0` とも 168 passed（Debug・Release 各） |
-| Python 4 本 | 82 run / 77 passed / 5 skipped（core 26、distribution 40 中 5 skipped、bridge 6、windows neural 10） |
-| Mac アプリ | Xcode Release（arm64、`CODE_SIGNING_ALLOWED=NO`）ビルド成功。`Castor.app/Contents/MacOS/Castor` は 21,036,952 bytes、`nm -gU` の `_castor_*` は 153 個（`_castor_infer_*` 48 個、新しい `_castor_infer_part_parallax_*` 10 個を含む）。配布時と同じ `strip -S -x` 後のコピーに `/Users/` のパスなし。`xcodebuild test -only-testing:CastorTests` 成功（48 テストケース passed、0 failed。ソースの `@Test` は 49 件で、引き渡し表の 53 件とは数え方が違う。B 終了ゲートと同じく `CastorTests` だけを実行し、UI テストは未実行） |
+| Python 4 本 | 83 run / 78 passed / 5 skipped（core 27、distribution 40 中 5 skipped、bridge 6、windows neural 10） |
+| Mac アプリ | Xcode Release（arm64、`CODE_SIGNING_ALLOWED=NO`）ビルド成功。`Castor.app/Contents/MacOS/Castor` は 21,036,952 bytes、`nm -gU` の `_castor_*` は 153 個（`_castor_infer_*` 48 個、新しい `_castor_infer_part_parallax_*` 10 個を含む）。配布時と同じ `strip -S -x` 後のコピーに `/Users/` のパスなし。`xcodebuild test -only-testing:CastorTests -resultBundlePath ...` の `xcrun xcresulttool get test-results summary` で 49 passed / 0 failed（`totalTestCount` 49）。B 終了ゲートと同じく `CastorTests` だけを実行し、UI テストは未実行 |
 
 6. モジュール別の動作と zero-use:
 
@@ -936,6 +936,13 @@ SAME
 
 7. 後片付け: 作業場所は clean。ステージ済みヘッダーと `libcastor_core.a` は ABI 17 の最終版。一時フォルダー・ビルド用フォルダー・`infer_real.py` の作業フォルダーとモデルへのリンク・派生データは削除済み。
 - 未確認: Windows 実機・Windows CI（push なし）、Mac 画面での目視、Intel Mac は今回確認していない。Xcode アプリの UI テストは未実行。
+
+### フェーズ4の直し（2026-12-28 追記）
+
+- `ArilsPartInference/PartParallax+Rust.swift` の無条件 `import CoreGraphics` / `import simd` を削除した。Apple 専用モジュールの import を共有 Swift のソースと Desktop テストで検査し、`canImport` か `os(macOS)` / `os(Windows)` の外側の `#if` が無いものを断る静的検査を追加した（`test_apple_only_imports_are_conditionally_compiled`）。`0e2a566` ではこの2行だけを検出し、修正後は0件。
+- `PartDecomposer+Rust.swift` で、幅・高さが0以下・RGBA 長の不一致は `invalidImage` のまま、65,535 超・`2^28` 画素超・かけ算のあふれは `PartRustFailure.failed` にして、`decompose` が `recordFallback(.partDecompose)` を1回記録して Swift で最初からやり直すようにした。66,000×40 のテスト `rustPartDecomposeOversizedImageFallsBackToSwift` を追加（Swift と同じ結果、rust=0 / fallback=1）。
+- Mac アプリのテスト件数は 53 ではなく 49（ソースの `@Test` も 49）。`-resultBundlePath` と `xcrun xcresulttool get test-results summary` の `totalTestCount` で 49 passed / 0 failed を確認した。従来の「48」は画面の行を数えていたためで、1件足りなかった。
+- 直し後のテスト件数: Rust `cargo test --offline --workspace` 153 passed、Arils Debug `=1` 463 / `=0` 353、Arils Release `=1` 425 / `=0` 352、CastorDesktop Debug `=1` 161 / `=0` 111、CastorDesktop Release `=1` 150 / `=0` 111、CastorCore 168、Python 83 run / 78 passed / 5 skipped（core 27）。追加の 100 シード（3000..<3100、全6部品）の `infer_compare.py` も `SAME`、全6部品 rust>0 / fallback=0。
 
 ## 11/29 の計測結果とわかったこと
 
