@@ -542,6 +542,29 @@ private func followingHairEqual(_ a: (rig: AvatarRig, layers: [String: Bitmap])?
     #expect(counts.rust == 0 && counts.fallback == 0)
 }
 
+@Test func rustRigFollowingHairFallsBackOnceForOutOfRangeImageDimensions() {
+    let (rig, _) = followingHairFixture()
+    let huge = 1 << 33
+    let cases: [(String, Int, Int)] = [
+        ("width", huge, max(1, rig.imageHeight)),
+        ("height", max(1, rig.imageWidth), huge),
+        ("both", huge, huge),
+    ]
+    for (name, width, height) in cases {
+        var broken = rig
+        broken.imageWidth = width
+        broken.imageHeight = height
+        // Empty layers makes the Swift fallback exit before building a picture.
+        let swift = FollowingHair.apply(rig: broken, layers: [:], backend: .swift)
+        var rust: (rig: AvatarRig, layers: [String: Bitmap])?
+        let counts = capture(.followingHair) {
+            rust = FollowingHair.apply(rig: broken, layers: [:], backend: .rust)
+        }
+        #expect(counts.rust == 0 && counts.fallback == 1, "\(name): \(counts)")
+        #expect(followingHairEqual(rust, swift), "\(name)")
+    }
+}
+
 private func poseSweepFixture() -> (AvatarRig, PoseSweepPlan, [String: FloatPlane], [String: FloatPlane]) {
     let plan = fixturePlan(width: 32, height: 32)
     let rig = BindingSynthesizer.makeRig(plan: plan)

@@ -340,6 +340,31 @@ private func phase3CKeyBits(_ ops: [DeformationOp]) -> [UInt64] {
     #expect(side > 0)
 }
 
+@Test func phase3CFollowingHairRejectsOutOfRangeImageDimensionsWithoutTrapping() {
+    var random = Phase3CRandom(state: 0x51A7_C005)
+    let base = phase3CHairScene(trial: 0, &random)
+    let huge = 1 << 33
+    let cases: [(String, Int, Int)] = [
+        ("width", huge, max(1, base.rig.imageHeight)),
+        ("height", max(1, base.rig.imageWidth), huge),
+        ("both", huge, huge),
+    ]
+    for (name, width, height) in cases {
+        var rig = base.rig
+        rig.imageWidth = width
+        rig.imageHeight = height
+        // Empty layers keeps the Swift fallback from allocating a huge picture.
+        let swift = FollowingHair.apply(rig: rig, layers: [:], backend: .swift)
+        let rust = FollowingHair.apply(rig: rig, layers: [:], backend: .rust)
+        switch (swift, rust) {
+        case (nil, nil):
+            break
+        default:
+            Issue.record("\(name): Swift and Rust results differ")
+        }
+    }
+}
+
 @Test func phase3CPoseSweepParityTwentySeeds() {
     var random = Phase3CRandom(state: 0x51A7_C004)
     var rejected = 0, review = 0, accepted = 0

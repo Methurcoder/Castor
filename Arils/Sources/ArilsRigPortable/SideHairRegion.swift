@@ -673,6 +673,11 @@ public enum FollowingHair {
     private struct RustReadFailure: Error {}
 
     private static func applyRust(rig: AvatarRig, layers: [String: Bitmap]) -> RustOutcome {
+        guard let imageWidth = UInt32(exactly: rig.imageWidth),
+              let imageHeight = UInt32(exactly: rig.imageHeight) else {
+            RustCoreActivity.recordFallback(.followingHair)
+            return .failed
+        }
         let head = rig.firstPart(ofKind: .head)
         let body = head.flatMap { h in rig.parts.first { $0.id == h.parentID } }
         let headLayer = head.flatMap { layers[$0.id] }
@@ -699,8 +704,8 @@ public enum FollowingHair {
             return p
         }
         var input = CastorFollowingHairInput()
-        input.image_width = UInt32(max(0, rig.imageWidth))
-        input.image_height = UInt32(max(0, rig.imageHeight))
+        input.image_width = imageWidth
+        input.image_height = imageHeight
         input.neck_index = Int32(neckIndex)
         input.has_side_hair = hasSideHair
         input.has_head_layer = headLayer == nil ? 0 : 1
