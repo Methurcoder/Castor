@@ -5114,3 +5114,89 @@ fn phase5_json_validate_statuses() {
         format::CASTOR_FORMAT_MALFORMED
     );
 }
+
+// ------------------------------------------------- phase 5 A kernels ---
+
+#[test]
+fn conversation_wave_decode_statuses_and_blob_layout() {
+    fn wav(audio: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&((36 + audio.len() + (audio.len() & 1)) as u32).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&24000u32.to_le_bytes());
+        bytes.extend_from_slice(&(24000u32 * 2).to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&(audio.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(audio);
+        if audio.len() & 1 == 1 {
+            bytes.push(0);
+        }
+        bytes
+    }
+    let valid = wav(&[0, 128, 255, 127, 0, 0]);
+    let mut blob: *mut u8 = std::ptr::null_mut();
+    let mut length = 0usize;
+    assert_eq!(
+        unsafe { conversation::castor_conversation_wave_decode(valid.as_ptr(), valid.len(), &mut blob, &mut length) },
+        CASTOR_OK
+    );
+    assert_eq!(length, 24 + 6);
+    let bytes = unsafe { std::slice::from_raw_parts(blob, length) };
+    assert_eq!(&bytes[0..4], b"CWAV");
+    assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 1);
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 1);
+    assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 24000);
+    assert_eq!(u64::from_le_bytes(bytes[16..24].try_into().unwrap()), 3);
+    assert_eq!(i16::from_le_bytes(bytes[24..26].try_into().unwrap()), -32768);
+    assert_eq!(i16::from_le_bytes(bytes[26..28].try_into().unwrap()), 32767);
+    assert_eq!(i16::from_le_bytes(bytes[28..30].try_into().unwrap()), 0);
+    unsafe { conversation::castor_conversation_result_free(blob, length) };
+
+    let invalid = b"RIFFinvalid";
+    let mut untouched_blob = 0x1 as *mut u8;
+    let mut untouched_length = 999usize;
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_wave_decode(
+                invalid.as_ptr(),
+                invalid.len(),
+                &mut untouched_blob,
+                &mut untouched_length,
+            )
+        },
+        conversation::CASTOR_CONVERSATION_MALFORMED
+    );
+    assert_eq!(untouched_blob as usize, 0x1);
+    assert_eq!(untouched_length, 999);
+
+    let huge = vec![0u8; 4 * 1024 * 1024 + 1];
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_wave_decode(
+                huge.as_ptr(),
+                huge.len(),
+                &mut untouched_blob,
+                &mut untouched_length,
+            )
+        },
+        conversation::CASTOR_CONVERSATION_LIMIT
+    );
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_wave_decode(
+                std::ptr::null(),
+                0,
+                &mut untouched_blob,
+                &mut untouched_length,
+            )
+        },
+        CASTOR_INVALID_ARGUMENT
+    );
+    unsafe { conversation::castor_conversation_result_free(std::ptr::null_mut(), 0) };
+}

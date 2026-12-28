@@ -14,11 +14,23 @@ extern "C" {
 #define CASTOR_CONVERSATION_MAX_INPUT_BYTES (4u * 1024u * 1024u)
 #define CASTOR_CONVERSATION_MAX_TOKENIZER_BYTES (64u * 1024u * 1024u)
 
-/* Reusable state for conversation kernels. The preparation step only
-   reserves the opaque handle; create/destroy and module entry points are
-   added together with the kernels. Every handle-based export uses the
-   `castor_ffi!` handle guard, so a panic poisons the handle and leaves only
-   destruction possible. */
+/* Status codes. OK is 0. MALFORMED means the input content is invalid (the
+   Swift wrapper retries its own decoder and throws the same error without
+   counting a Rust fallback when that decoder also rejects it); LIMIT means a
+   size limit was exceeded (the Swift wrapper records one fallback). */
+enum {
+    CASTOR_CONVERSATION_OK = 0,
+    CASTOR_CONVERSATION_INVALID_ARGUMENT = 1,
+    CASTOR_CONVERSATION_INVALID_STATE = 2,
+    CASTOR_CONVERSATION_INTERNAL_ERROR = 3,
+    CASTOR_CONVERSATION_MALFORMED = 4,
+    CASTOR_CONVERSATION_LIMIT = 5
+};
+
+/* Reusable state for conversation kernels. The feeling tokenizer is loaded
+   once into one handle. Every handle-based export uses the `castor_ffi!`
+   handle guard, so a panic poisons the handle and leaves only destruction
+   possible. */
 typedef struct CastorConversationHandle CastorConversationHandle;
 
 /// Checks an ordinary text input length against the 4 MiB limit. Returns 0
@@ -28,6 +40,19 @@ int32_t castor_conversation_check_input(size_t byte_length);
 /// Checks a tokenizer.json input length against the 64 MiB limit. Returns 0
 /// on success and 1 (invalid argument) when over the limit.
 int32_t castor_conversation_check_tokenizer(size_t byte_length);
+
+/* Result blobs are owned by Rust. Each starts with a 4-byte magic, then a
+   u32 little-endian version (1). All integers and floats are little-endian.
+   Release a successful blob with `castor_conversation_result_free` passing
+   the exact length written by the call. */
+
+/* Wave decode result, magic "CWAV", version 1:
+   u32 channels, u32 sample_rate, u64 sample_count, sample_count i16 samples. */
+int32_t castor_conversation_wave_decode(const uint8_t *data, size_t data_length,
+                                        uint8_t **out_blob, size_t *out_length);
+
+/// Releases a blob returned by a `castor_conversation_*` kernel.
+void castor_conversation_result_free(uint8_t *blob, size_t blob_length);
 
 #ifdef __cplusplus
 }

@@ -1,14 +1,25 @@
-//! C ABI scaffold for `castor-conversation`.
+//! C ABI for `castor-conversation` (phase 5 text, voice and settings kernels).
 //!
-//! Preparation exposes the shared input-length checks and the reusable
-//! poisonable handle type. Module kernels and their handle create/destroy
-//! entry points are added together with the kernels.
+//! Text inputs are UTF-8 pointer + length pairs (at most 4 MiB; the feeling
+//! tokenizer document is at most 64 MiB). Results are owned Rust buffers
+//! written to `*out_blob` / `*out_length` on success and released with
+//! `castor_conversation_result_free`; failures leave both outputs untouched.
 
+use std::ptr;
+use std::slice;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use castor_conversation::limits::{self, ConversationError};
+use castor_conversation::wave::decode_wave;
 
 use crate::{FfiHandle, CASTOR_INTERNAL_ERROR, CASTOR_INVALID_ARGUMENT, CASTOR_INVALID_STATE, CASTOR_OK};
+
+/// Malformed input (corrupt WAV, invalid tokenizer JSON, invalid UTF-8).
+pub const CASTOR_CONVERSATION_MALFORMED: i32 = 4;
+/// An input or allocation limit was exceeded (4 MiB text, 64 MiB tokenizer).
+pub const CASTOR_CONVERSATION_LIMIT: i32 = 5;
+
+const WAVE_RESULT_VERSION: u32 = 1;
 
 /// Reusable conversation/settings state. The poison flag is set when an FFI
 /// call on this handle panics; afterwards only destruction is allowed.
@@ -33,12 +44,71 @@ impl FfiHandle for CastorConversationHandle {
     }
 }
 
+/// Status mapping for the earlier length-check entry points (kept stable).
 pub(crate) fn status_for(error: ConversationError) -> i32 {
     match error {
-        ConversationError::InvalidArgument | ConversationError::Limit(_) => CASTOR_INVALID_ARGUMENT,
+        ConversationError::InvalidArgument
+        | ConversationError::Malformed(_)
+        | ConversationError::Limit(_) => CASTOR_INVALID_ARGUMENT,
         ConversationError::InvalidState => CASTOR_INVALID_STATE,
         ConversationError::Allocation => CASTOR_INTERNAL_ERROR,
     }
+}
+
+/// Status mapping for module kernels: malformed input and limits are
+/// distinguishable so the Swift wrapper counts fallback only for internal
+/// failure / limit, not for corrupt input Swift also rejects.
+pub(crate) fn kernel_status_for(error: ConversationError) -> i32 {
+    match error {
+        ConversationError::InvalidArgument => CASTOR_INVALID_ARGUMENT,
+        ConversationError::InvalidState => CASTOR_INVALID_STATE,
+        ConversationError::Allocation => CASTOR_INTERNAL_ERROR,
+        ConversationError::Malformed(_) => CASTOR_CONVERSATION_MALFORMED,
+        ConversationError::Limit(_) => CASTOR_CONVERSATION_LIMIT,
+    }
+}
+
+fn write_blob(bytes: Vec<u8>, out_blob: *mut *mut u8, out_length: *mut usize) -> i32 {
+    if bytes.is_empty() {
+        return CASTOR_INTERNAL_ERROR;
+    }
+    let boxed = bytes.into_boxed_slice();
+    let length = boxed.len();
+    let pointer = Box::into_raw(boxed) as *mut u8;
+    unsafe {
+        *out_blob = pointer;
+        *out_length = length;
+    }
+    CASTOR_OK
+}
+
+fn allocate_blob(length: usize) -> Result<Vec<u8>, ConversationError> {
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(length)
+        .map_err(|_| ConversationError::Allocation)?;
+    Ok(bytes)
+}
+
+fn wave_blob(decoded: castor_conversation::wave::WavePcm) -> Result<Vec<u8>, ConversationError> {
+    let sample_bytes = decoded
+        .samples
+        .len()
+        .checked_mul(2)
+        .ok_or(ConversationError::InvalidArgument)?;
+    let length = 24usize
+        .checked_add(sample_bytes)
+        .ok_or(ConversationError::InvalidArgument)?;
+    let mut bytes = allocate_blob(length)?;
+    bytes.extend_from_slice(b"CWAV");
+    bytes.extend_from_slice(&WAVE_RESULT_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&decoded.channels.to_le_bytes());
+    bytes.extend_from_slice(&decoded.sample_rate.to_le_bytes());
+    bytes.extend_from_slice(&(decoded.samples.len() as u64).to_le_bytes());
+    for sample in decoded.samples {
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    Ok(bytes)
 }
 
 crate::castor_ffi! {
@@ -60,5 +130,40 @@ crate::castor_ffi! {
             Ok(()) => CASTOR_OK,
             Err(error) => status_for(error),
         }
+    }
+}
+
+crate::castor_ffi! {
+    /// Decodes one WAV buffer (at most 4 MiB) into a `CWAV` result blob.
+    fn castor_conversation_wave_decode(
+        data: *const u8,
+        data_length: usize,
+        out_blob: *mut *mut u8,
+        out_length: *mut usize,
+    ) -> i32 {
+        if data.is_null() || out_blob.is_null() || out_length.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        if let Err(error) = limits::check_input_len(data_length) {
+            return kernel_status_for(error);
+        }
+        let input = slice::from_raw_parts(data, data_length);
+        let blob = match decode_wave(input).and_then(wave_blob) {
+            Ok(blob) => blob,
+            Err(error) => return kernel_status_for(error),
+        };
+        write_blob(blob, out_blob, out_length)
+    }
+}
+
+crate::castor_ffi! {
+    /// Releases a result blob returned by a `castor_conversation_*` kernel.
+    /// `blob_length` must be the length written by that call.
+    fn castor_conversation_result_free(blob: *mut u8, blob_length: usize) -> () {
+        if blob.is_null() || blob_length == 0 {
+            return;
+        }
+        let slice = ptr::slice_from_raw_parts_mut(blob, blob_length);
+        drop(Box::from_raw(slice));
     }
 }

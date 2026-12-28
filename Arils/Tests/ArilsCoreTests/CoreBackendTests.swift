@@ -5,7 +5,7 @@ import Testing
 /// `CoreModule.rustByDefault`; explicit backends and the Debug/COMPARE module
 /// list override it as documented.
 @Test func linkedCoreUsesApprovedDefaultModules() {
-    #expect(CoreModule.rustByDefault == [.gif, .spring, .sway, .deformation, .raster, .motion, .surfaceGrip, .surfacePatch, .surfaceMotion, .archiveRead, .savedPetRead, .downscale, .subjectMask, .maskRefinement, .maskFusion, .subjectCandidates, .faceEstimate, .faceReview, .holeFiller, .silhouetteDepth, .ribbonDepth, .bindingDepth, .pairColor, .integrity, .landmarkLayout, .partPlan, .mouthKeyforms, .layers, .matteCleanup, .mascotFace, .followingHair, .poseSweep, .lipSyncAnalyzer, .lipSyncTimeline, .segmentation, .faceDetect, .partDecompose, .partRepair, .partDepth, .partParallax])
+    #expect(CoreModule.rustByDefault == [.gif, .spring, .sway, .deformation, .raster, .motion, .surfaceGrip, .surfacePatch, .surfaceMotion, .archiveRead, .savedPetRead, .downscale, .subjectMask, .maskRefinement, .maskFusion, .subjectCandidates, .faceEstimate, .faceReview, .holeFiller, .silhouetteDepth, .ribbonDepth, .bindingDepth, .pairColor, .integrity, .landmarkLayout, .partPlan, .mouthKeyforms, .layers, .matteCleanup, .mascotFace, .followingHair, .poseSweep, .lipSyncAnalyzer, .lipSyncTimeline, .segmentation, .faceDetect, .partDecompose, .partRepair, .partDepth, .partParallax, .waveDecode])
     for module in CoreModule.allCases {
         #expect(!CoreBackend.swift.runsRust(module), "\(module)")
         let automatic = CoreModule.debugOverrides?.contains(module) ?? CoreModule.rustByDefault.contains(module)
@@ -20,17 +20,18 @@ import Testing
     }
 }
 
-@Test func phase5ModulesAreScaffoldedOffByDefault() {
+@Test func phase5ModulesAreEnabledOneByOne() {
     let phase5: [CoreModule] = [
         .waveDecode, .modelNames, .feelingTokens, .agentRouting, .desktopPreferences,
         .replyParse, .sentenceStream, .speechSegments, .aiAlignment,
         .packageCheck, .zipExtract, .installFlow, .inAppRecords, .installLayout, .modelFiles,
         .localChat, .neuralSpeech, .claudeBridge, .codexServer,
     ]
+    let enabled: Set<CoreModule> = [.waveDecode]
     #expect(phase5.count == 19)
     for module in phase5 {
-        #expect(!CoreModule.rustByDefault.contains(module), "\(module)")
-        #expect(CoreBackend.automatic.runsRust(module) == (CoreModule.debugOverrides?.contains(module) ?? false), "\(module)")
+        #expect(CoreModule.rustByDefault.contains(module) == enabled.contains(module), "\(module)")
+        #expect(CoreBackend.automatic.runsRust(module) == (CoreModule.debugOverrides?.contains(module) ?? enabled.contains(module)), "\(module)")
         #expect(CoreBackend.rust.runsRust(module), "\(module)")
         #expect(!CoreBackend.swift.runsRust(module), "\(module)")
     }

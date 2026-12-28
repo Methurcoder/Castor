@@ -14,6 +14,10 @@ pub const MAX_TOKENIZER_BYTES: usize = 64 * 1024 * 1024;
 pub enum ConversationError {
     InvalidArgument,
     InvalidState,
+    /// The input is not valid for the kernel (for example a corrupt WAV or
+    /// tokenizer document). The Swift side retries its own decoder without
+    /// counting a Rust fallback when it rejects the same input.
+    Malformed(&'static str),
     Limit(&'static str),
     Allocation,
 }

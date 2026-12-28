@@ -6,9 +6,11 @@
 //! chat and agent bridges) are added separately and stay off by default until
 //! their comparisons pass.
 
+mod alloc;
 pub mod limits;
 pub mod text;
 mod text_tables;
+pub mod wave;
 
 #[cfg(test)]
 mod text_tests;
