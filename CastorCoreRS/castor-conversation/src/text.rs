@@ -75,9 +75,19 @@ pub fn grapheme_count(text: &str) -> usize {
 /// `str::to_lowercase` would apply the word-final sigma rule (`ΟΣ` -> `ος`),
 /// while Swift maps each sigma independently (`ΟΣ` -> `οσ`).
 pub fn swift_lowercased(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
+    try_swift_lowercased(text).unwrap_or_default()
+}
+
+/// Fallible form of `swift_lowercased` used by kernels that must report
+/// allocation failures instead of aborting.
+pub fn try_swift_lowercased(text: &str) -> Result<String, crate::limits::ConversationError> {
+    use crate::alloc::{push_char, reserve_string};
+    let mut out = String::new();
+    reserve_string(&mut out, text.len())?;
     for character in text.chars() {
-        out.extend(character.to_lowercase());
+        for lower in character.to_lowercase() {
+            push_char(&mut out, lower)?;
+        }
     }
-    out
+    Ok(out)
 }

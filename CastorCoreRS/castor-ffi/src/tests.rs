@@ -5386,3 +5386,67 @@ fn conversation_feeling_handle_load_encode_and_poison() {
     unsafe { conversation::castor_conversation_handle_free(std::ptr::null_mut()) };
 }
 
+#[test]
+fn conversation_agent_routing_statuses_and_blob_layout() {
+    for (text, expected) in [("ファイルを開いて", 1u32), ("latest news", 0u32), ("", 0u32)] {
+        let bytes_in = text.as_bytes();
+        let mut blob: *mut u8 = std::ptr::null_mut();
+        let mut length = 0usize;
+        assert_eq!(
+            unsafe {
+                conversation::castor_conversation_agent_routing(
+                    bytes_in.as_ptr(),
+                    bytes_in.len(),
+                    &mut blob,
+                    &mut length,
+                )
+            },
+            CASTOR_OK
+        );
+        let bytes = unsafe { std::slice::from_raw_parts(blob, length) };
+        assert_eq!(length, 12);
+        assert_eq!(&bytes[0..4], b"CAGT");
+        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 1);
+        assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), expected, "{text}");
+        unsafe { conversation::castor_conversation_result_free(blob, length) };
+    }
+    let invalid = [0xFFu8];
+    let mut untouched_blob = 0x1 as *mut u8;
+    let mut untouched_length = 999usize;
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_agent_routing(
+                invalid.as_ptr(),
+                invalid.len(),
+                &mut untouched_blob,
+                &mut untouched_length,
+            )
+        },
+        conversation::CASTOR_CONVERSATION_MALFORMED
+    );
+    assert_eq!(untouched_blob as usize, 0x1);
+    assert_eq!(untouched_length, 999);
+    let huge = vec![b'a'; 4 * 1024 * 1024 + 1];
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_agent_routing(
+                huge.as_ptr(),
+                huge.len(),
+                &mut untouched_blob,
+                &mut untouched_length,
+            )
+        },
+        conversation::CASTOR_CONVERSATION_LIMIT
+    );
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_agent_routing(
+                std::ptr::null(),
+                0,
+                &mut untouched_blob,
+                &mut untouched_length,
+            )
+        },
+        CASTOR_INVALID_ARGUMENT
+    );
+}

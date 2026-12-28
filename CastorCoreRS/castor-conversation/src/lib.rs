@@ -7,6 +7,7 @@
 //! their comparisons pass.
 
 mod alloc;
+pub mod agent_routing;
 mod canonical;
 mod canonical_tables;
 mod space_tables;

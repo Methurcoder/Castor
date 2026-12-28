@@ -947,7 +947,7 @@ SAME
 
 ## フェーズ5 準備（2026-12-29）
 
-フェーズ5の A/B/C の部品はまだ入れていない。ここでは土台（準備1〜8）だけを入れた。
+フェーズ5の A/B/C の部品のうち、A-1〜A-4 を実装・比較・既定オンにした（下の「フェーズ5 A-1〜A-4」と部品表）。A-5〜A-9、B、C はまだ入れていない。ここには準備（1〜8）の記録も残す。
 
 ### 準備でやったこと
 
@@ -1033,28 +1033,77 @@ SAME
    使う前提で、静的検査は「19件が既定オフのまま」「`runsRust` を付けたら `recordFallback` も必要」を準備した
    （まだどの部品も `runsRust` にはつないでいない）。
 
-### フェーズ5の部品（準備では枠だけ）
+### フェーズ5の部品（2026-12-29 A-1〜A-4 終了時）
 
 | 部品 | 状態 |
 |---|---|
-| A-1 `waveDecode`、A-2 `modelNames`、A-3 `feelingTokens`、A-4 `agentRouting`、A-5 `desktopPreferences`、A-6 `replyParse`、A-7 `sentenceStream`、A-8 `speechSegments`、A-9 `aiAlignment` | 未実装（`CoreModule` の枠のみ、既定オフ） |
+| A-1 `waveDecode` | 実装済み・`rustByDefault` 有効。TalkCompare `text` 3000シード `SAME`（rust 1364、fallback 0）。わざと入れた24bitの桁ずらしは272件の違いで検出 |
+| A-2 `modelNames` | 実装済み・`rustByDefault` 有効。TalkCompare `text` 3000シード `SAME`（rust 12000、fallback 0）。わざと入れた M の倍率変更は326件の違いで検出 |
+| A-3 `feelingTokens` | 実装済み・`rustByDefault` 有効。TalkCompare `text` 3000シード `SAME`（rust 14456、fallback 0）。わざと入れた byte 名の16進小文字化は4649件の違いで検出。モデル本体は Swift のまま |
+| A-4 `agentRouting` | 実装済み・`rustByDefault` 有効。TalkCompare `text` 3000シード `SAME`（rust 3000、fallback 0）。わざと入れた書記素境界チェック除去は2件の違いで検出 |
+| A-5 `desktopPreferences`、A-6 `replyParse`、A-7 `sentenceStream`、A-8 `speechSegments`、A-9 `aiAlignment` | 未実装（`CoreModule` の枠のみ、既定オフ） |
 | B-1 `packageCheck`、B-2 `zipExtract`、B-3 `installFlow`、B-4 `inAppRecords`、B-5 `installLayout`、B-6 `modelFiles` | 未実装（同上） |
 | C-1 `localChat`、C-2 `neuralSpeech`、C-3 `claudeBridge`、C-4 `codexServer` | 未実装（同上） |
 
-### テスト件数（準備終了時、2026-12-29）
+`rustByDefault` は40件から **44件** になった（A-1〜A-4 を追加、残り15件は既定オフ）。
+
+### フェーズ5 A-1〜A-4（2026-12-29）
+
+4部品とも、Rust の失敗・panic・上限超過・確保失敗は公開入口の中で1回だけ `recordFallback` して
+Swift でやり直し、成功は1回だけ `recordRust` する。壊れた WAV や壊れた `tokenizer.json` のように
+Swift も断る入力は、Rust の `MALFORMED` を受けて Swift の同じエラーを投げ、fallback に数えない。
+Debug では `RustPhase5TestHooks.failNext(_:after:)` で何回目の受け渡しで失敗させるかを選べる。
+`backend: CoreBackend = .automatic` を各入口に足し、既存の呼び出し（TalkCompare を含む）はそのまま動く。
+
+- **A-1 `waveDecode`** (`castor-conversation/src/wave.rs`): RIFF/WAVE の PCM16/24/32 と IEEE Float32、
+  extensible 形式を Swift と同じ検証・丸め・クランプで読む。会話の入力上限は 4 MiB なので、
+  Swift の `WavePCM` が受ける 4 MiB 超 64 MiB 以下は Rust が `LIMIT` を返して1回 fallback する。
+  C ABI は `castor_conversation_wave_decode`（結果 blob `CWAV` v1: u32 channels, u32 sample_rate,
+  u64 sample_count, i16 samples）。既存の ABI は変えず追加のみのため ABI 18 のまま。
+- **A-2 `modelNames`** (`castor-conversation/src/model_names.rs`): `NSRegularExpression` の ICU 挙動を
+  手書きで再現。`(?i)` の `[a-z]` は A-Z・U+212A K・U+017F ſ を含む閉包、後読み・先読みも同じ集合、
+  `\s` は U+3000 を含む25スカラー、数値は貪欲、最初のマッチが 0 以下・非有限なら後ろに別マッチが
+  あっても nil。C ABI は `castor_conversation_model_scale`（`CMDL` v1: u32 found, u64 billions bits,
+  u32 label_len, UTF-8 label）。Swift は `parameterSizeLabel(backend:)`・
+  `parameterCountBillions(backend:)`・`isSmallModel(backend:)` と既存プロパティを用意。
+- **A-3 `feelingTokens`** (`castor-conversation/src/feeling.rs`, `canonical.rs`, `canonical_tables.rs`,
+  `space_tables.rs`): `tokenizer.json` を `castor-format::json` で読み、ハンドルに1回だけ載せる。
+  語彙の同じ文字列は最初が勝ち（正準等価も含む）、Viterbi の同じ点数は `>` で先の経路を残し、
+  未知文字は最小スコア−10、未知スパンは `<0xNN>` の UTF-8 バイトへ（全部あれば）落とす。
+  Swift の `JSONSerialization` は文字列とキーの先頭 U+FEFF を1つ落とすため、共通リーダーの結果に
+  同じ後処理をかける（実物の `tokenizer.json` に先頭 U+FEFF の語彙がある）。Swift の
+  `replacingOccurrences(of: " ", with: "▁")` は次のスカラーが結合文字など Foundation が同梱と
+  みなす2237スカラー（384範囲）のとき空白を置き換えないため、その表を生成して同じ規則にした。
+  正準等価の辞書引き・部分一致のため Unicode 15.1.0 の NFD 分解2061件・合成クラス388範囲の表を持つ。
+  C ABI は `castor_conversation_feeling_load`（ハンドルと `<s>`/`</s>` id）、
+  `castor_conversation_feeling_piece_ids`、`castor_conversation_feeling_encode`（`CFTK` v1: u64 count,
+  i32 ids）、`castor_conversation_handle_free`。ハンドルは panic で poison され、以後は解放のみ。
+  Swift は Rust 成功時も元データを遅延用に持ち、segmentation/encode が失敗した時だけ1回 fallback で
+  Swift 実装を組み立てる。`FeelingTokenizer(tokenizerJSON:backend:)`。モデルの実行は Swift のまま。
+- **A-4 `agentRouting`** (`castor-conversation/src/agent_routing.rs`): Swift の per-scalar 小文字化、
+  日本語の合図は正準等価な部分一致（書記素クラスタ境界に揃える）、英語は Swift `Character` 単位
+  （`unicode-segmentation` の拡張書記素）で分割し、生成表の最初のスカラーで文字/数を判定する。
+  C ABI は `castor_conversation_agent_routing`（`CAGT` v1: u32 flag）。Swift 入口は
+  `CastorAgentPreferences.promptNeedsExternalAgent(_:backend:)`。
+
+結果 blob はすべて Rust が確保し、成功時だけ `out_blob`/`out_length` に書いて
+`castor_conversation_result_free(blob, blob_length)` で解放する。失敗時は出力に触らない。
+C ABI の追加だけで既存の形は変えていないため、ABI は **18 のまま**。
+
+### テスト件数（A-1〜A-4 終了時、2026-12-29）
 
 | 対象 | 結果 |
 |---|---|
-| Rust `cargo test --offline --workspace` | 179 passed（ffi 44、format 52、conversation 6、install 2、gif 3、infer 31、motion 7、player 17、raster 7、rig 10） |
-| CastorCore Debug | `=0` 172 passed、`=1` 172 passed（macOS の全スカラー表テストを含む） |
-| CastorCore Release | `=1` 172 passed |
+| Rust `cargo test --offline --workspace` | 209 passed（ffi 48、format 52、conversation 32、install 2、gif 3、infer 31、motion 7、player 17、raster 7、rig 10） |
+| CastorCore Debug | `=0` 172 passed、`=1` 190 passed（macOS の全スカラー表テストを含む） |
+| CastorCore Release | `=1` 186 passed（Debug 専用フックテストを除く） |
 | Arils Debug | `=0` 357 passed、`=1` 467 passed |
 | Arils Release | `=1` 426 passed（Debug 専用フックテストを除く） |
 | CastorDesktop Debug | `=0` 112 passed、`=1` 162 passed |
 | CastorDesktop Release | `=1` 151 passed |
 | Python 4 本 | 88 run / 83 passed / 5 skipped（core 32、distribution 40 中 5 skipped、bridge 6、windows neural 10） |
-| Mac アプリ | Xcode Debug（arm64、`CastorTests` のみ、UI テストなし）: Rust あり 49 passed / 0 failed、なし 49 passed / 0 failed（どちらも `xcresulttool` の summary）。なしの確認は静的ライブラリを一時的に外し、Xcode の manifest キャッシュを消して実施 |
-| TalkCompare | Release `-DCASTOR_RUST_COMPARE` 成功。`--check-tool` text/install/local すべて `SAME` |
+| Mac アプリ | 今回は再実行していない（準備時の記録: Xcode Debug（arm64、`CastorTests` のみ、UI テストなし）Rust あり/なし 49 passed） |
+| TalkCompare | Release `-DCASTOR_RUST_COMPARE` 成功。A-1〜A-4 はそれぞれ `text` 3000シードで `SAME`、fallback 0（上の部品行の rust 回数）。`all` と30,000シードの最終比較はまだ |
 
 大きさ（Release arm64、`swift build -c release` / Xcode Release、Rust あり、変更前 a9af29a と同じ方法で計測）:
 
@@ -1070,14 +1119,22 @@ Xcode のリンクで Rust 静的ライブラリのオブジェクトが残る�
 
 ### 未確認・注意
 
-- フェーズ5の A/B/C の部品と比較はまだ無い。`rustByDefault` は40件のまま。
+- A-5〜A-9・B・C の部品と比較はまだ無い。`rustByDefault` は44件（うち A-1〜A-4）。
 - Linux の `ArilsCore` / `CastorCore` ビルドは未確認（Linux は今回動かせる環境ではない）。
-- Windows CI・Windows 実機、Mac 画面での目視、Intel Mac、Xcode の UI テストは未確認。
-- `CastorAgentLauncher` の大きさ増加（上記）は報告事項。必要なら次の段階で Xcode のリンク設定か
-  `CastorCore` の依存の切り方を相談する。
+- Windows CI・Windows 実機、Mac 画面での目視、Intel Mac、Xcode の UI テストは未確認。Mac アプリのテストも
+  A-1〜A-4 では再実行していない。
+- `CastorAgentLauncher` の大きさ増加（上記は準備時の計測）は報告事項。A-1〜A-4 後の実行ファイルの大きさと
+  ピークメモリは未計測。`FeelingTokenizer` は Rust ハンドルと並べて元の JSON データを遅延 fallback 用に保持する。
 - `PackageZIP.extract` はまだ無いため、`TalkCompare` を `-DCASTOR_PHASE5_EXTRACT` 付きでビルドすることはできない。
 - 共通 JSON リーダーは知らないキーの範囲外の数を Swift より厳しく断る（上記の決定）。既存の
   `castor-format` の保存ペット読み取りは `serde` のままで、フェーズ5の新しいモジュールは共通リーダーを使う。
+- A-2 の正準等価・部分一致の表は Unicode 15.1.0 から生成した。より新しい文字の分解だけは Swift の
+  Foundation と差がありうる（準備の文字表と同じ許容範囲）。A-3 の空白保護表はこの Mac の Swift Foundation で
+  実測した2237スカラー（384範囲）で、Windows Foundation での同じ境界挙動は未確認。
+- `--check-tool` は準備時に text/install/local で `SAME`。今回の A-1〜A-4 は `phase5_compare.py text` の
+  3000シードを部品ごとに実行し、すべて `SAME`（fallback 0）。`all` と30,000シードの最終ゲートは未実行。
+- CastorCore Debug `=0` の1回目に既存の `cherryConnectionUsesEnergyMappingWhenSpeechEnergyIsSupplied` が
+  0.000847 の差で落ち、再実行で通った（今回の変更と無関係な既存の揺れ）。
 
 ## 11/29 の計測結果とわかったこと
 

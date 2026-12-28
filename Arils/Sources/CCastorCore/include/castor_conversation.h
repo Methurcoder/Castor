@@ -80,6 +80,11 @@ int32_t castor_conversation_feeling_encode(CastorConversationHandle *handle,
                                            int64_t max_tokens,
                                            uint8_t **out_blob, size_t *out_length);
 
+
+/* Agent routing result, magic "CAGT", version 1: u32 needs_external (0/1). */
+int32_t castor_conversation_agent_routing(const uint8_t *data, size_t data_length,
+                                          uint8_t **out_blob, size_t *out_length);
+
 /// Releases a blob returned by a `castor_conversation_*` kernel.
 void castor_conversation_result_free(uint8_t *blob, size_t blob_length);
 

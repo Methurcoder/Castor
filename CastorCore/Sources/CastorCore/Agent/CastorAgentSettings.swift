@@ -1,4 +1,8 @@
+import ArilsCore
 import Foundation
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
 
 public enum CastorAgentRoutingPolicy: String, CaseIterable, Identifiable {
     case manual
@@ -107,7 +111,26 @@ public struct CastorAgentPreferences: Equatable {
         }
     }
 
-    public nonisolated static func promptNeedsExternalAgent(_ prompt: String) -> Bool {
+    public nonisolated static func promptNeedsExternalAgent(_ prompt: String, backend: CoreBackend = .automatic) -> Bool {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.agentRouting) {
+            if rustPhase5ShouldFail(.agentRouting) {
+                RustCoreActivity.recordFallback(.agentRouting)
+            } else {
+                switch Self.rustPromptNeedsExternalAgent(prompt) {
+                case .success(let value):
+                    RustCoreActivity.recordRust(.agentRouting)
+                    return value
+                case .failed:
+                    RustCoreActivity.recordFallback(.agentRouting)
+                }
+            }
+        }
+        #endif
+        return Self.swiftPromptNeedsExternalAgent(prompt)
+    }
+
+    private nonisolated static func swiftPromptNeedsExternalAgent(_ prompt: String) -> Bool {
         let normalized = prompt.lowercased()
         let japaneseSignals = [
             "ファイル", "フォルダ", "ターミナル", "コマンド", "実行して",
@@ -130,6 +153,44 @@ public struct CastorAgentPreferences: Equatable {
         )
         return englishSignals.contains(where: words.contains)
     }
+
+    #if CASTOR_RUST_CORE
+    private enum RustRoutingResult {
+        case success(Bool)
+        case failed
+    }
+
+    private nonisolated static func rustPromptNeedsExternalAgent(_ prompt: String) -> RustRoutingResult {
+        let bytes = Array(prompt.utf8)
+        var pointer: UnsafeMutablePointer<UInt8>?
+        var length = 0
+        let status: Int32 = bytes.withUnsafeBufferPointer { buffer in
+            if let base = buffer.baseAddress {
+                return castor_conversation_agent_routing(base, buffer.count, &pointer, &length)
+            }
+            var dummy: UInt8 = 0
+            return withUnsafePointer(to: &dummy) {
+                castor_conversation_agent_routing($0, 0, &pointer, &length)
+            }
+        }
+        guard status == Int32(CASTOR_CONVERSATION_OK), let pointer, length == 12 else {
+            return .failed
+        }
+        defer { castor_conversation_result_free(pointer, length) }
+        let blob = UnsafeRawBufferPointer(start: pointer, count: length)
+        guard blob[0] == 0x43, blob[1] == 0x41, blob[2] == 0x47, blob[3] == 0x54 else {
+            return .failed
+        }
+        func u32(_ offset: Int) -> UInt32 {
+            UInt32(blob[offset]) | UInt32(blob[offset + 1]) << 8
+                | UInt32(blob[offset + 2]) << 16 | UInt32(blob[offset + 3]) << 24
+        }
+        guard u32(4) == 1 else { return .failed }
+        let flag = u32(8)
+        guard flag <= 1 else { return .failed }
+        return .success(flag == 1)
+    }
+    #endif
 
     public init(
         routingPolicy: CastorAgentRoutingPolicy,

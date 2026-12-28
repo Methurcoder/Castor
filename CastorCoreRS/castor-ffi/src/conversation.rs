@@ -9,6 +9,7 @@ use std::ptr;
 use std::slice;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use castor_conversation::agent_routing::prompt_needs_external_agent;
 use castor_conversation::feeling::FeelingTokenizer;
 use castor_conversation::limits::{self, ConversationError};
 use castor_conversation::model_names::parameter_scale_text;
@@ -24,6 +25,7 @@ pub const CASTOR_CONVERSATION_LIMIT: i32 = 5;
 const WAVE_RESULT_VERSION: u32 = 1;
 const MODEL_SCALE_RESULT_VERSION: u32 = 1;
 const TOKEN_RESULT_VERSION: u32 = 1;
+const ROUTING_RESULT_VERSION: u32 = 1;
 
 /// Reusable conversation/settings state. The poison flag is set when an FFI
 /// call on this handle panics; afterwards only destruction is allowed.
@@ -170,6 +172,15 @@ fn token_ids_blob(ids: Vec<i32>) -> Result<Vec<u8>, ConversationError> {
     for id in ids {
         bytes.extend_from_slice(&id.to_le_bytes());
     }
+    Ok(bytes)
+}
+
+
+fn routing_blob(needs_external: bool) -> Result<Vec<u8>, ConversationError> {
+    let mut bytes = allocate_blob(12)?;
+    bytes.extend_from_slice(b"CAGT");
+    bytes.extend_from_slice(&ROUTING_RESULT_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&(if needs_external { 1u32 } else { 0u32 }).to_le_bytes());
     Ok(bytes)
 }
 
@@ -339,6 +350,31 @@ crate::castor_ffi! {
             Err(_) => return CASTOR_CONVERSATION_MALFORMED,
         };
         let blob = match tokenizer.encode(text, max_tokens).and_then(token_ids_blob) {
+            Ok(blob) => blob,
+            Err(error) => return kernel_status_for(error),
+        };
+        write_blob(blob, out_blob, out_length)
+    }
+}
+
+
+crate::castor_ffi! {
+    /// Evaluates the external-agent routing predicate for one UTF-8 prompt
+    /// (at most 4 MiB) into a `CAGT` result blob with a flag.
+    fn castor_conversation_agent_routing(
+        data: *const u8,
+        data_length: usize,
+        out_blob: *mut *mut u8,
+        out_length: *mut usize,
+    ) -> i32 {
+        if out_blob.is_null() || out_length.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let text = match utf8_input(data, data_length) {
+            Ok(text) => text,
+            Err(error) => return kernel_status_for(error),
+        };
+        let blob = match prompt_needs_external_agent(text).and_then(routing_blob) {
             Ok(blob) => blob,
             Err(error) => return kernel_status_for(error),
         };
