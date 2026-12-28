@@ -67,7 +67,7 @@ def brace_end(text: str, open_index: int) -> int:
 
 def macro_definition() -> tuple[str, int, int]:
     """Return (definition text, start, end) for macro_rules! castor_ffi."""
-    lib = strip_rust_comments((FFI / "src" / "lib.rs").read_text())
+    lib = strip_rust_comments((FFI / "src" / "lib.rs").read_text(encoding="utf-8"))
     match = re.search(r"macro_rules!\s*castor_ffi\s*\{", lib)
     if not match:
         raise AssertionError("castor-ffi/src/lib.rs must define macro_rules! castor_ffi")
@@ -92,7 +92,7 @@ def macro_invoked_functions(text: str) -> set[str]:
 def all_macro_invoked_functions() -> set[str]:
     names = set()
     for source in (FFI / "src").glob("*.rs"):
-        names |= macro_invoked_functions(source.read_text())
+        names |= macro_invoked_functions(source.read_text(encoding="utf-8"))
     return names
 
 
@@ -105,7 +105,7 @@ def exported_functions() -> set[str]:
 def declared_functions() -> set[str]:
     names = set()
     for header in RUST_HEADERS.glob("*.h"):
-        text = strip_rust_comments(header.read_text())
+        text = strip_rust_comments(header.read_text(encoding="utf-8"))
         names |= set(re.findall(r"\b(castor_\w+)\s*\(", text))
     return names
 
@@ -145,7 +145,7 @@ class RustCoreContractTests(unittest.TestCase):
             self.assertEqual(header.read_bytes(), (STAGED_HEADERS / header.name).read_bytes(), header.name)
 
     def test_core_header_declares_abi_version(self):
-        header = (RUST_HEADERS / "castor_core.h").read_text()
+        header = (RUST_HEADERS / "castor_core.h").read_text(encoding="utf-8")
         self.assertIn("#define CASTOR_CORE_ABI_VERSION 10", header)
         self.assertRegex(
             strip_rust_comments(header),
@@ -158,12 +158,12 @@ class RustCoreContractTests(unittest.TestCase):
         self.assertRegex(definition, r"#\s*\[\s*no_mangle\s*\]")
         self.assertRegex(definition, r'\bextern\s*"C"\s*fn\s+\$name')
         for source in (FFI / "src").glob("*.rs"):
-            text = strip_rust_comments(source.read_text())
+            text = strip_rust_comments(source.read_text(encoding="utf-8"))
             if source == FFI / "src" / "lib.rs":
                 text = text[:macro_start] + text[macro_end:]
             problems = raw_ffi_export_problems(text)
             self.assertEqual(problems, [], f"{source}: raw C export outside macro_rules! castor_ffi")
-        tests_source = (FFI / "src" / "tests.rs").read_text()
+        tests_source = (FFI / "src" / "tests.rs").read_text(encoding="utf-8")
         for name in macro_invoked_functions(tests_source):
             self.assertTrue(name.startswith("castor_test_"), f"test-only export must start with castor_test_: {name}")
 
@@ -176,23 +176,23 @@ class RustCoreContractTests(unittest.TestCase):
 
     def test_only_castor_ffi_is_a_static_library(self):
         for cargo in RS.glob("*/Cargo.toml"):
-            text = cargo.read_text()
+            text = cargo.read_text(encoding="utf-8")
             if cargo.parent == FFI:
                 self.assertIn('crate-type = ["staticlib", "rlib"]', text)
                 self.assertIn('name = "castor_core"', text)
             else:
                 self.assertNotIn("staticlib", text, cargo)
-                self.assertNotIn("no_mangle", "".join(p.read_text() for p in (cargo.parent / "src").glob("*.rs")), cargo)
+                self.assertNotIn("no_mangle", "".join(p.read_text(encoding="utf-8") for p in (cargo.parent / "src").glob("*.rs")), cargo)
 
     def test_release_profile_unwinds(self):
-        manifest = (RS / "Cargo.toml").read_text()
+        manifest = (RS / "Cargo.toml").read_text(encoding="utf-8")
         self.assertNotIn('panic = "abort"', manifest)
         release = re.search(r"\[profile\.release\](.*?)(?=\n\[|\Z)", manifest, flags=re.S)
         self.assertIsNotNone(release, "CastorCoreRS/Cargo.toml has no [profile.release] section")
         self.assertRegex(release.group(1), r'(?m)^\s*panic\s*=\s*"unwind"\s*$')
 
     def test_no_third_party_crates(self):
-        lock = (RS / "Cargo.lock").read_text()
+        lock = (RS / "Cargo.lock").read_text(encoding="utf-8")
         entries = re.findall(
             r'^name = "([^"]+)"\nversion = "([^"]+)"', lock, flags=re.M
         )
@@ -214,7 +214,7 @@ class RustCoreContractTests(unittest.TestCase):
             self.assertIn(name, packages, f"approved crate {name} missing from Cargo.lock")
         external_in = {}
         for cargo in RS.glob("*/Cargo.toml"):
-            text = cargo.read_text()
+            text = cargo.read_text(encoding="utf-8")
             section = re.search(r"(?m)^\[dependencies\]\s*$.*?(?=^\[|\Z)", text, re.S)
             if not section:
                 continue
@@ -241,12 +241,12 @@ class RustCoreContractTests(unittest.TestCase):
                 )
                 external_in.setdefault(cargo.parent.name, set()).add(name)
         self.assertEqual(external_in, {"castor-format": {"serde", "serde_json"}})
-        format_manifest = (RS / "castor-format" / "Cargo.toml").read_text()
+        format_manifest = (RS / "castor-format" / "Cargo.toml").read_text(encoding="utf-8")
         self.assertIn('features = ["derive"]', format_manifest)
         self.assertIn('features = ["float_roundtrip"]', format_manifest)
 
     def test_core_switchboard_defaults_to_approved_modules(self):
-        core = (ROOT / "Arils/Sources/ArilsCore/Math/CoreBackend.swift").read_text()
+        core = (ROOT / "Arils/Sources/ArilsCore/Math/CoreBackend.swift").read_text(encoding="utf-8")
         self.assertIn("public func runsRust(_ module: CoreModule) -> Bool", core)
         self.assertNotRegex(core, r"\bvar runsRust\b")
         match = re.search(r"public static let rustByDefault: Set<CoreModule> = \[(.*?)\]", core, re.S)
@@ -277,27 +277,27 @@ class RustCoreContractTests(unittest.TestCase):
         # through a backend passes one of the module cases.
         swift_sources = list((ROOT / "Arils/Sources").rglob("*.swift")) + list((ROOT / "CastorDesktop/Sources").rglob("*.swift"))
         for source in swift_sources:
-            text = source.read_text()
+            text = source.read_text(encoding="utf-8")
             if re.search(r"\.runsRust\b(?!\s*\()", text):
                 self.fail(f"{source}: runsRust without a module")
             for name in re.findall(r"runsRust\(\.([A-Za-z0-9_]+)\)", text):
                 self.assertIn(name, expected, f"{source}: unknown CoreModule .{name}")
-        self.assertNotIn("public enum Backend", (ROOT / "Arils/Sources/ArilsRigPortable/HoleFiller.swift").read_text())
-        hole = (ROOT / "Arils/Sources/ArilsRigPortable/HoleFiller.swift").read_text()
+        self.assertNotIn("public enum Backend", (ROOT / "Arils/Sources/ArilsRigPortable/HoleFiller.swift").read_text(encoding="utf-8"))
+        hole = (ROOT / "Arils/Sources/ArilsRigPortable/HoleFiller.swift").read_text(encoding="utf-8")
         self.assertIn("backend.runsRust(.holeFiller)", hole)
-        gif = (ROOT / "CastorDesktop/Sources/PetRuntime/GIFEncoding.swift").read_text()
+        gif = (ROOT / "CastorDesktop/Sources/PetRuntime/GIFEncoding.swift").read_text(encoding="utf-8")
         self.assertIn("backend.runsRust(.gif)", gif)
         self.assertNotIn("enum Backend", gif)
-        player = (ROOT / "CastorDesktop/Sources/PetRuntime/PetPlayer.swift").read_text()
+        player = (ROOT / "CastorDesktop/Sources/PetRuntime/PetPlayer.swift").read_text(encoding="utf-8")
         self.assertIn("rasterBackend.runsRust(.raster)", player)
         self.assertNotIn("enum RasterBackend", player)
 
     def test_motion_fallback_logs_and_drops_rust(self):
-        motion = (ROOT / "Arils/Sources/ArilsMotion/MotionController.swift").read_text()
+        motion = (ROOT / "Arils/Sources/ArilsMotion/MotionController.swift").read_text(encoding="utf-8")
         self.assertIn("self.rust = nil", motion)
         self.assertIn("switching this controller to the Swift implementation", motion)
         self.assertIn("private var rust: RustMotion?", motion)
-        deformation = (ROOT / "Arils/Sources/ArilsPlayer/Evaluate/RustDeformation.swift").read_text()
+        deformation = (ROOT / "Arils/Sources/ArilsPlayer/Evaluate/RustDeformation.swift").read_text(encoding="utf-8")
         self.assertIn("private(set) var failed = false", deformation)
 
     def test_developer_tools_report_rust_activity(self):
@@ -305,18 +305,18 @@ class RustCoreContractTests(unittest.TestCase):
                          "CastorDesktop/Sources/PetSnapshot/main.swift",
                          "CastorDesktop/Sources/RandomCompare/main.swift",
                          "Arils/Tools/ArilsMotionEval/main.swift"):
-            text = (ROOT / relative).read_text()
+            text = (ROOT / relative).read_text(encoding="utf-8")
             self.assertIn("RustCoreActivity.reportToStandardError()", text, relative)
-        activity = (ROOT / "Arils/Sources/ArilsCore/RustCoreActivity.swift").read_text()
+        activity = (ROOT / "Arils/Sources/ArilsCore/RustCoreActivity.swift").read_text(encoding="utf-8")
         self.assertIn("recordRust", activity)
         self.assertIn("recordFallback", activity)
         self.assertIn("#if DEBUG || CASTOR_RUST_COMPARE", activity)
 
     def test_rust_toolchain_is_pinned(self):
-        toolchain = (RS / "rust-toolchain.toml").read_text()
+        toolchain = (RS / "rust-toolchain.toml").read_text(encoding="utf-8")
         self.assertRegex(toolchain, r'(?m)^\s*channel\s*=\s*"1\.100\.1"\s*$')
         workflows = ROOT / ".github" / "workflows"
-        texts = {path.name: path.read_text() for path in workflows.glob("*.yml")}
+        texts = {path.name: path.read_text(encoding="utf-8") for path in workflows.glob("*.yml")}
         for name, text in texts.items():
             self.assertNotIn("toolchain: stable", text, name)
         installed = "\n".join(text for name, text in texts.items() if "dtolnay/rust-toolchain" in text)
@@ -324,7 +324,7 @@ class RustCoreContractTests(unittest.TestCase):
 
     def test_workflow_actions_are_commit_pinned(self):
         for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
-            problems = unpinned_action_references(path.read_text())
+            problems = unpinned_action_references(path.read_text(encoding="utf-8"))
             self.assertEqual(problems, [], f"{path.name}: {problems}")
 
     def test_checks_reject_deliberately_broken_examples(self):
@@ -339,7 +339,7 @@ class RustCoreContractTests(unittest.TestCase):
         manifests = list(ROOT.glob("*/Package.swift"))
         self.assertTrue(manifests)
         for path in manifests:
-            self.assertNotIn("CASTOR_RUST_COMPARE", path.read_text(), str(path))
+            self.assertNotIn("CASTOR_RUST_COMPARE", path.read_text(encoding="utf-8"), str(path))
         project = ROOT / "Castor/Castor.xcodeproj"
         for path in project.rglob("*"):
             if path.is_file():
@@ -351,28 +351,28 @@ class RustCoreContractTests(unittest.TestCase):
         for path in (ROOT / "scripts").glob("*.py"):
             if path.name == "rust-module-compare.py":
                 continue
-            self.assertNotIn("CASTOR_RUST_COMPARE", path.read_text(), str(path))
+            self.assertNotIn("CASTOR_RUST_COMPARE", path.read_text(encoding="utf-8"), str(path))
         for path in (ROOT / ".github/workflows").glob("*.yml"):
-            self.assertNotIn("CASTOR_RUST_COMPARE", path.read_text(), str(path))
+            self.assertNotIn("CASTOR_RUST_COMPARE", path.read_text(encoding="utf-8"), str(path))
 
     def test_compare_build_switch_and_activity_probe_exist(self):
-        core = (ROOT / "Arils/Sources/ArilsCore/Math/CoreBackend.swift").read_text()
+        core = (ROOT / "Arils/Sources/ArilsCore/Math/CoreBackend.swift").read_text(encoding="utf-8")
         self.assertEqual(core.count("#if DEBUG || CASTOR_RUST_COMPARE"), 1)
         self.assertIn("static let debugOverrides: Set<CoreModule>? =", core)
-        activity = (ROOT / "Arils/Sources/ArilsCore/RustCoreActivity.swift").read_text()
+        activity = (ROOT / "Arils/Sources/ArilsCore/RustCoreActivity.swift").read_text(encoding="utf-8")
         self.assertIn("#if DEBUG || CASTOR_RUST_COMPARE", activity)
         self.assertIn("recordRust", activity)
         self.assertIn("recordFallback", activity)
         self.assertTrue((ROOT / "scripts/rust-module-compare.py").is_file())
 
     def test_every_selected_rust_module_counts_success_once(self):
-        core = (ROOT / "Arils/Sources/ArilsCore/Math/CoreBackend.swift").read_text()
+        core = (ROOT / "Arils/Sources/ArilsCore/Math/CoreBackend.swift").read_text(encoding="utf-8")
         runs_section = core[:core.index("public enum CoreModule")]
         self.assertNotIn("recordRust", runs_section, "runsRust must not record activity")
         selected, counted = set(), set()
         sources = list((ROOT / "Arils/Sources").rglob("*.swift")) + list((ROOT / "CastorDesktop/Sources").rglob("*.swift"))
         for source in sources:
-            text = source.read_text()
+            text = source.read_text(encoding="utf-8")
             selected |= set(re.findall(r"runsRust\(\.([A-Za-z0-9_]+)\)", text))
             counted |= set(re.findall(r"recordRust\(\.([A-Za-z0-9_]+)\)", text))
         self.assertTrue(selected)
@@ -386,7 +386,7 @@ class RustCoreContractTests(unittest.TestCase):
         folder = ROOT / "Arils/Sources/ArilsRigPortable"
         selected_all, fallback_all = set(), set()
         for source in folder.glob("*.swift"):
-            text = source.read_text()
+            text = source.read_text(encoding="utf-8")
             selected = set(re.findall(r"runsRust\(\.([A-Za-z0-9_]+)\)", text))
             if not selected:
                 continue
@@ -402,12 +402,12 @@ class RustCoreContractTests(unittest.TestCase):
              "integrity", "pairColor", "matteCleanup", "mascotFace", "followingHair", "poseSweep"},
         )
         self.assertEqual(fallback_all, selected_all)
-        hook_tests = (ROOT / "Arils/Tests/ArilsRigTests/RigPortableFallbackTests.swift").read_text()
+        hook_tests = (ROOT / "Arils/Tests/ArilsRigTests/RigPortableFallbackTests.swift").read_text(encoding="utf-8")
         for module in sorted(selected_all):
             self.assertIn(f".{module}", hook_tests)
 
     def test_module_compare_supports_phase3_flat_backdrops_and_refusals(self):
-        compare = (ROOT / "scripts/rust-module-compare.py").read_text()
+        compare = (ROOT / "scripts/rust-module-compare.py").read_text(encoding="utf-8")
         self.assertIn("def read_core_modules", compare)
         self.assertIn("APPROVED_MODULES", compare)
         self.assertIn('--modules all', compare)
@@ -416,25 +416,25 @@ class RustCoreContractTests(unittest.TestCase):
         self.assertIn("flat-rig/", compare)
 
     def test_saved_pet_read_activity_is_counted_once_on_success(self):
-        source = (ROOT / "CastorDesktop/Sources/PetRuntime/SavedPetRead.swift").read_text()
+        source = (ROOT / "CastorDesktop/Sources/PetRuntime/SavedPetRead.swift").read_text(encoding="utf-8")
         self.assertIn("runsRust(.savedPetRead)", source)
         self.assertIn("recordRust(.savedPetRead)", source)
         self.assertIn("recordFallback(.savedPetRead)", source)
         self.assertEqual(source.count("recordRust(.savedPetRead)"), 1)
         self.assertEqual(source.count("recordFallback(.savedPetRead)"), 1)
-        core = (ROOT / "Arils/Sources/ArilsCore/Math/CoreBackend.swift").read_text()
+        core = (ROOT / "Arils/Sources/ArilsCore/Math/CoreBackend.swift").read_text(encoding="utf-8")
         match = re.search(r"public static let rustByDefault: Set<CoreModule> = \[(.*?)\]", core, re.S)
         self.assertIsNotNone(match)
         self.assertIn(".savedPetRead", match.group(1))
         self.assertIn("public func runsRust", core)
-        pet_source = (ROOT / "CastorDesktop/Sources/PetRuntime/PetSource.swift").read_text()
+        pet_source = (ROOT / "CastorDesktop/Sources/PetRuntime/PetSource.swift").read_text(encoding="utf-8")
         self.assertIn("validatesEvasionStyle: false", pet_source)
-        store = (ROOT / "Castor/Castor/Pet/PetCharacterStore.swift").read_text()
+        store = (ROOT / "Castor/Castor/Pet/PetCharacterStore.swift").read_text(encoding="utf-8")
         self.assertIn("validatesEvasionStyle: true", store)
         self.assertGreaterEqual(store.count("decode(data, backend: backend)"), 2)
 
     def test_json_reader_crate_notices_present(self):
-        notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text()
+        notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
         for needle in (
             "serde 1.0.230", "serde_core 1.0.230", "serde_json 1.0.157",
             "itoa 1.0.19", "memchr 2.8.4", "zmij 1.0.23",
@@ -443,24 +443,24 @@ class RustCoreContractTests(unittest.TestCase):
             self.assertIn(needle, notices)
 
     def test_rust_standard_library_notice_present(self):
-        notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text()
+        notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
         for needle in ("Rust Standard Library", "Apache License 2.0", "MIT License",
                        "COPYRIGHT-library.html", "Unicode-3.0", "LLVM-exception"):
             self.assertIn(needle, notices)
 
     def test_swift_fallbacks_remain(self):
-        gif = (ROOT / "CastorDesktop/Sources/PetRuntime/GIFEncoding.swift").read_text()
+        gif = (ROOT / "CastorDesktop/Sources/PetRuntime/GIFEncoding.swift").read_text(encoding="utf-8")
         self.assertIn("private struct SwiftGIFWriter", gif)
         self.assertIn("#if CASTOR_RUST_CORE", gif)
-        player = (ROOT / "CastorDesktop/Sources/PetRuntime/PetPlayer.swift").read_text()
+        player = (ROOT / "CastorDesktop/Sources/PetRuntime/PetPlayer.swift").read_text(encoding="utf-8")
         self.assertIn("private func rasterize(", player)
         self.assertIn("#if CASTOR_RUST_CORE", player)
 
     def test_packages_gate_the_rust_target(self):
-        arils = ARILS_MANIFEST.read_text()
+        arils = ARILS_MANIFEST.read_text(encoding="utf-8")
         # A staged archive is linked (Xcode passes no environment), "1" requires
         # it and "0" opts out, identically in both manifests.
-        for manifest in (arils, DESKTOP_MANIFEST.read_text()):
+        for manifest in (arils, DESKTOP_MANIFEST.read_text(encoding="utf-8")):
             self.assertIn('switch Context.environment["CASTOR_RUST_CORE"]', manifest)
             self.assertIn('case "1": return true', manifest)
             self.assertIn('case "0": return false', manifest)
@@ -468,12 +468,12 @@ class RustCoreContractTests(unittest.TestCase):
         self.assertIn('name: "CCastorCore"', arils)
         self.assertIn("libcastor_core.a", arils)
         self.assertIn("castor_core.lib", arils)
-        desktop = DESKTOP_MANIFEST.read_text()
+        desktop = DESKTOP_MANIFEST.read_text(encoding="utf-8")
         self.assertIn('.product(name: "CCastorCore", package: "Arils")', desktop)
         self.assertIn('.define("CASTOR_RUST_CORE")', desktop)
 
     def test_app_builder_stages_and_enables_the_core(self):
-        builder = APP_BUILDER.read_text()
+        builder = APP_BUILDER.read_text(encoding="utf-8")
         self.assertIn("build-castor-core-rs.py", builder)
         self.assertIn("aarch64-apple-darwin", builder)
         self.assertIn("CASTOR_RUST_CORE", builder)
@@ -485,7 +485,7 @@ class RustCoreContractTests(unittest.TestCase):
         self.assertLess(check, strip, "Rust symbol check must run before strip")
 
     def test_build_script_stages_the_single_library(self):
-        script = BUILD_SCRIPT.read_text()
+        script = BUILD_SCRIPT.read_text(encoding="utf-8")
         self.assertIn("libcastor_core.a", script)
         self.assertIn("castor_core.lib", script)
         self.assertIn('"-p", "castor-ffi"', script)
@@ -495,7 +495,7 @@ class RustCoreContractTests(unittest.TestCase):
     def test_random_compare_is_a_rust_only_developer_tool(self):
         # Built only when the shared Rust core is enabled, never as part of the
         # app, installer or release archives.
-        desktop = DESKTOP_MANIFEST.read_text()
+        desktop = DESKTOP_MANIFEST.read_text(encoding="utf-8")
         for declaration in (
             r'(?s)rustCoreEnabled \? \[.*?\.executable\(name: "random-compare", targets: \["RandomCompare"\]\).*?\] : \[\]',
             r'(?s)rustCoreEnabled \? \[.*?\.executableTarget\(name: "RandomCompare", dependencies: \["PetRuntime"\]\).*?\] : \[\]',
