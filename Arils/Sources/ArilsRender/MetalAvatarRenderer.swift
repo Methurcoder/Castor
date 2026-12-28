@@ -394,16 +394,23 @@ public final class MetalAvatarRenderer: AvatarRendering {
             )
             encoder.setRenderPipelineState(pipeline)
             encoder.setDepthStencilState(depth)
-            let mesh = refined[part.partID]
-            encoder.setVertexBuffer(mesh?.vertices ?? part.vertexBuffers[bufferIndex], offset: 0, index: 0)
+            // Plain branches instead of `??`: some Swift 6 compilers reject its
+            // autoclosure capturing `part` in optimized builds.
+            let vertexBuffer: MTLBuffer, indexBuffer: MTLBuffer, indexCount: Int
+            if let mesh = refined[part.partID] {
+                (vertexBuffer, indexBuffer, indexCount) = mesh
+            } else {
+                (vertexBuffer, indexBuffer, indexCount) = (part.vertexBuffers[bufferIndex], part.indexBuffer, part.indexCount)
+            }
+            encoder.setVertexBuffer(vertexBuffer, offset: 0, index: 0)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
             encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
             encoder.setFragmentTexture(part.texture, index: 0)
             encoder.drawIndexedPrimitives(
                 type: .triangle,
-                indexCount: mesh?.count ?? part.indexCount,
+                indexCount: indexCount,
                 indexType: .uint32,
-                indexBuffer: mesh?.indices ?? part.indexBuffer,
+                indexBuffer: indexBuffer,
                 indexBufferOffset: 0
             )
         }
