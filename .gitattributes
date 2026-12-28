@@ -1,0 +1,3 @@
+# Test data is compared byte for byte; Windows checkouts must not rewrite its line endings.
+**/Fixtures/** -text
+**/fixtures/** -text
