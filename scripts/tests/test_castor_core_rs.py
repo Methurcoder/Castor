@@ -346,7 +346,7 @@ class RustCoreContractTests(unittest.TestCase):
         self.assertNotRegex(core, r"\bvar runsRust\b")
         match = re.search(r"public static let rustByDefault: Set<CoreModule> = \[(.*?)\]", core, re.S)
         self.assertIsNotNone(match)
-        self.assertEqual(re.findall(r"\.([A-Za-z0-9_]+)", match.group(1)), ['gif', 'spring', 'sway', 'deformation', 'raster', 'motion', 'surfaceGrip', 'surfacePatch', 'surfaceMotion', 'archiveRead', 'savedPetRead', 'downscale', 'subjectMask', 'maskRefinement', 'maskFusion', 'subjectCandidates', 'faceEstimate', 'faceReview', 'holeFiller', 'silhouetteDepth', 'ribbonDepth', 'bindingDepth', 'pairColor', 'integrity', 'landmarkLayout', 'partPlan', 'mouthKeyforms', 'layers', 'matteCleanup', 'mascotFace', 'followingHair', 'poseSweep', 'lipSyncAnalyzer', 'lipSyncTimeline', 'segmentation', 'faceDetect', 'partDecompose', 'partRepair', 'partDepth', 'partParallax', 'waveDecode', 'modelNames', 'feelingTokens', 'agentRouting', 'desktopPreferences', 'replyParse', 'sentenceStream'])
+        self.assertEqual(re.findall(r"\.([A-Za-z0-9_]+)", match.group(1)), ['gif', 'spring', 'sway', 'deformation', 'raster', 'motion', 'surfaceGrip', 'surfacePatch', 'surfaceMotion', 'archiveRead', 'savedPetRead', 'downscale', 'subjectMask', 'maskRefinement', 'maskFusion', 'subjectCandidates', 'faceEstimate', 'faceReview', 'holeFiller', 'silhouetteDepth', 'ribbonDepth', 'bindingDepth', 'pairColor', 'integrity', 'landmarkLayout', 'partPlan', 'mouthKeyforms', 'layers', 'matteCleanup', 'mascotFace', 'followingHair', 'poseSweep', 'lipSyncAnalyzer', 'lipSyncTimeline', 'segmentation', 'faceDetect', 'partDecompose', 'partRepair', 'partDepth', 'partParallax', 'waveDecode', 'modelNames', 'feelingTokens', 'agentRouting', 'desktopPreferences', 'replyParse', 'sentenceStream', 'speechSegments'])
         self.assertIn('CASTOR_RUST_MODULES', core)
         self.assertIn("#if DEBUG || CASTOR_RUST_COMPARE", core)
         expected = {
@@ -577,7 +577,7 @@ class RustCoreContractTests(unittest.TestCase):
             "packageCheck", "zipExtract", "installFlow", "inAppRecords", "installLayout", "modelFiles",
             "localChat", "neuralSpeech", "claudeBridge", "codexServer",
         }
-        self.assertEqual(phase5 & defaults, {"waveDecode", "modelNames", "feelingTokens", "agentRouting", "desktopPreferences", "replyParse", "sentenceStream"})
+        self.assertEqual(phase5 & defaults, {"waveDecode", "modelNames", "feelingTokens", "agentRouting", "desktopPreferences", "replyParse", "sentenceStream", "speechSegments"})
         sources = list((ROOT / "Arils/Sources").rglob("*.swift")) + list((ROOT / "CastorCore/Sources").rglob("*.swift")) + list((ROOT / "CastorDesktop/Sources").rglob("*.swift"))
         selected, fallback = set(), set()
         for source in sources:

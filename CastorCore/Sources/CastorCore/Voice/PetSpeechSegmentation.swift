@@ -1,12 +1,31 @@
+import ArilsCore
 import Foundation
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
 
 public nonisolated enum PetSpeechSegmenter {
     /// The segment tuning used for spoken replies. Shared by the full-reply path
     /// (`PetSpeechOutput.speak`) and the streamed-sentence path
     /// (`PetSpeechOutput.appendStreamedSentence`) so both produce identical granularity for the
     /// TTS requests and the response reader.
-    public static func spokenReplySegments(from text: String, isFirstSpokenText: Bool) -> [String] {
-        segments(
+    public static func spokenReplySegments(from text: String, isFirstSpokenText: Bool, backend: CoreBackend = .automatic) -> [String] {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.speechSegments) {
+            if rustPhase5ShouldFail(.speechSegments) {
+                RustCoreActivity.recordFallback(.speechSegments)
+            } else {
+                switch Self.rustSegments(text, mode: .spoken(isFirstSpokenText)) {
+                case .success(let segments):
+                    RustCoreActivity.recordRust(.speechSegments)
+                    return segments
+                case .failed:
+                    RustCoreActivity.recordFallback(.speechSegments)
+                }
+            }
+        }
+        #endif
+        return Self.swiftSegments(
             from: text,
             targetLength: 14,
             maximumLength: 18,
@@ -22,10 +41,80 @@ public nonisolated enum PetSpeechSegmenter {
     /// Segments for a neural voice: the whole reply as one request, divided
     /// between sentences only beyond `neuralSegmentLength` (and a single
     /// sentence longer than that at its most natural pause).
-    public static func neuralReplySegments(from text: String) -> [String] {
+    public static func neuralReplySegments(from text: String, backend: CoreBackend = .automatic) -> [String] {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.speechSegments) {
+            if rustPhase5ShouldFail(.speechSegments) {
+                RustCoreActivity.recordFallback(.speechSegments)
+            } else {
+                switch Self.rustSegments(text, mode: .neural) {
+                case .success(let segments):
+                    RustCoreActivity.recordRust(.speechSegments)
+                    return segments
+                case .failed:
+                    RustCoreActivity.recordFallback(.speechSegments)
+                }
+            }
+        }
+        #endif
+        return Self.swiftNeuralReplySegments(from: text)
+    }
+
+    /// `first` and `second` read as one neural request, or nil when that
+    /// would exceed `neuralSegmentLength`.
+    public static func neuralJoin(_ first: String, _ second: String, backend: CoreBackend = .automatic) -> String? {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.speechSegments) {
+            if rustPhase5ShouldFail(.speechSegments) {
+                RustCoreActivity.recordFallback(.speechSegments)
+            } else {
+                switch Self.rustNeuralJoin(first, second) {
+                case .success(let joined):
+                    RustCoreActivity.recordRust(.speechSegments)
+                    return joined
+                case .failed:
+                    RustCoreActivity.recordFallback(.speechSegments)
+                }
+            }
+        }
+        #endif
+        return Self.swiftNeuralJoin(first, second)
+    }
+
+    public static func segments(
+        from text: String,
+        targetLength: Int? = nil,
+        maximumLength: Int = 80,
+        shrinkFirstSegment: Bool = false,
+        backend: CoreBackend = .automatic
+    ) -> [String] {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.speechSegments) {
+            if rustPhase5ShouldFail(.speechSegments) {
+                RustCoreActivity.recordFallback(.speechSegments)
+            } else {
+                switch Self.rustSegments(text, mode: .general(targetLength, maximumLength, shrinkFirstSegment)) {
+                case .success(let segments):
+                    RustCoreActivity.recordRust(.speechSegments)
+                    return segments
+                case .failed:
+                    RustCoreActivity.recordFallback(.speechSegments)
+                }
+            }
+        }
+        #endif
+        return Self.swiftSegments(
+            from: text,
+            targetLength: targetLength,
+            maximumLength: maximumLength,
+            shrinkFirstSegment: shrinkFirstSegment
+        )
+    }
+
+    private static func swiftNeuralReplySegments(from text: String) -> [String] {
         var joined: [String] = []
-        for sentence in segments(from: text, maximumLength: neuralSegmentLength) {
-            if let last = joined.last, let merged = neuralJoin(last, sentence) {
+        for sentence in swiftSegments(from: text, maximumLength: neuralSegmentLength) {
+            if let last = joined.last, let merged = swiftNeuralJoin(last, sentence) {
                 joined[joined.count - 1] = merged
             } else {
                 joined.append(sentence)
@@ -34,15 +123,13 @@ public nonisolated enum PetSpeechSegmenter {
         return joined
     }
 
-    /// `first` and `second` read as one neural request, or nil when that
-    /// would exceed `neuralSegmentLength`.
-    public static func neuralJoin(_ first: String, _ second: String) -> String? {
+    private static func swiftNeuralJoin(_ first: String, _ second: String) -> String? {
         let needsSpace = first.last.map { $0.isASCII } ?? false
         let merged = first + (needsSpace ? " " : "") + second
         return merged.count <= neuralSegmentLength ? merged : nil
     }
 
-    public static func segments(
+    private static func swiftSegments(
         from text: String,
         targetLength: Int? = nil,
         maximumLength: Int = 80,
@@ -248,6 +335,129 @@ public nonisolated enum PetSpeechSegmenter {
             segments.append(trimmed)
         }
     }
+
+    #if CASTOR_RUST_CORE
+    private enum RustSegmentsMode {
+        case general(Int?, Int, Bool)
+        case spoken(Bool)
+        case neural
+    }
+
+    private enum RustSegmentsResult {
+        case success([String])
+        case failed
+    }
+
+    private enum RustJoinResult {
+        case success(String?)
+        case failed
+    }
+
+    private static func decodeRustUTF8(_ slice: UnsafeRawBufferPointer) -> String? {
+        guard String(bytes: slice, encoding: .utf8) != nil else { return nil }
+        return String(decoding: slice, as: UTF8.self)
+    }
+
+    private static func rustSegments(_ text: String, mode: RustSegmentsMode) -> RustSegmentsResult {
+        let bytes = Array(text.utf8)
+        var pointer: UnsafeMutablePointer<UInt8>?
+        var length = 0
+        let status: Int32 = bytes.withUnsafeBufferPointer { buffer in
+            func call(_ base: UnsafePointer<UInt8>, _ count: Int) -> Int32 {
+                switch mode {
+                case .general(let target, let maximum, let shrink):
+                    return castor_conversation_speech_segments(
+                        base, count,
+                        target == nil ? 0 : 1,
+                        Int64(target ?? 0),
+                        Int64(maximum),
+                        shrink ? 1 : 0,
+                        &pointer, &length
+                    )
+                case .spoken(let isFirst):
+                    return castor_conversation_speech_spoken(
+                        base, count, isFirst ? 1 : 0, &pointer, &length)
+                case .neural:
+                    return castor_conversation_speech_neural(base, count, &pointer, &length)
+                }
+            }
+            if let base = buffer.baseAddress {
+                return call(base, buffer.count)
+            }
+            var dummy: UInt8 = 0
+            return withUnsafePointer(to: &dummy) { call($0, 0) }
+        }
+        guard status == Int32(CASTOR_CONVERSATION_OK), let pointer, length >= 12 else {
+            return .failed
+        }
+        defer { castor_conversation_result_free(pointer, length) }
+        let blob = UnsafeRawBufferPointer(start: pointer, count: length)
+        func u32(_ offset: Int) -> UInt32 {
+            UInt32(blob[offset]) | UInt32(blob[offset + 1]) << 8
+                | UInt32(blob[offset + 2]) << 16 | UInt32(blob[offset + 3]) << 24
+        }
+        guard blob[0] == 0x43, blob[1] == 0x53, blob[2] == 0x45, blob[3] == 0x47,
+              u32(4) == 1 else { return .failed }
+        let count = Int(u32(8))
+        guard count <= (length - 12) / 4 else { return .failed }
+        var segments: [String] = []
+        segments.reserveCapacity(count)
+        var offset = 12
+        for _ in 0..<count {
+            guard offset + 4 <= length else { return .failed }
+            let byteLength = Int(u32(offset))
+            offset += 4
+            guard byteLength <= length - offset else { return .failed }
+            let slice = UnsafeRawBufferPointer(rebasing: blob[offset..<(offset + byteLength)])
+            guard let segment = decodeRustUTF8(slice) else { return .failed }
+            segments.append(segment)
+            offset += byteLength
+        }
+        guard offset == length else { return .failed }
+        return .success(segments)
+    }
+
+    private static func rustNeuralJoin(_ first: String, _ second: String) -> RustJoinResult {
+        let firstBytes = Array(first.utf8)
+        let secondBytes = Array(second.utf8)
+        var pointer: UnsafeMutablePointer<UInt8>?
+        var length = 0
+        let status: Int32 = firstBytes.withUnsafeBufferPointer { firstBuffer in
+            secondBytes.withUnsafeBufferPointer { secondBuffer in
+                var dummy: UInt8 = 0
+                return withUnsafePointer(to: &dummy) { dummyPointer in
+                    let firstBase = firstBuffer.baseAddress ?? dummyPointer
+                    let secondBase = secondBuffer.baseAddress ?? dummyPointer
+                    return castor_conversation_speech_neural_join(
+                        firstBase, firstBuffer.count,
+                        secondBase, secondBuffer.count,
+                        &pointer, &length
+                    )
+                }
+            }
+        }
+        guard status == Int32(CASTOR_CONVERSATION_OK), let pointer, length >= 16 else {
+            return .failed
+        }
+        defer { castor_conversation_result_free(pointer, length) }
+        let blob = UnsafeRawBufferPointer(start: pointer, count: length)
+        func u32(_ offset: Int) -> UInt32 {
+            UInt32(blob[offset]) | UInt32(blob[offset + 1]) << 8
+                | UInt32(blob[offset + 2]) << 16 | UInt32(blob[offset + 3]) << 24
+        }
+        guard blob[0] == 0x43, blob[1] == 0x53, blob[2] == 0x4A, blob[3] == 0x4E,
+              u32(4) == 1 else { return .failed }
+        let present = u32(8)
+        let byteLength = Int(u32(12))
+        guard present <= 1, byteLength == length - 16 else { return .failed }
+        if present == 0 {
+            return .success(nil)
+        }
+        let slice = UnsafeRawBufferPointer(rebasing: blob[16..<length])
+        guard let joined = decodeRustUTF8(slice) else { return .failed }
+        return .success(joined)
+    }
+    #endif
 }
 
 /// Pure dB-to-0..1 normalization + asymmetric attack/release smoothing for the mouth-open energy

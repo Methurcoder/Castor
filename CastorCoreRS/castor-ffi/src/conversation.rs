@@ -16,6 +16,10 @@ use castor_conversation::limits::{self, ConversationError};
 use castor_conversation::model_names::parameter_scale_text;
 use castor_conversation::reply_parse::{parse_reply, OllamaReply};
 use castor_conversation::sentence_stream::SentenceStream;
+use castor_conversation::speech_segments::{
+    neural_join, neural_reply_segments, reader_current_line, reader_layout, segments_from,
+    spoken_reply_segments, ReaderLayout,
+};
 use castor_conversation::wave::decode_wave;
 
 use crate::{FfiHandle, CASTOR_INTERNAL_ERROR, CASTOR_INVALID_ARGUMENT, CASTOR_INVALID_STATE, CASTOR_OK};
@@ -32,6 +36,9 @@ const ROUTING_RESULT_VERSION: u32 = 1;
 const PREFERENCES_RESULT_VERSION: u32 = 1;
 const REPLY_RESULT_VERSION: u32 = 1;
 const SENTENCE_STREAM_RESULT_VERSION: u32 = 1;
+const SPEECH_SEGMENTS_RESULT_VERSION: u32 = 1;
+const NEURAL_JOIN_RESULT_VERSION: u32 = 1;
+const READER_LAYOUT_RESULT_VERSION: u32 = 1;
 
 /// Reusable conversation/settings state. The poison flag is set when an FFI
 /// call on this handle panics; afterwards only destruction is allowed.
@@ -277,6 +284,189 @@ fn sentence_flush_blob(remainder: Option<&str>) -> Result<Vec<u8>, ConversationE
     bytes.extend_from_slice(&length.to_le_bytes());
     bytes.extend_from_slice(text.as_bytes());
     Ok(bytes)
+}
+
+fn speech_segments_blob(segments: &[String]) -> Result<Vec<u8>, ConversationError> {
+    let count = u32::try_from(segments.len()).map_err(|_| ConversationError::Limit("segments"))?;
+    let mut total = 12usize;
+    for segment in segments {
+        let _ = u32::try_from(segment.len()).map_err(|_| ConversationError::Limit("segment"))?;
+        total = total
+            .checked_add(4)
+            .and_then(|value| value.checked_add(segment.len()))
+            .ok_or(ConversationError::InvalidArgument)?;
+    }
+    let mut bytes = allocate_blob(total)?;
+    bytes.extend_from_slice(b"CSEG");
+    bytes.extend_from_slice(&SPEECH_SEGMENTS_RESULT_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&count.to_le_bytes());
+    for segment in segments {
+        let len = u32::try_from(segment.len()).map_err(|_| ConversationError::Limit("segment"))?;
+        bytes.extend_from_slice(&len.to_le_bytes());
+        bytes.extend_from_slice(segment.as_bytes());
+    }
+    Ok(bytes)
+}
+
+fn neural_join_blob(joined: Option<&str>) -> Result<Vec<u8>, ConversationError> {
+    let (present, text) = match joined {
+        Some(text) => (1u32, text),
+        None => (0u32, ""),
+    };
+    let len = u32::try_from(text.len()).map_err(|_| ConversationError::Limit("join"))?;
+    let total = 16usize
+        .checked_add(text.len())
+        .ok_or(ConversationError::InvalidArgument)?;
+    let mut bytes = allocate_blob(total)?;
+    bytes.extend_from_slice(b"CSJN");
+    bytes.extend_from_slice(&NEURAL_JOIN_RESULT_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&present.to_le_bytes());
+    bytes.extend_from_slice(&len.to_le_bytes());
+    bytes.extend_from_slice(text.as_bytes());
+    Ok(bytes)
+}
+
+fn layout_blob(layout: &ReaderLayout) -> Result<Vec<u8>, ConversationError> {
+    let line_count = u32::try_from(layout.lines.len()).map_err(|_| ConversationError::Limit("lines"))?;
+    let owner_count =
+        u32::try_from(layout.segment_of_line.len()).map_err(|_| ConversationError::Limit("owners"))?;
+    let mut total = 16usize;
+    for line in &layout.lines {
+        let _ = u32::try_from(line.len()).map_err(|_| ConversationError::Limit("line"))?;
+        total = total
+            .checked_add(4)
+            .and_then(|value| value.checked_add(line.len()))
+            .ok_or(ConversationError::InvalidArgument)?;
+    }
+    let owner_bytes = layout
+        .segment_of_line
+        .len()
+        .checked_mul(4)
+        .ok_or(ConversationError::InvalidArgument)?;
+    total = total
+        .checked_add(owner_bytes)
+        .ok_or(ConversationError::InvalidArgument)?;
+    let mut bytes = allocate_blob(total)?;
+    bytes.extend_from_slice(b"CLAY");
+    bytes.extend_from_slice(&READER_LAYOUT_RESULT_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&line_count.to_le_bytes());
+    bytes.extend_from_slice(&owner_count.to_le_bytes());
+    for line in &layout.lines {
+        let len = u32::try_from(line.len()).map_err(|_| ConversationError::Limit("line"))?;
+        bytes.extend_from_slice(&len.to_le_bytes());
+        bytes.extend_from_slice(line.as_bytes());
+    }
+    for &owner in &layout.segment_of_line {
+        let owner32 = i32::try_from(owner).map_err(|_| ConversationError::Limit("owner"))?;
+        bytes.extend_from_slice(&owner32.to_le_bytes());
+    }
+    Ok(bytes)
+}
+
+fn parse_packed_strings(data: &[u8]) -> Result<Vec<String>, ConversationError> {
+    let bad = || ConversationError::Malformed("speech segments");
+    if data.len() < 4 {
+        return Err(bad());
+    }
+    let count = u32::from_le_bytes([data[0], data[1], data[2], data[3]]) as usize;
+    let mut offset = 4usize;
+    if count > data.len().saturating_sub(4) / 4 {
+        return Err(bad());
+    }
+    let mut values: Vec<String> = Vec::new();
+    values
+        .try_reserve_exact(count)
+        .map_err(|_| ConversationError::Allocation)?;
+    for _ in 0..count {
+        if offset + 4 > data.len() {
+            return Err(bad());
+        }
+        let len = u32::from_le_bytes([
+            data[offset],
+            data[offset + 1],
+            data[offset + 2],
+            data[offset + 3],
+        ]) as usize;
+        offset += 4;
+        let end = offset.checked_add(len).ok_or_else(bad)?;
+        if end > data.len() {
+            return Err(bad());
+        }
+        let text = core::str::from_utf8(&data[offset..end]).map_err(|_| bad())?;
+        let mut owned = String::new();
+        owned
+            .try_reserve_exact(text.len())
+            .map_err(|_| ConversationError::Allocation)?;
+        owned.push_str(text);
+        values
+            .try_reserve(1)
+            .map_err(|_| ConversationError::Allocation)?;
+        values.push(owned);
+        offset = end;
+    }
+    if offset != data.len() {
+        return Err(bad());
+    }
+    Ok(values)
+}
+
+fn parse_layout_blob(data: &[u8]) -> Result<ReaderLayout, ConversationError> {
+    let bad = || ConversationError::Malformed("reader layout");
+    if data.len() < 16 || &data[0..4] != b"CLAY" {
+        return Err(bad());
+    }
+    let version = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);
+    let line_count = u32::from_le_bytes([data[8], data[9], data[10], data[11]]) as usize;
+    let owner_count = u32::from_le_bytes([data[12], data[13], data[14], data[15]]) as usize;
+    if version != 1 || line_count != owner_count {
+        return Err(bad());
+    }
+    let mut offset = 16usize;
+    let mut lines: Vec<String> = Vec::new();
+    lines.try_reserve_exact(line_count).map_err(|_| ConversationError::Allocation)?;
+    for _ in 0..line_count {
+        if offset + 4 > data.len() {
+            return Err(bad());
+        }
+        let len = u32::from_le_bytes([
+            data[offset],
+            data[offset + 1],
+            data[offset + 2],
+            data[offset + 3],
+        ]) as usize;
+        offset += 4;
+        let end = offset.checked_add(len).ok_or_else(bad)?;
+        if end > data.len() {
+            return Err(bad());
+        }
+        let text = core::str::from_utf8(&data[offset..end]).map_err(|_| bad())?;
+        let mut owned = String::new();
+        owned.try_reserve_exact(text.len()).map_err(|_| ConversationError::Allocation)?;
+        owned.push_str(text);
+        lines.try_reserve(1).map_err(|_| ConversationError::Allocation)?;
+        lines.push(owned);
+        offset = end;
+    }
+    let mut owners: Vec<i64> = Vec::new();
+    owners.try_reserve_exact(owner_count).map_err(|_| ConversationError::Allocation)?;
+    for _ in 0..owner_count {
+        if offset + 4 > data.len() {
+            return Err(bad());
+        }
+        let owner = i32::from_le_bytes([
+            data[offset],
+            data[offset + 1],
+            data[offset + 2],
+            data[offset + 3],
+        ]);
+        owners.try_reserve(1).map_err(|_| ConversationError::Allocation)?;
+        owners.push(owner as i64);
+        offset += 4;
+    }
+    if offset != data.len() {
+        return Err(bad());
+    }
+    Ok(ReaderLayout { lines, segment_of_line: owners })
 }
 
 crate::castor_ffi! {
@@ -636,6 +826,175 @@ crate::castor_ffi! {
             Err(error) => return kernel_status_for(error),
         };
         write_blob(blob, out_blob, out_length)
+    }
+}
+
+crate::castor_ffi! {
+    /// Segments UTF-8 reply text (at most 4 MiB) with optional target length
+    /// and maximum length (in Swift Characters) into a `CSEG` blob.
+    fn castor_conversation_speech_segments(
+        data: *const u8,
+        data_length: usize,
+        has_target: u32,
+        target: i64,
+        maximum: i64,
+        shrink_first: u32,
+        out_blob: *mut *mut u8,
+        out_length: *mut usize,
+    ) -> i32 {
+        if out_blob.is_null() || out_length.is_null() || has_target > 1 || shrink_first > 1 {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let text = match utf8_input(data, data_length) {
+            Ok(text) => text,
+            Err(error) => return kernel_status_for(error),
+        };
+        let target = if has_target == 1 { Some(target) } else { None };
+        let blob = match segments_from(text, target, maximum, shrink_first == 1)
+            .and_then(|segments| speech_segments_blob(&segments))
+        {
+            Ok(blob) => blob,
+            Err(error) => return kernel_status_for(error),
+        };
+        write_blob(blob, out_blob, out_length)
+    }
+}
+
+crate::castor_ffi! {
+    /// Segments one spoken reply (14/18 Character tuning, first-segment
+    /// shrink flag) into a `CSEG` blob.
+    fn castor_conversation_speech_spoken(
+        data: *const u8,
+        data_length: usize,
+        is_first: u32,
+        out_blob: *mut *mut u8,
+        out_length: *mut usize,
+    ) -> i32 {
+        if out_blob.is_null() || out_length.is_null() || is_first > 1 {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let text = match utf8_input(data, data_length) {
+            Ok(text) => text,
+            Err(error) => return kernel_status_for(error),
+        };
+        let blob = match spoken_reply_segments(text, is_first == 1)
+            .and_then(|segments| speech_segments_blob(&segments))
+        {
+            Ok(blob) => blob,
+            Err(error) => return kernel_status_for(error),
+        };
+        write_blob(blob, out_blob, out_length)
+    }
+}
+
+crate::castor_ffi! {
+    /// Segments one neural reply (whole reply up to 400 Characters) into a
+    /// `CSEG` blob.
+    fn castor_conversation_speech_neural(
+        data: *const u8,
+        data_length: usize,
+        out_blob: *mut *mut u8,
+        out_length: *mut usize,
+    ) -> i32 {
+        if out_blob.is_null() || out_length.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let text = match utf8_input(data, data_length) {
+            Ok(text) => text,
+            Err(error) => return kernel_status_for(error),
+        };
+        let blob = match neural_reply_segments(text).and_then(|segments| speech_segments_blob(&segments)) {
+            Ok(blob) => blob,
+            Err(error) => return kernel_status_for(error),
+        };
+        write_blob(blob, out_blob, out_length)
+    }
+}
+
+crate::castor_ffi! {
+    /// Joins two neural segments when the merged text is at most 400
+    /// Characters, returning a `CSJN` blob (present flag, length, text).
+    fn castor_conversation_speech_neural_join(
+        first: *const u8,
+        first_length: usize,
+        second: *const u8,
+        second_length: usize,
+        out_blob: *mut *mut u8,
+        out_length: *mut usize,
+    ) -> i32 {
+        if out_blob.is_null() || out_length.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let left = match utf8_input(first, first_length) {
+            Ok(text) => text,
+            Err(error) => return kernel_status_for(error),
+        };
+        let right = match utf8_input(second, second_length) {
+            Ok(text) => text,
+            Err(error) => return kernel_status_for(error),
+        };
+        let blob = match neural_join(left, right).and_then(|joined| neural_join_blob(joined.as_deref())) {
+            Ok(blob) => blob,
+            Err(error) => return kernel_status_for(error),
+        };
+        write_blob(blob, out_blob, out_length)
+    }
+}
+
+crate::castor_ffi! {
+    /// Builds reader lines for a packed list of segment strings (u32 count,
+    /// then u32 byte_length + UTF-8 bytes each; at most 4 MiB) into a `CLAY`
+    /// blob: magic, version 1, u32 line_count, u32 owner_count, line strings
+    /// (u32 length + bytes), then owner_count i32 segment indices.
+    fn castor_conversation_reader_layout(
+        data: *const u8,
+        data_length: usize,
+        out_blob: *mut *mut u8,
+        out_length: *mut usize,
+    ) -> i32 {
+        if data.is_null() || out_blob.is_null() || out_length.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        if let Err(error) = limits::check_input_len(data_length) {
+            return kernel_status_for(error);
+        }
+        let input = slice::from_raw_parts(data, data_length);
+        let segments = match parse_packed_strings(input) {
+            Ok(segments) => segments,
+            Err(error) => return kernel_status_for(error),
+        };
+        let blob = match reader_layout(&segments).and_then(|layout| layout_blob(&layout)) {
+            Ok(blob) => blob,
+            Err(error) => return kernel_status_for(error),
+        };
+        write_blob(blob, out_blob, out_length)
+    }
+}
+
+crate::castor_ffi! {
+    /// Returns the reader line index for one playback position inside a
+    /// `CLAY` layout blob (at most 4 MiB).
+    fn castor_conversation_reader_current_line(
+        data: *const u8,
+        data_length: usize,
+        segment_index: i64,
+        progress_bits: u64,
+        out_line: *mut i64,
+    ) -> i32 {
+        if data.is_null() || out_line.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        if let Err(error) = limits::check_input_len(data_length) {
+            return kernel_status_for(error);
+        }
+        let input = slice::from_raw_parts(data, data_length);
+        let layout = match parse_layout_blob(input) {
+            Ok(layout) => layout,
+            Err(error) => return kernel_status_for(error),
+        };
+        let line = reader_current_line(&layout, segment_index, f64::from_bits(progress_bits));
+        unsafe { *out_line = line };
+        CASTOR_OK
     }
 }
 

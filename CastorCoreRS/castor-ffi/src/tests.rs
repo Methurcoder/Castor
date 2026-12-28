@@ -5722,3 +5722,149 @@ fn conversation_sentence_stream_state_blobs_and_limits() {
     );
     unsafe { conversation::castor_conversation_handle_free(handle) };
 }
+
+#[test]
+fn conversation_speech_segments_and_reader_blobs() {
+    let text = "こんにちは。元気です。".as_bytes();
+    let mut blob: *mut u8 = std::ptr::null_mut();
+    let mut length = 0usize;
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_speech_segments(
+                text.as_ptr(), text.len(), 0, 0, 80, 0, &mut blob, &mut length)
+        },
+        CASTOR_OK
+    );
+    let bytes = unsafe { std::slice::from_raw_parts(blob, length) };
+    assert_eq!(&bytes[0..4], b"CSEG");
+    assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 1);
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 2);
+    unsafe { conversation::castor_conversation_result_free(blob, length) };
+
+    let mut spoken_blob: *mut u8 = std::ptr::null_mut();
+    let mut spoken_length = 0usize;
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_speech_spoken(
+                text.as_ptr(), text.len(), 1, &mut spoken_blob, &mut spoken_length)
+        },
+        CASTOR_OK
+    );
+    let bytes = unsafe { std::slice::from_raw_parts(spoken_blob, spoken_length) };
+    assert_eq!(&bytes[0..4], b"CSEG");
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 2);
+    unsafe { conversation::castor_conversation_result_free(spoken_blob, spoken_length) };
+
+    let mut neural_blob: *mut u8 = std::ptr::null_mut();
+    let mut neural_length = 0usize;
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_speech_neural(
+                text.as_ptr(), text.len(), &mut neural_blob, &mut neural_length)
+        },
+        CASTOR_OK
+    );
+    let bytes = unsafe { std::slice::from_raw_parts(neural_blob, neural_length) };
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 1);
+    unsafe { conversation::castor_conversation_result_free(neural_blob, neural_length) };
+
+    let first = "Hello there.";
+    let second = "How are you?";
+    let mut join_blob: *mut u8 = std::ptr::null_mut();
+    let mut join_length = 0usize;
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_speech_neural_join(
+                first.as_ptr(), first.len(), second.as_ptr(), second.len(),
+                &mut join_blob, &mut join_length)
+        },
+        CASTOR_OK
+    );
+    let bytes = unsafe { std::slice::from_raw_parts(join_blob, join_length) };
+    assert_eq!(&bytes[0..4], b"CSJN");
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 1);
+    let len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    assert_eq!(&bytes[16..16 + len], b"Hello there. How are you?");
+    unsafe { conversation::castor_conversation_result_free(join_blob, join_length) };
+
+    // Packed list input: count=2, then two strings.
+    let mut packed = Vec::new();
+    packed.extend_from_slice(&2u32.to_le_bytes());
+    for part in ["こんにちは。", "元気です。"] {
+        packed.extend_from_slice(&(part.len() as u32).to_le_bytes());
+        packed.extend_from_slice(part.as_bytes());
+    }
+    let mut layout_blob: *mut u8 = std::ptr::null_mut();
+    let mut layout_length = 0usize;
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_reader_layout(
+                packed.as_ptr(), packed.len(), &mut layout_blob, &mut layout_length)
+        },
+        CASTOR_OK
+    );
+    let bytes = unsafe { std::slice::from_raw_parts(layout_blob, layout_length) };
+    assert_eq!(&bytes[0..4], b"CLAY");
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 2);
+    assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 2);
+    let mut line = -1i64;
+    let progress = 0.3f64.to_bits();
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_reader_current_line(
+                layout_blob, layout_length, 1, progress, &mut line)
+        },
+        CASTOR_OK
+    );
+    assert_eq!(line, 1);
+    unsafe { conversation::castor_conversation_result_free(layout_blob, layout_length) };
+
+    // Invalid UTF-8 and null pointers leave outputs untouched.
+    let invalid = [0xFFu8];
+    let mut untouched_blob = 0x1 as *mut u8;
+    let mut untouched_length = 999usize;
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_speech_segments(
+                invalid.as_ptr(), invalid.len(), 0, 0, 80, 0,
+                &mut untouched_blob, &mut untouched_length)
+        },
+        conversation::CASTOR_CONVERSATION_MALFORMED
+    );
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_speech_spoken(
+                invalid.as_ptr(), invalid.len(), 0,
+                &mut untouched_blob, &mut untouched_length)
+        },
+        conversation::CASTOR_CONVERSATION_MALFORMED
+    );
+    assert_eq!(untouched_blob as usize, 0x1);
+    assert_eq!(untouched_length, 999);
+    let mut untouched_line = 77i64;
+    let bad_layout = b"bad";
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_reader_current_line(
+                bad_layout.as_ptr(), bad_layout.len(), 0, 0, &mut untouched_line)
+        },
+        conversation::CASTOR_CONVERSATION_MALFORMED
+    );
+    assert_eq!(untouched_line, 77);
+
+    let huge = vec![b'a'; 4 * 1024 * 1024 + 1];
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_speech_neural(
+                huge.as_ptr(), huge.len(), &mut untouched_blob, &mut untouched_length)
+        },
+        conversation::CASTOR_CONVERSATION_LIMIT
+    );
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_speech_segments(
+                std::ptr::null(), 0, 0, 0, 80, 0, &mut untouched_blob, &mut untouched_length)
+        },
+        CASTOR_INVALID_ARGUMENT
+    );
+}

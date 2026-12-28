@@ -114,6 +114,39 @@ int32_t castor_conversation_reply_parse(const uint8_t *data, size_t data_length,
                                         uint32_t fallback_motion,
                                         uint8_t **out_blob, size_t *out_length);
 
+/* Speech segmentation result, magic "CSEG", version 1: u32 count, then for
+   each segment u32 byte_length + UTF-8 bytes. The general entry takes an
+   optional target length (has_target 0/1), maximum length, and shrink_first
+   flag; counts are Swift Characters. `spoken` uses 14/18 tuning,
+   `neural` uses the 400-Character whole-reply rule. `neural_join` takes two
+   UTF-8 strings (each at most 4 MiB) and returns magic "CSJN", version 1:
+   u32 present (0/1), u32 byte_length, UTF-8 merged text. */
+int32_t castor_conversation_speech_segments(const uint8_t *data, size_t data_length,
+                                            uint32_t has_target, int64_t target,
+                                            int64_t maximum, uint32_t shrink_first,
+                                            uint8_t **out_blob, size_t *out_length);
+int32_t castor_conversation_speech_spoken(const uint8_t *data, size_t data_length,
+                                          uint32_t is_first,
+                                          uint8_t **out_blob, size_t *out_length);
+int32_t castor_conversation_speech_neural(const uint8_t *data, size_t data_length,
+                                          uint8_t **out_blob, size_t *out_length);
+int32_t castor_conversation_speech_neural_join(const uint8_t *first, size_t first_length,
+                                               const uint8_t *second, size_t second_length,
+                                               uint8_t **out_blob, size_t *out_length);
+
+/* Reader layout: input is a packed list of segment strings (u32 count, then
+   u32 byte_length + UTF-8 bytes each; at most 4 MiB). Output magic "CLAY",
+   version 1: u32 line_count, u32 owner_count, line_count UTF-8 strings
+   (u32 byte_length + bytes), then owner_count i32 segment indices.
+   `reader_current_line` takes one CLAY blob (at most 4 MiB), segment_index as
+   i64, progress as f64 bits, and writes the line index to *out_line only on
+   success. */
+int32_t castor_conversation_reader_layout(const uint8_t *data, size_t data_length,
+                                          uint8_t **out_blob, size_t *out_length);
+int32_t castor_conversation_reader_current_line(const uint8_t *data, size_t data_length,
+                                                int64_t segment_index, uint64_t progress_bits,
+                                                int64_t *out_line);
+
 /* Desktop preferences result, magic "CPRF", version 1: u32 json_length, then
    UTF-8 canonical preferences JSON (explicit fields only, sorted keys). The
    `_read` entry parses one Preferences.json document; `_write` validates and

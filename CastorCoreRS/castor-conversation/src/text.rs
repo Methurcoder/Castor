@@ -133,10 +133,8 @@ pub fn swift_character_equals(grapheme: &str, target: &str) -> bool {
     if grapheme == target {
         return true;
     }
-    if grapheme.is_ascii() || target.is_ascii() {
-        // ASCII graphemes only equal ASCII strings without extra scalars.
-        return false;
-    }
+    // Unicode canonical equivalents can cross ASCII/non-ASCII (for example
+    // U+037E GREEK QUESTION MARK equals ";").
     let mut left = String::new();
     let mut right = String::new();
     if crate::canonical::normalize_nfd_into(grapheme, &mut left).is_err()
