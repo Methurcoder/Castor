@@ -131,6 +131,42 @@ struct CodexAppServerSessionTests {
         #expect(secondDeltas.values == ["fresh"])
     }
 
+    @Test(.timeLimit(.minutes(1))) func receivedMessagesLargerThanTheOneMiBDefaultAreDelivered() async throws {
+        let server = try StubCodexWebSocketServer()
+        defer { server.stop() }
+        let session = CodexAppServerSession(serviceProbe: { _ in true })
+        let statuses = LockedLog()
+        let task = Task { @MainActor in
+            try await session.send(
+                prompt: "large",
+                serverURL: "ws://127.0.0.1:\(server.port)",
+                workspacePath: "",
+                personalityInstruction: "",
+                onDelta: { _ in },
+                onStatus: { statuses.append($0) },
+                onApproval: { _ in }
+            )
+        }
+        #expect(await server.waitForRequest(method: "turn/start", count: 1))
+        #expect(await waitFor { statuses.contains("Codex is thinking...") })
+
+        // One WebSocket message just above URLSessionWebSocketTask's 1 MiB
+        // default. Before maximumMessageSize was raised, the receive failed
+        // and the whole turn ended disconnected.
+        let large = String(repeating: "a", count: 1_048_600)
+        server.sendNotification(
+            method: "item/agentMessage/delta",
+            params: ["turnId": "turn-1", "delta": large]
+        )
+        server.sendNotification(
+            method: "turn/completed",
+            params: ["turn": ["id": "turn-1", "status": "completed"]]
+        )
+        let reply = try await task.value
+        #expect(reply == large)
+        #expect(reply.utf8.count == 1_048_600)
+    }
+
     private func waitFor(
         timeoutMilliseconds: Int = 2000,
         _ condition: () -> Bool

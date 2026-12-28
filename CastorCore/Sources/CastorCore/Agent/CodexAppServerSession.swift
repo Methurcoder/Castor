@@ -406,6 +406,11 @@ public final class CodexAppServerSession {
             }
         }
         let task = URLSession.shared.webSocketTask(with: url)
+        // URLSessionWebSocketTask defaults to 1 MiB per received message, but
+        // CodexGeneratedImage accepts generated image payloads up to 90,000,000
+        // characters in one notification. Allow the same 100,000,000-byte
+        // message budget the Rust transport uses.
+        task.maximumMessageSize = 100_000_000
         socket = task
         connectedURL = url
         task.resume()
