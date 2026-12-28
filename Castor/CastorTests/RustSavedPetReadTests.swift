@@ -71,7 +71,7 @@ struct SavedPetReadIntegrationTests {
                 #expect(automatic.evasionStyle?.rawValue == "robot")
                 #if DEBUG || CASTOR_RUST_COMPARE
                 let automaticCounts = appSavedPetActivity()
-                if CoreBackend.automatic.runsRust(.savedPetRead) {
+                if SavedPetRead.isRustLinked, CoreBackend.automatic.runsRust(.savedPetRead) {
                     #expect(automaticCounts.rust == 1 && automaticCounts.fallback == 0,
                             "\(automaticCounts)")
                 } else {
