@@ -68,7 +68,7 @@ public struct LipSyncTimeline: Sendable, Equatable {
         analyze(samples: samples, sampleRate: sampleRate, frameRate: frameRate, backend: .automatic)
     }
 
-    /// `.rust` analyzes the whole clip in the shared Rust core (portable DFT).
+    /// `.rust` analyzes the whole clip in the shared Rust core (portable FFT).
     public static func analyze(samples: [Float], sampleRate: Double, frameRate: Double = 60,
                                backend: CoreBackend) -> LipSyncTimeline {
         guard !samples.isEmpty, sampleRate.isFinite, sampleRate > 0, frameRate > 0 else {
@@ -83,7 +83,8 @@ public struct LipSyncTimeline: Sendable, Equatable {
             #endif
             let count = castor_lipsync_timeline_frame_count(samples.count, sampleRate, frameRate)
             var open = [Float](repeating: 0, count: count), form = [Float](repeating: 0, count: count)
-            let status = samples.withUnsafeBufferPointer { s in
+            let forcedFailure = lipSyncRustShouldFail(.lipSyncTimeline)
+            let status: Int32 = forcedFailure ? 1 : samples.withUnsafeBufferPointer { s in
                 open.withUnsafeMutableBufferPointer { o in
                     form.withUnsafeMutableBufferPointer { f in
                         castor_lipsync_timeline(s.baseAddress, s.count, sampleRate, frameRate,
@@ -97,6 +98,7 @@ public struct LipSyncTimeline: Sendable, Equatable {
                     LipSyncFrame(open: $0, form: $1, smoothing: frameSmoothing)
                 })
             }
+            RustCoreActivity.recordFallback(.lipSyncTimeline)
         }
         #endif
         let analyzer = LipSyncAnalyzer()

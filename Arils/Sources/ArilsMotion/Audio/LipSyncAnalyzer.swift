@@ -89,6 +89,75 @@ public final class LipSyncAnalyzer: @unchecked Sendable {
         return real * real + imaginary * imaginary
     }
 
+    private struct PortableTables {
+        let hann: [Float]
+        let cos: [Float]
+        let sin: [Float]
+        let reverse: [Int]
+    }
+
+    private static let portableTables: PortableTables = {
+        let n = windowSize
+        let half = n / 2
+        var hann = [Float](repeating: 0, count: n)
+        var cosTable = [Float](repeating: 0, count: half)
+        var sinTable = [Float](repeating: 0, count: half)
+        for i in 0..<n {
+            let angle = 2 * Double.pi * Double(i) / Double(n)
+            hann[i] = Float(0.5 * (1 - cos(angle)))
+            if i < half {
+                cosTable[i] = Float(cos(angle))
+                sinTable[i] = Float(-sin(angle))
+            }
+        }
+        var reverse = [Int](repeating: 0, count: n)
+        let bits = n.trailingZeroBitCount
+        for i in 0..<n {
+            var value = i
+            var reversed = 0
+            for _ in 0..<bits {
+                reversed = (reversed << 1) | (value & 1)
+                value >>= 1
+            }
+            reverse[i] = reversed
+        }
+        return PortableTables(hann: hann, cos: cosTable, sin: sinTable, reverse: reverse)
+    }()
+
+    /// Radix-2 transform of the windowed samples. The tables are computed in
+    /// double precision once and rounded, matching the Rust core bit for bit.
+    private static func portableTransform(_ window: [Float], tables: PortableTables) -> ([Float], [Float]) {
+        let n = windowSize
+        var real = [Float](repeating: 0, count: n)
+        var imaginary = [Float](repeating: 0, count: n)
+        for i in 0..<n {
+            real[tables.reverse[i]] = window[i] * tables.hann[i]
+        }
+        var size = 2
+        while size <= n {
+            let half = size / 2
+            let step = n / size
+            for start in stride(from: 0, to: n, by: size) {
+                for k in 0..<half {
+                    let c = tables.cos[k * step]
+                    let s = tables.sin[k * step]
+                    let a = start + k
+                    let b = start + k + half
+                    let x = real[b] * c - imaginary[b] * s
+                    let y = real[b] * s + imaginary[b] * c
+                    let realA = real[a]
+                    let imaginaryA = imaginary[a]
+                    real[b] = realA - x
+                    imaginary[b] = imaginaryA - y
+                    real[a] = realA + x
+                    imaginary[a] = imaginaryA + y
+                }
+            }
+            size *= 2
+        }
+        return (real, imaginary)
+    }
+
     // MARK: - Push
 
     /// Feeds PCM samples (mono; interleave-averaged upstream if needed).
@@ -182,7 +251,7 @@ public final class LipSyncAnalyzer: @unchecked Sendable {
         analyze(window: window, sampleRate: sampleRate, backend: .automatic)
     }
 
-    /// `.rust` runs the portable DFT in the shared Rust core
+    /// `.rust` runs the portable FFT in the shared Rust core
     /// (CastorCoreRS/castor-motion); `.swift` keeps Accelerate where it exists.
     public func analyze(window: [Float], sampleRate: Double, backend: CoreBackend) -> LipSyncFrame {
         precondition(window.count == Self.windowSize)
@@ -195,18 +264,20 @@ public final class LipSyncAnalyzer: @unchecked Sendable {
             castor_core_set_swift_debug_math(1)
             #endif
             var open: Float = 0, form: Float = 0
-            let status = window.withUnsafeBufferPointer {
+            let forcedFailure = lipSyncRustShouldFail(.lipSyncAnalyzer)
+            let status: Int32 = forcedFailure ? 1 : window.withUnsafeBufferPointer {
                 castor_lipsync_analyze($0.baseAddress, $0.count, sampleRate, &open, &form)
             }
             if status == 0 {
                 RustCoreActivity.recordRust(.lipSyncAnalyzer)
                 return LipSyncFrame(open: open, form: form)
             }
+            RustCoreActivity.recordFallback(.lipSyncAnalyzer)
         }
         #endif
         #if !canImport(Accelerate)
         // Windows/Linux: the one portable implementation the Rust port mirrors.
-        return Self.portableAnalyze(window: window, sampleRate: sampleRate, hann: hannWindow)
+        return Self.portableAnalyze(window: window, sampleRate: sampleRate)
         #else
 
         // Openness from RMS over the newest quarter (~5 ms resolution beats
@@ -263,7 +334,7 @@ public final class LipSyncAnalyzer: @unchecked Sendable {
 
     /// The analysis without Accelerate, on every platform (the Windows path
     /// and the reference for the Rust port).
-    static func portableAnalyze(window: [Float], sampleRate: Double, hann: [Float]) -> LipSyncFrame {
+    static func portableAnalyze(window: [Float], sampleRate: Double) -> LipSyncFrame {
         let recent = Array(window.suffix(windowSize / 4))
         let meanSquare = recent.reduce(0) { $0 + $1 * $1 } / Float(max(1, recent.count))
         let decibels = 20 * log10(max(sqrt(meanSquare), 1e-6))
@@ -272,13 +343,17 @@ public final class LipSyncAnalyzer: @unchecked Sendable {
         var form: Float = 0
         if open > 0.02 {
             let binWidth = sampleRate / Double(windowSize)
-            let windowed = zip(window, hann).map { $0 * $1 }
+            let (real, imaginary) = Self.portableTransform(window, tables: Self.portableTables)
             func bandEnergy(_ low: Double, _ high: Double) -> Float {
                 let first = max(1, Int(low / binWidth))
                 let last = min(windowSize / 2 - 1, Int(high / binWidth))
                 guard last >= first else { return 0 }
                 var energy: Float = 0
-                for bin in first...last { energy += portableBinPower(windowed, bin: bin) }
+                for bin in first...last {
+                    let re = real[bin]
+                    let im = imaginary[bin]
+                    energy += re * re + im * im
+                }
                 return energy
             }
             let lowBand = bandEnergy(100, 800)

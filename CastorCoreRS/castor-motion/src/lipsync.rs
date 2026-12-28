@@ -1,28 +1,54 @@
 //! Port of the portable (non-Accelerate) path of `LipSyncAnalyzer.analyze`
 //! and of `LipSyncTimeline.analyze` (ArilsMotion/Audio).
 
-use crate::core::{clamp, smax, trig, SWIFT_PI};
+use crate::core::{clamp, smax};
 
 pub const WINDOW_SIZE: usize = 1024;
 
-/// `LipSyncAnalyzer.portableHannWindow`.
-pub fn hann_window(count: usize) -> Vec<f32> {
-    let n = count as f32;
-    (0..count).map(|i| 0.5 * (1.0 - trig::cos(2.0 * SWIFT_PI * i as f32 / n))).collect()
+/// Twiddles and window for the 1024-point transform, made once.
+struct Tables {
+    hann: [f32; WINDOW_SIZE],
+    cos: [f32; WINDOW_SIZE / 2],
+    sin: [f32; WINDOW_SIZE / 2],
 }
 
-/// `LipSyncAnalyzer.portableBinPower`: one DFT bin, |X[bin]|^2.
-pub fn bin_power(windowed: &[f32], bin: usize) -> f32 {
-    let mut real = 0f32;
-    let mut imaginary = 0f32;
-    let step = -2.0 * SWIFT_PI * bin as f32 / windowed.len() as f32;
-    for (n, &value) in windowed.iter().enumerate() {
-        let angle = step * n as f32;
-        let (sin_angle, cos_angle) = crate::core::sincos(angle);
-        real += value * cos_angle;
-        imaginary += value * sin_angle;
+fn tables() -> &'static Tables {
+    static TABLES: std::sync::OnceLock<Tables> = std::sync::OnceLock::new();
+    TABLES.get_or_init(|| {
+        let turn = |i: usize| 2.0 * std::f64::consts::PI * i as f64 / WINDOW_SIZE as f64;
+        Tables {
+            hann: std::array::from_fn(|i| (0.5 * (1.0 - turn(i).cos())) as f32),
+            cos: std::array::from_fn(|i| turn(i).cos() as f32),
+            sin: std::array::from_fn(|i| (-turn(i).sin()) as f32),
+        }
+    })
+}
+
+/// In-place radix-2 transform of the windowed samples: (real, imaginary).
+fn transform(window: &[f32]) -> ([f32; WINDOW_SIZE], [f32; WINDOW_SIZE]) {
+    let t = tables();
+    let (mut re, mut im) = ([0f32; WINDOW_SIZE], [0f32; WINDOW_SIZE]);
+    let bits = WINDOW_SIZE.trailing_zeros();
+    for i in 0..WINDOW_SIZE {
+        re[i.reverse_bits() >> (usize::BITS - bits)] = window[i] * t.hann[i];
     }
-    real * real + imaginary * imaginary
+    let mut size = 2;
+    while size <= WINDOW_SIZE {
+        let (half, step) = (size / 2, WINDOW_SIZE / size);
+        for start in (0..WINDOW_SIZE).step_by(size) {
+            for k in 0..half {
+                let (c, s) = (t.cos[k * step], t.sin[k * step]);
+                let (a, b) = (start + k, start + k + half);
+                let (x, y) = (re[b] * c - im[b] * s, re[b] * s + im[b] * c);
+                re[b] = re[a] - x;
+                im[b] = im[a] - y;
+                re[a] += x;
+                im[a] += y;
+            }
+        }
+        size *= 2;
+    }
+    (re, im)
 }
 
 /// `LipSyncAnalyzer.recentDecibels` without Accelerate.
@@ -37,7 +63,7 @@ pub fn recent_decibels(window: &[f32]) -> f32 {
 }
 
 /// `LipSyncAnalyzer.analyze` (portable path): (open, form).
-pub fn analyze(window: &[f32], sample_rate: f64, hann: &[f32]) -> (f32, f32) {
+pub fn analyze(window: &[f32], sample_rate: f64) -> (f32, f32) {
     let decibels = recent_decibels(window);
     let open = clamp((decibels + 42.0) / 28.0, 0.0, 1.0);
     if !(sample_rate.is_finite() && sample_rate > 0.0) {
@@ -46,7 +72,7 @@ pub fn analyze(window: &[f32], sample_rate: f64, hann: &[f32]) -> (f32, f32) {
     let mut form = 0f32;
     if open > 0.02 {
         let bin_width = sample_rate / WINDOW_SIZE as f64;
-        let windowed: Vec<f32> = window.iter().zip(hann).map(|(a, b)| a * b).collect();
+        let (re, im) = transform(window);
         let band = |low: f64, high: f64| -> f32 {
             let first = ((low / bin_width) as i64).max(1);
             let last = ((WINDOW_SIZE / 2 - 1) as i64).min((high / bin_width) as i64);
@@ -55,7 +81,7 @@ pub fn analyze(window: &[f32], sample_rate: f64, hann: &[f32]) -> (f32, f32) {
             }
             let mut energy = 0f32;
             for bin in first..=last {
-                energy += bin_power(&windowed, bin as usize);
+                energy += re[bin as usize] * re[bin as usize] + im[bin as usize] * im[bin as usize];
             }
             energy
         };
@@ -70,7 +96,7 @@ pub fn analyze(window: &[f32], sample_rate: f64, hann: &[f32]) -> (f32, f32) {
 }
 
 /// `LipSyncTimeline.analyze`: one (open, form) per frame.
-pub fn timeline(samples: &[f32], sample_rate: f64, frame_rate: f64, hann: &[f32]) -> Vec<(f32, f32)> {
+pub fn timeline(samples: &[f32], sample_rate: f64, frame_rate: f64) -> Vec<(f32, f32)> {
     if samples.is_empty() || !sample_rate.is_finite() || !(sample_rate > 0.0) || !(frame_rate > 0.0) {
         return Vec::new();
     }
@@ -94,10 +120,11 @@ pub fn timeline(samples: &[f32], sample_rate: f64, frame_rate: f64, hann: &[f32]
         for offset in 0..WINDOW_SIZE {
             let source = start + offset as i64;
             if source >= 0 && (source as usize) < samples.len() {
-                window[offset] = samples[source as usize];
+                let value = samples[source as usize];
+                window[offset] = if value.is_finite() { value } else { 0.0 };
             }
         }
-        forms[index] = analyze(&window, sample_rate, hann).1;
+        forms[index] = analyze(&window, sample_rate).1;
     }
     let mut voiced: Vec<f32> = decibels.iter().copied().filter(|&d| d > -60.0).collect();
     if voiced.is_empty() {

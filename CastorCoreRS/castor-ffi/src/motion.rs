@@ -496,7 +496,7 @@ crate::castor_ffi! {
 use castor_motion::lipsync;
 
 crate::castor_ffi! {
-    /// `LipSyncAnalyzer.analyze` (portable DFT): `window` holds 1024 samples.
+    /// `LipSyncAnalyzer.analyze` (portable 1024-point FFT): `window` holds 1024 samples.
     fn castor_lipsync_analyze(
         window: *const f32,
         window_length: usize,
@@ -507,8 +507,7 @@ crate::castor_ffi! {
         if window.is_null() || out_open.is_null() || out_form.is_null() || window_length != lipsync::WINDOW_SIZE {
             return CASTOR_INVALID_ARGUMENT;
         }
-        let hann = lipsync::hann_window(lipsync::WINDOW_SIZE);
-        let (open, form) = lipsync::analyze(slice::from_raw_parts(window, window_length), sample_rate, &hann);
+        let (open, form) = lipsync::analyze(slice::from_raw_parts(window, window_length), sample_rate);
         *out_open = open;
         *out_form = form;
         CASTOR_OK
@@ -560,8 +559,7 @@ crate::castor_ffi! {
             return CASTOR_INVALID_ARGUMENT;
         }
         let input = if sample_count == 0 { &[][..] } else { slice::from_raw_parts(samples, sample_count) };
-        let hann = lipsync::hann_window(lipsync::WINDOW_SIZE);
-        let frames = lipsync::timeline(input, sample_rate, frame_rate, &hann);
+        let frames = lipsync::timeline(input, sample_rate, frame_rate);
         if frames.len() > frame_capacity {
             return CASTOR_INTERNAL_ERROR;
         }

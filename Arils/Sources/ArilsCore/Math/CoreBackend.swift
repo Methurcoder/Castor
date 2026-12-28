@@ -49,7 +49,7 @@ public enum CoreModule: String, CaseIterable, Sendable {
     case matteCleanup, mascotFace, followingHair
 
     /// フェーズ1: 比較テストに通ったモジュールだけを足していく。
-    public static let rustByDefault: Set<CoreModule> = [.gif, .spring, .sway, .deformation, .raster, .motion, .surfaceGrip, .surfacePatch, .surfaceMotion, .archiveRead, .savedPetRead, .downscale, .subjectMask, .maskRefinement, .maskFusion, .subjectCandidates, .faceEstimate, .faceReview, .holeFiller, .silhouetteDepth, .ribbonDepth, .bindingDepth, .pairColor, .integrity, .landmarkLayout, .partPlan, .mouthKeyforms, .layers, .matteCleanup, .mascotFace, .followingHair, .poseSweep]
+    public static let rustByDefault: Set<CoreModule> = [.gif, .spring, .sway, .deformation, .raster, .motion, .surfaceGrip, .surfacePatch, .surfaceMotion, .archiveRead, .savedPetRead, .downscale, .subjectMask, .maskRefinement, .maskFusion, .subjectCandidates, .faceEstimate, .faceReview, .holeFiller, .silhouetteDepth, .ribbonDepth, .bindingDepth, .pairColor, .integrity, .landmarkLayout, .partPlan, .mouthKeyforms, .layers, .matteCleanup, .mascotFace, .followingHair, .poseSweep, .lipSyncAnalyzer, .lipSyncTimeline]
 
     #if DEBUG || CASTOR_RUST_COMPARE
     /// Comparison switchboard for Debug and `-DCASTOR_RUST_COMPARE` Release
