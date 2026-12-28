@@ -22,13 +22,15 @@ extension PartDecomposer {
                               rgba: [UInt8], width: Int, height: Int,
                               keepsDepthInput: Bool, refinerBatch: Int,
                               isCancelled: @Sendable () -> Bool) throws -> PartLayers {
-        guard width > 0, height > 0, width <= 65_535, height <= 65_535 else {
-            throw PartDecompositionError.invalidImage
-        }
+        guard width > 0, height > 0 else { throw PartDecompositionError.invalidImage }
         let (pixels, pixelOverflow) = width.multipliedReportingOverflow(by: height)
-        guard !pixelOverflow, pixels <= 1 << 28 else { throw PartDecompositionError.invalidImage }
+        guard !pixelOverflow else { throw PartRustFailure.failed }
+        guard width <= 65_535, height <= 65_535, pixels <= 1 << 28 else {
+            throw PartRustFailure.failed
+        }
         let (pixelBytes, byteOverflow) = pixels.multipliedReportingOverflow(by: 4)
-        guard !byteOverflow, rgba.count == pixelBytes else { throw PartDecompositionError.invalidImage }
+        guard !byteOverflow else { throw PartRustFailure.failed }
+        guard rgba.count == pixelBytes else { throw PartDecompositionError.invalidImage }
 
         let chunk = max(1, refinerBatch)
         var created: OpaquePointer?

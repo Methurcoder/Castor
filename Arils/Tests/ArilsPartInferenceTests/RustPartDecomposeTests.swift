@@ -489,6 +489,42 @@ func expectPartOutputsEqual(_ a: PartLayers, _ b: PartLayers, _ label: String) {
     #expect(counts.rust == 0 && counts.fallback == 0, "invalid: \(counts)")
 }
 
+@Test func rustPartDecomposeOversizedImageFallsBackToSwift() throws {
+    let description = sparsePartDescription()
+    let width = 66_000, height = 40
+    // A small subject keeps the padded canvas small while the picture itself
+    // still exceeds the 65,535-pixel side limit.
+    var rgba = [UInt8](repeating: 0, count: width * height * 4)
+    for y in 8..<24 {
+        for x in 33_000..<33_020 {
+            let i = (y * width + x) * 4
+            rgba[i] = UInt8((x * 3 + y) & 0xff)
+            rgba[i + 1] = UInt8((x + y * 5) & 0xff)
+            rgba[i + 2] = UInt8((x + y) & 0xff)
+            rgba[i + 3] = 255
+        }
+    }
+    let swift = try PartDecomposer(
+        description: description,
+        body: PartTestSparseStudent(parts: 13, active: [1, 2, 5]),
+        head: PartTestSparseStudent(parts: 11, active: [0, 1]),
+        refiner: PartTestSparseRefiner(), backend: .swift)
+    swift.refinerBatch = 2
+    let expected = try swift.decompose(rgba: rgba, width: width, height: height, keepsDepthInput: true)
+    let rust = try PartDecomposer(
+        description: description,
+        body: PartTestSparseStudent(parts: 13, active: [1, 2, 5]),
+        head: PartTestSparseStudent(parts: 11, active: [0, 1]),
+        refiner: PartTestSparseRefiner(), backend: .rust)
+    rust.refinerBatch = 2
+    var result: PartLayers!
+    let counts = partCounts {
+        result = try? rust.decompose(rgba: rgba, width: width, height: height, keepsDepthInput: true)
+    }
+    #expect(counts.rust == 0 && counts.fallback == 1, "oversized: \(counts)")
+    expectPartOutputsEqual(expected, result, "oversized")
+}
+
 @Test func rustPartDecomposeHookFailuresFirstMiddleLast() throws {
     let description = sparsePartDescription()
     let picture = sparsePicture()
