@@ -385,7 +385,10 @@ public enum DesktopInstaller {
         guard previous.platform==platform,previous.component==component,let known=previous.files,!known.isEmpty,
               !(try installed.resourceValues(forKeys:[.isSymbolicLinkKey]).isSymbolicLink ?? false) else {throw InstallError.missingApp}
         var local=[String:String]()
-        for (path,sha) in known where safeRelativePath(path) { local[sha]=local[sha] ?? path }
+        // Dictionary iteration order changes between launches. Pick the
+        // lexicographically first path for duplicate content so an intact
+        // copy is chosen consistently and a patch update stays a patch.
+        for (path,sha) in known.sorted(by: {$0.key < $1.key}) where safeRelativePath(path) { local[sha]=local[sha] ?? path }
         var sources=[String:URL]()
         var missing=Set<String>()
         for (path,entry) in inventory.files {

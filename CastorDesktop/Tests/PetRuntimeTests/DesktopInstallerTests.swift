@@ -409,6 +409,38 @@ private let baseFiles=["CastorPet.exe":Data("pet v1".utf8),"swiftCore.dll":Data(
     #expect(try contents(root,app,"swiftCore.dll")==Data("runtime".utf8))
 }
 
+@Test func duplicateContentReusesTheFirstPathInNameOrder() async throws {
+    let root=updateRoot("duplicate-content");defer {try? FileManager.default.removeItem(at:root)}
+    var files=baseFiles
+    for index in 0..<8 {
+        let content=Data("shared content \(index)".utf8)
+        files["a\(index).dll"]=content
+        files["b\(index).dll"]=content
+    }
+    let v1=try UpdateFixture(version:"v1",files:files)
+    var changed=files
+    changed["znew.dll"]=Data("new in v2".utf8)
+    let v2=try UpdateFixture(version:"v2",files:changed,patch:["znew.dll"])
+    let first=try await DesktopInstaller.install(root:root,release:v1.release,manifest:v1.manifest,platform:"windows_x86_64",
+        extract:updateExtract([v1,v2]),stamp:{_ in},download:updateDownload([v1,v2],log:DownloadLog()))
+    // One copy of every duplicate pair is damaged on disk. Reuse must keep
+    // choosing the intact copy named first, not whichever one the dictionary
+    // happens to yield first.
+    for index in 0..<8 {
+        try Data("damaged".utf8).write(to:root.appendingPathComponent(first.folder).appendingPathComponent("b\(index).dll"))
+    }
+    let log=DownloadLog()
+    let app=try await DesktopInstaller.install(root:root,release:v2.release,manifest:v2.manifest,platform:"windows_x86_64",
+        extract:updateExtract([v1,v2]),stamp:{_ in},download:updateDownload([v1,v2],log:log))
+    #expect(log.all==["Castor-v2-windows_x86_64.files.json","Castor-v2-windows_x86_64-patch.zip"])
+    for index in 0..<8 {
+        let expected=Data("shared content \(index)".utf8)
+        #expect(try contents(root,app,"a\(index).dll")==expected)
+        #expect(try contents(root,app,"b\(index).dll")==expected)
+    }
+    #expect(try contents(root,app,"znew.dll")==Data("new in v2".utf8))
+}
+
 @Test func damagedInstalledFilesFallBackToTheFullPackage() async throws {
     let root=updateRoot("fallback");defer {try? FileManager.default.removeItem(at:root)}
     let v1=try UpdateFixture(version:"v1",files:baseFiles)
