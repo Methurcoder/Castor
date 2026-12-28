@@ -8,11 +8,13 @@
 //!   malformed frames close the connection (close 1002);
 //! - message size is limited to 100,000,000 bytes.
 
+use std::net::TcpStream;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::http::{read_head, Conn};
 use crate::net::{
-    connect_loopback, parse_loopback_host, random_bytes, CancelToken, TransportError,
+    connect_loopback, parse_loopback_host, random_bytes, CancelToken, TransportError, TransportIo,
     TransportStream, MAX_HEADER_BYTES, MAX_WEBSOCKET_MESSAGE_BYTES,
 };
 
@@ -161,12 +163,146 @@ impl MaskSource {
     }
 }
 
+struct WriteState {
+    mask: MaskSource,
+}
+
+/// Builds one masked client frame. The caller holds the shared write lock so
+/// frames from the reader (pong/close) and a split writer never interleave.
+fn build_frame(
+    mask: &mut MaskSource,
+    opcode: u8,
+    payload: &[u8],
+    fin: bool,
+    max_message: usize,
+) -> Result<Vec<u8>, TransportError> {
+    if payload.len() > max_message {
+        return Err(TransportError::Limit("websocket frame"));
+    }
+    let control = opcode >= 8;
+    if control && (!fin || payload.len() > 125) {
+        return Err(TransportError::InvalidArgument("control frame"));
+    }
+    let header_len = 2 + if payload.len() < 126 {
+        0
+    } else if payload.len() <= 0xFFFF {
+        2
+    } else {
+        8
+    } + 4;
+    let mut frame = Vec::new();
+    frame
+        .try_reserve(header_len + payload.len())
+        .map_err(|_| TransportError::Allocation)?;
+    frame.push((if fin { 0x80 } else { 0 }) | opcode);
+    if payload.len() < 126 {
+        frame.push(0x80 | payload.len() as u8);
+    } else if payload.len() <= 0xFFFF {
+        frame.push(0x80 | 126);
+        frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    } else {
+        frame.push(0x80 | 127);
+        frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+    }
+    let mask = mask.next();
+    frame.extend_from_slice(&mask);
+    for (index, byte) in payload.iter().enumerate() {
+        frame.push(byte ^ mask[index % 4]);
+    }
+    Ok(frame)
+}
+
 pub struct WebSocket<S: TransportStream> {
     conn: Conn<S>,
-    mask: MaskSource,
+    write: Arc<Mutex<WriteState>>,
     fragments: Option<(u8, Vec<u8>)>,
     closed: bool,
     max_message: usize,
+}
+
+/// Split writer for a WebSocket over a cloned loopback socket. It shares the
+/// mask generator and write lock with the reader so every client frame gets a
+/// fresh mask and frames never interleave. Used by the Codex app-server client
+/// where the reader blocks while Swift sends approvals and interrupts.
+pub struct WebSocketWriter {
+    io: TransportIo<TcpStream>,
+    write: Arc<Mutex<WriteState>>,
+    max_message: usize,
+    closed: bool,
+}
+
+impl WebSocketWriter {
+    fn write_frame(&mut self, opcode: u8, payload: &[u8], fin: bool) -> Result<(), TransportError> {
+        let mut sent = false;
+        self.write_frame_sent(opcode, payload, fin, &mut sent)
+    }
+
+    pub fn send_text(&mut self, text: &str) -> Result<(), TransportError> {
+        if self.closed {
+            return Err(TransportError::ConnectionLost);
+        }
+        if text.len() > self.max_message {
+            return Err(TransportError::Limit("websocket message"));
+        }
+        self.write_frame(1, text.as_bytes(), true)
+    }
+
+    /// Sends a text frame and reports the first written byte to `sent` (even
+    /// when a later write slice fails or the caller panics afterwards).
+    pub fn send_text_observed(
+        &mut self,
+        text: &str,
+        sent: &mut dyn crate::net::SentObserver,
+    ) -> Result<(), TransportError> {
+        if self.closed {
+            return Err(TransportError::ConnectionLost);
+        }
+        if text.len() > self.max_message {
+            return Err(TransportError::Limit("websocket message"));
+        }
+        self.write_frame_sent(1, text.as_bytes(), true, sent)
+    }
+
+    fn write_frame_sent(
+        &mut self,
+        opcode: u8,
+        payload: &[u8],
+        fin: bool,
+        sent: &mut dyn crate::net::SentObserver,
+    ) -> Result<(), TransportError> {
+        let mut state = self
+            .write
+            .lock()
+            .map_err(|_| TransportError::ConnectionLost)?;
+        let frame = build_frame(&mut state.mask, opcode, payload, fin, self.max_message)?;
+        self.io.write_all(&frame, sent)
+    }
+
+    pub fn send_binary(&mut self, data: &[u8]) -> Result<(), TransportError> {
+        if self.closed {
+            return Err(TransportError::ConnectionLost);
+        }
+        if data.len() > self.max_message {
+            return Err(TransportError::Limit("websocket message"));
+        }
+        self.write_frame(2, data, true)
+    }
+
+    pub fn send_close(&mut self, code: u16, reason: &str) -> Result<(), TransportError> {
+        let mut payload = Vec::new();
+        payload
+            .try_reserve(2 + reason.len().min(123))
+            .map_err(|_| TransportError::Allocation)?;
+        payload.extend_from_slice(&code.to_be_bytes());
+        payload.extend_from_slice(&reason.as_bytes()[..reason.len().min(123)]);
+        let result = self.write_frame(8, &payload, true);
+        self.closed = true;
+        result
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed
+    }
 }
 
 impl WebSocket<std::net::TcpStream> {
@@ -178,10 +314,39 @@ impl WebSocket<std::net::TcpStream> {
         config: &WebSocketConfig,
         cancel: CancelToken,
     ) -> Result<Self, TransportError> {
+        let mut sent = false;
+        Self::connect_observed(host, port, path, config, cancel, &mut sent)
+    }
+
+    /// Same as `connect`, reporting the first handshake byte written to `sent`.
+    pub fn connect_observed(
+        host: &str,
+        port: u16,
+        path: &str,
+        config: &WebSocketConfig,
+        cancel: CancelToken,
+        sent: &mut dyn crate::net::SentObserver,
+    ) -> Result<Self, TransportError> {
         let parsed = parse_loopback_host(host)?;
         let authority = crate::http::authority_for(parsed, port);
         let stream = connect_loopback(host, port, config.timeout, &cancel)?;
-        Self::handshake(stream, &authority, path, config, cancel)
+        Self::handshake_observed(stream, &authority, path, config, cancel, sent)
+    }
+
+    /// Creates a writer on a cloned socket that shares the handshake mask
+    /// generator and the frame write lock with this reader.
+    pub fn clone_writer(&mut self) -> Result<WebSocketWriter, TransportError> {
+        let stream = self
+            .conn
+            .try_clone_stream()
+            .map_err(|_| TransportError::ConnectionLost)?;
+        let io = TransportIo::new(stream, CancelToken::new(), Duration::from_secs(60));
+        Ok(WebSocketWriter {
+            io,
+            write: Arc::clone(&self.write),
+            max_message: self.max_message,
+            closed: false,
+        })
     }
 }
 
@@ -193,6 +358,19 @@ impl<S: TransportStream> WebSocket<S> {
         path: &str,
         config: &WebSocketConfig,
         cancel: CancelToken,
+    ) -> Result<Self, TransportError> {
+        let mut sent = false;
+        Self::handshake_observed(stream, authority, path, config, cancel, &mut sent)
+    }
+
+    /// Same as `handshake`, reporting the first request byte written to `sent`.
+    pub fn handshake_observed(
+        stream: S,
+        authority: &str,
+        path: &str,
+        config: &WebSocketConfig,
+        cancel: CancelToken,
+        sent: &mut dyn crate::net::SentObserver,
     ) -> Result<Self, TransportError> {
         if !path.starts_with('/')
             || path.is_empty()
@@ -215,7 +393,7 @@ impl<S: TransportStream> WebSocket<S> {
             "GET {path} HTTP/1.1\r\nHost: {authority}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
         );
         let mut conn = Conn::new(stream, cancel, config.timeout);
-        conn.write_all(request.as_bytes())?;
+        conn.write_all_observed(request.as_bytes(), sent)?;
         let (status, headers) = read_head(&mut conn, config.max_header)?;
         if status != 101 {
             return Err(TransportError::CannotParseResponse);
@@ -252,7 +430,9 @@ impl<S: TransportStream> WebSocket<S> {
         }
         Ok(Self {
             conn,
-            mask: MaskSource::new(),
+            write: Arc::new(Mutex::new(WriteState {
+                mask: MaskSource::new(),
+            })),
             fragments: None,
             closed: false,
             max_message: config.max_message,
@@ -260,39 +440,17 @@ impl<S: TransportStream> WebSocket<S> {
     }
 
     fn write_frame(&mut self, opcode: u8, payload: &[u8], fin: bool) -> Result<(), TransportError> {
-        if payload.len() > self.max_message {
-            return Err(TransportError::Limit("websocket frame"));
-        }
-        let control = opcode >= 8;
-        if control && (!fin || payload.len() > 125) {
-            return Err(TransportError::InvalidArgument("control frame"));
-        }
-        let mut frame = Vec::new();
-        let header_len = 2 + if payload.len() < 126 {
-            0
-        } else if payload.len() <= 0xFFFF {
-            2
-        } else {
-            8
-        } + 4;
-        frame
-            .try_reserve(header_len + payload.len())
-            .map_err(|_| TransportError::Allocation)?;
-        frame.push((if fin { 0x80 } else { 0 }) | opcode);
-        if payload.len() < 126 {
-            frame.push(0x80 | payload.len() as u8);
-        } else if payload.len() <= 0xFFFF {
-            frame.push(0x80 | 126);
-            frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
-        } else {
-            frame.push(0x80 | 127);
-            frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
-        }
-        let mask = self.mask.next();
-        frame.extend_from_slice(&mask);
-        for (index, byte) in payload.iter().enumerate() {
-            frame.push(byte ^ mask[index % 4]);
-        }
+        let mut state = self
+            .write
+            .lock()
+            .map_err(|_| TransportError::ConnectionLost)?;
+        let frame = build_frame(
+            &mut state.mask,
+            opcode,
+            payload,
+            fin,
+            self.max_message,
+        )?;
         self.conn.write_all(&frame)
     }
 

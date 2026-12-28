@@ -4,7 +4,7 @@ Castor の共通部分・計算部分・パイプライン・保存形式を、�
 OS 固有の薄いアダプタを残して、段階的に Rust へ移す。11/11 の「最初から Tauri に移る」計画
 （`Castor-3D-lab/runs/seethrough/RUST_PLAN.md`）は使わない。
 
-この文書は計画と、フェーズ5の C-3 までの実測結果。「未計測」「見込み」と書いたものは実測ではない。
+この文書は計画と、フェーズ5の C-4 までの実測結果。「未計測」「見込み」と書いたものは実測ではない。
 
 ## 1. 方針
 
@@ -1055,9 +1055,9 @@ SAME
 | C-1 `localChat` | 実装済み・`rustByDefault` 有効。TalkCompare `local` seeds 0..<120 が `SAME`（rust 4550、fallback 0）。一時コピーで chunked の大きさを16進から10進に変えた間違いは 142/342 件の違いとして検出。HTTP/WebSocket 土台は Rust 単体テストで確認 |
 | C-2 `neuralSpeech` | 実装済み・`rustByDefault` 有効。TalkCompare `local` seeds 0..<120 が `SAME`（rust 451、fallback 0）。一時コピーで HTTP の status を1つ下げる間違いは 29/342 件の違いとして検出（speech 8、speech status 10、speech preload 11） |
 | C-3 `claudeBridge` | 実装済み・`rustByDefault` 有効。TalkCompare `local --modules claudeBridge` seeds 0..<120 が `SAME`（rust 1738、fallback 0）。一時コピーで待機中ステータスを `Waiting for approval...` に変えた間違いは 22/854 件の違いとして検出（seeds 0..<30） |
-| C-4 `codexServer` | 未実装（同上） |
+| C-4 `codexServer` | 実装済み・`rustByDefault` 有効。TalkCompare `local --modules codexServer` seeds 0..<120 が `SAME`（rust 4894、fallback 0）。一時コピーで待機中ステータスを `Waiting for approval...` に変えた間違いは 11/854 件の違いとして検出（seeds 0..<30） |
 
-`rustByDefault` は **58件**（フェーズ4の40件＋A-1〜A-9＋B-1〜B-6＋C-1〜C-3、C-4 の1件は既定オフ）。
+`rustByDefault` は **59件**（フェーズ4の40件＋フェーズ5の A-1〜A-9・B-1〜B-6・C-1〜C-4 の19件）。
 
 ### フェーズ5 A-1〜A-4（2026-12-29）
 
@@ -1680,6 +1680,51 @@ SHA-256 は 289,496,539 バイトのファイル、展開は 153 ファイル・
   わざと入れた間違い（待機中ステータスを `Waiting for approval...` に変更）は一時コピーで
   22/854 件の違いとして検出された（seeds 0..<30、claude turn 11/8/3件）。
 - 未確認: 本物の Claude Code bridge、Windows でのビルド・テスト（CI は push 後）、Mac アプリの画面。
+
+### フェーズ5 C-4 `codexServer`（2026-12-29）
+
+- Rust: `castor-conversation` に `codex_server` を追加し、WebSocket の土台（`websocket`）に
+  分割ライター `WebSocketWriter`（同じマスク生成器・書き込みロックを共有し、読み手の pong/close と
+  送信フレームが混ざらない）を追加した。状態機械は要求番号（1から）、ターン番号、古いターンの一覧
+  （64件、FIFOで追い出す）、`turn_armed`、待機中の承認、応答バッファ、生成画像、最終エラーを持つ。
+  通知は `turn.started` の `turn/started` 特例を含めて Swift と同じ規則で振り分け、古い・取り消した
+  ターンの通知は混ぜない。知らないサーバー要求には `-32601` を返し、壊れた JSON の1通は接続を切る。
+  承認は要求ID（数値は f64、文字列は正準等価、オブジェクトは順不同）が待機中のものと一致するときだけ
+  送る。取り消しは保留中の承認に `cancel` 結果を返し、`turn/interrupt` を送り、`turn/start` の応答が
+  遅れて届いた場合もその turn ID で中断する。生成画像は data URL 接頭辞付き base64 を厳密に復号し、
+  PNG/JPEG の先頭バイトと 64 MiB 上限を確認する。HTTP の `/readyz` は 4秒、WebSocket は 1通
+  100,000,000 バイト、フラグメント再構成、ping/pong、送信ごとの新しいマスク、`Sec-WebSocket-Accept`
+  検証、拡張の拒否、loopback の再確認、転送の不追従を土台で行う。
+- C ABI（ABI 27）: `castor_conversation_codex_create` / `_free`、`_connect`（`CDXC`）、
+  `_next_request_id`、`_send_request`（`CDXS`）、`_receive_next`（`CDXR`）、`_resolve_approval`（`CDXA`）、
+  `_begin_turn`、`_arm_turn`、`_activate_turn`、`_fail_turn_start`（`CDXF`）、`_interrupt`（`CDXI`）、
+  `_generated_image`、`_close`、`_cancel` を追加した。Claude と同じく、プロトコル・通信の結果は
+  OK ブロブ、Rust の失敗（上限・確保・panic）だけを状態番号と `out_sent` で返す。
+- Swift: `CodexAppServerSession` は、`codexServer` が Rust で、既定の `/readyz` 検査・`ws`・loopback の
+  ときだけ Rust の状態機械と WebSocket を使う。`wss`、カスタムの `serviceProbe`（既存テストの継ぎ目）、
+  Swift の WebSocket 接続が既にある場合は Swift のまま。`@Observable` の `isConnected` /
+  `pendingApproval` と async の継続は Swift に残し、Rust が返す操作列（`status`・`delta`・`approval`・
+  `clearPendingAndNotify`・`turnFinished`）を MainActor で順に適用する。`connect`・`turn/start`・
+  `resolveApproval`・`interrupt` は Rust、要求の応答待ちは従来どおり Swift の継続表が扱う。失敗フックは
+  `send` の送信前なら `recordFallback` 1回で Swift の `send` をやり直し、接続後の送信後なら
+  `recordFallback` 1回で `.disconnected` を返して再送しない。承認解決の送信前フックは、既存の
+  Rust 接続に Swift の URLSession は相乗りできないため、同じ Rust 接続で1回だけやり直す
+  （会話・承認は2回送らない）。送信後フックは `.disconnected` で終わり再送しない。取り消しは
+  Rust の状態機械が承認の `cancel` と `turn/interrupt` を送り、1秒以内に `CancellationError` を返す
+  （fallback に数えない）。
+- テスト: Rust `codex_server` 単体8件（通知の振り分け、64件の古いターン、生成画像の復号、権限詳細の
+  Swift 互換 JSON、値の等価、封筒、ターン状態機械、未知要求の `-32601` と承認不一致 no-op）、
+  `transport_tests` に 100,000,000 バイトの分割メッセージ受入と 100,000,001 バイト拒否（1009）、
+  分割ライターのテストを追加、`castor-ffi` に Codex の基本テスト1件。Swift
+  `Phase5C4CodexRustTests` 13件（Rust 経路の接続・要求列・ターン、承認の明示操作と ID、未知要求と
+  壊れたメッセージ、取り消しと古い通知の遮断、取り消し後の遅れた `turn/start` 応答の中断、
+  フラグメント・ping/pong・1MiB 超の1通、base64 画像、loopback/ハンドシェイク拒否、`/readyz` の
+  転送不追従と MainActor を止めないこと、disconnect、Debug の送信前後フックと承認フック）。
+- 比較: モジュールを有効にする前の Release TalkCompare（`-DCASTOR_RUST_COMPARE`）で
+  `local --modules codexServer`（seeds 0..<120、3,410結果）が `SAME`、`codexServer: rust 4894,
+  fallback 0`。わざと入れた間違い（待機中ステータスを `Waiting for approval...` に変更）は一時コピーで
+  11/854 件の違いとして検出された（seeds 0..<30、codex turn 5/4/2件）。
+- 未確認: 本物の Codex App Server、Windows でのビルド・テスト（CI は push 後）、Mac アプリの画面。
 
 ## 11/29 の計測結果とわかったこと
 

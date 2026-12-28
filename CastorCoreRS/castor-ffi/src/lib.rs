@@ -55,6 +55,7 @@ pub mod infer;
 pub mod conversation;
 pub mod conversation_agent;
 pub mod conversation_claude;
+pub mod conversation_codex;
 pub mod conversation_net;
 pub mod install;
 
@@ -226,7 +227,7 @@ crate::castor_ffi! {
 crate::castor_ffi! {
     /// ABI revision implemented by this static library.
     fn castor_core_abi_version() -> u32 {
-        26
+        27
     }
 }
 

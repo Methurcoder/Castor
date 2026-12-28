@@ -189,6 +189,95 @@ int32_t castor_conversation_claude_note_resolved(
 int32_t castor_conversation_claude_disconnect(
     CastorConversationClaude *handle, uint8_t *out_cleared);
 
+/* Codex app-server state machine and loopback WebSocket transport (module
+   C-4, ABI 27). The handle owns request ids (starting at 1), turn
+   generations, the stale turn list (64 entries), the pending approval, the
+   generated image, and the Rust WebSocket reader/writer pair. All protocol
+   decisions happen in Rust; Swift applies returned actions and resumes its
+   async continuations. Codex action encoding: u32 count, then each:
+     u8 tag 0 Status(text), 1 Delta(full response buffer),
+     2 Approval(request_id_json, u8 kind 0 command/1 fileChange/2 permissions,
+       title, detail, u8 permissions_present + permissions_json when 1),
+     3 ClearPendingAndNotify, 4 TurnFinished(u8 kind 0 completed/1 turnFailed,
+       message); strings are u32 byte length + UTF-8.
+   CDXC (connect) version 1: u32 outcome (0 ready, 1 alreadyConnected,
+   2 serverNotRunning, 3 server, 4 malformedResponse, 5 cancelled),
+   u64 generation, optional server message, action list.
+   CDXR (receive_next) version 1: u32 outcome (0 actions, 1 response
+   envelope, 2 closed, 3 cancelled, 4 stale); actions: action list;
+   response: u32 len + UTF-8 JSON bytes; closed: u8 armed + u32 len + reason.
+   CDXS (send_request) version 1: u32 outcome (0 sent, 1 notConnected,
+   2 disconnected), optional message.
+   CDXA (resolve_approval) version 1: u32 outcome (0 noOp, 1 success,
+   2 notConnected, 3 disconnected, 4 cancelled), optional message, actions.
+   CDXF (fail_turn_start) version 1: u32 outcome (0 noOp, 1 finished).
+   CDXI (interrupt) version 1: u32 outcome (0 noOp, 1 interrupted).
+   The WebSocket transport accepts one 100,000,000-byte message, reassembles
+   fragments, answers pings with pongs, sends a fresh mask per frame and
+   rejects bad Sec-WebSocket-Accept or selected extensions; only loopback
+   hosts are accepted and the connected peer is checked again. Server
+   requests other than the three approval methods get a -32601 reply. A
+   malformed JSON message closes the connection. `out_sent` follows the same
+   first-written-byte contract as the Claude API. */
+typedef struct CastorConversationCodex CastorConversationCodex;
+
+CastorConversationCodex *castor_conversation_codex_create(void);
+void castor_conversation_codex_free(CastorConversationCodex *handle);
+
+int32_t castor_conversation_codex_connect(
+    CastorConversationCodex *handle,
+    const uint8_t *host, size_t host_len, uint16_t port,
+    const uint8_t *path, size_t path_len,
+    const uint8_t *key, size_t key_len,
+    uint8_t *out_sent, uint8_t **out_blob, size_t *out_length);
+
+int64_t castor_conversation_codex_next_request_id(CastorConversationCodex *handle);
+
+int32_t castor_conversation_codex_send_request(
+    CastorConversationCodex *handle, int64_t id,
+    const uint8_t *method, size_t method_len,
+    const uint8_t *params_json, size_t params_json_len,
+    uint8_t *out_sent, uint8_t **out_blob, size_t *out_length);
+
+int32_t castor_conversation_codex_receive_next(
+    CastorConversationCodex *handle, uint64_t generation,
+    uint8_t **out_blob, size_t *out_length);
+
+int32_t castor_conversation_codex_resolve_approval(
+    CastorConversationCodex *handle,
+    const uint8_t *request_id_json, size_t request_id_json_len,
+    uint8_t approved,
+    uint8_t *out_sent, uint8_t **out_blob, size_t *out_length);
+
+int64_t castor_conversation_codex_begin_turn(
+    CastorConversationCodex *handle, uint8_t requires_image_generation);
+
+int32_t castor_conversation_codex_arm_turn(
+    CastorConversationCodex *handle, int64_t generation, uint8_t *out_armed);
+
+int32_t castor_conversation_codex_activate_turn(
+    CastorConversationCodex *handle, int64_t generation,
+    uint8_t has_turn_id, const uint8_t *turn_id, size_t turn_id_len,
+    const uint8_t *thread_id, size_t thread_id_len);
+
+int32_t castor_conversation_codex_fail_turn_start(
+    CastorConversationCodex *handle, int64_t generation,
+    uint8_t **out_blob, size_t *out_length);
+
+int32_t castor_conversation_codex_interrupt(
+    CastorConversationCodex *handle, int64_t generation,
+    const uint8_t *thread_id, size_t thread_id_len,
+    uint8_t **out_blob, size_t *out_length);
+
+int32_t castor_conversation_codex_generated_image(
+    CastorConversationCodex *handle,
+    uint8_t **out_blob, size_t *out_length);
+
+int32_t castor_conversation_codex_close(
+    CastorConversationCodex *handle, uint8_t *out_armed);
+
+void castor_conversation_codex_cancel(CastorConversationCodex *handle);
+
 /* Result blobs are owned by Rust. Each starts with a 4-byte magic, then a
    u32 little-endian version (1). All integers and floats are little-endian.
    Release a successful blob with `castor_conversation_result_free` passing

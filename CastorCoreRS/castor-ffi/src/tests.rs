@@ -194,7 +194,7 @@ fn minimal_rig_blob() -> Vec<u8> {
 
 #[test]
 fn abi_version_matches_header() {
-    assert_eq!(unsafe { castor_core_abi_version() }, 26);
+    assert_eq!(unsafe { castor_core_abi_version() }, 27);
 }
 
 #[test]
@@ -7503,4 +7503,92 @@ fn claude_ffi_turn_open_and_next_return_blobs_for_local_fake_server() {
         conversation_net::castor_conversation_net_cancel_free(cancel);
     }
     server.join().unwrap();
+}
+
+// -------------------------------------------- phase 5 C-4 codexServer ---
+
+#[test]
+fn codex_ffi_state_helpers_and_non_loopback_connect_rejection() {
+    let handle = unsafe { conversation_codex::castor_conversation_codex_create() };
+    assert!(!handle.is_null());
+    assert_eq!(unsafe { conversation_codex::castor_conversation_codex_next_request_id(handle) }, 1);
+    assert_eq!(unsafe { conversation_codex::castor_conversation_codex_next_request_id(handle) }, 2);
+    assert_eq!(unsafe { conversation_codex::castor_conversation_codex_next_request_id(handle) }, 3);
+    assert_eq!(unsafe { conversation_codex::castor_conversation_codex_begin_turn(handle, 0) }, 1);
+    let mut armed: u8 = 0;
+    assert_eq!(unsafe { conversation_codex::castor_conversation_codex_arm_turn(handle, 1, &mut armed) }, 0);
+    assert_eq!(armed, 1);
+    let mut blob: *mut u8 = std::ptr::null_mut();
+    let mut length = 0usize;
+    assert_eq!(
+        unsafe { conversation_codex::castor_conversation_codex_fail_turn_start(handle, 1, &mut blob, &mut length) },
+        0
+    );
+    assert!(!blob.is_null());
+    let bytes = unsafe { std::slice::from_raw_parts(blob, length) };
+    assert_eq!(&bytes[0..4], b"CDXF");
+    let mut offset = 4;
+    assert_eq!(ffi_u32(bytes, &mut offset), 1);
+    assert_eq!(ffi_u32(bytes, &mut offset), 1);
+    assert_eq!(offset, bytes.len());
+    unsafe { conversation::castor_conversation_result_free(blob, length) };
+    let mut blob: *mut u8 = std::ptr::null_mut();
+    let mut length = 0usize;
+    assert_eq!(
+        unsafe { conversation_codex::castor_conversation_codex_fail_turn_start(handle, 1, &mut blob, &mut length) },
+        0
+    );
+    let bytes = unsafe { std::slice::from_raw_parts(blob, length) };
+    let mut offset = 4;
+    assert_eq!(ffi_u32(bytes, &mut offset), 1);
+    assert_eq!(ffi_u32(bytes, &mut offset), 0);
+    unsafe { conversation::castor_conversation_result_free(blob, length) };
+
+    // Non-loopback hosts are rejected before any connection attempt.
+    for bad in [&b"localhost.evil.com"[..], &b"127.0.0.1@evil.com"[..], &b"[::ffff:127.0.0.1]"[..], &b"example.com"[..]] {
+        let mut sent: u8 = 7;
+        let mut blob: *mut u8 = std::ptr::null_mut();
+        let mut length = 9usize;
+        let status = unsafe {
+            conversation_codex::castor_conversation_codex_connect(
+                handle, bad.as_ptr(), bad.len(), 9,
+                b"/".as_ptr(), 1, b"ws://x".as_ptr(), 7,
+                &mut sent, &mut blob, &mut length,
+            )
+        };
+        assert_eq!(status, 1, "{}", String::from_utf8_lossy(bad));
+        assert_eq!(sent, 0);
+        assert!(blob.is_null());
+        assert_eq!(length, 9);
+    }
+
+    // No generated image yet: OK with a null blob and zero length.
+    let mut blob: *mut u8 = std::ptr::null_mut();
+    let mut length = 5usize;
+    assert_eq!(
+        unsafe { conversation_codex::castor_conversation_codex_generated_image(handle, &mut blob, &mut length) },
+        0
+    );
+    assert!(blob.is_null());
+    assert_eq!(length, 0);
+
+    // Close after arming the second turn reports the armed turn once.
+    assert_eq!(unsafe { conversation_codex::castor_conversation_codex_begin_turn(handle, 1) }, 2);
+    assert_eq!(unsafe { conversation_codex::castor_conversation_codex_arm_turn(handle, 2, &mut armed) }, 0);
+    assert_eq!(armed, 1);
+    let mut closed_armed: u8 = 0;
+    assert_eq!(
+        unsafe { conversation_codex::castor_conversation_codex_close(handle, &mut closed_armed) },
+        0
+    );
+    assert_eq!(closed_armed, 1);
+    assert_eq!(
+        unsafe { conversation_codex::castor_conversation_codex_close(handle, &mut closed_armed) },
+        0
+    );
+    assert_eq!(closed_armed, 0);
+    unsafe {
+        conversation_codex::castor_conversation_codex_cancel(handle);
+        conversation_codex::castor_conversation_codex_free(handle);
+    }
 }

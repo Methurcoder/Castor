@@ -1254,3 +1254,132 @@ fn write_frame_bytes(out: &mut Vec<u8>, first: u8, payload: &[u8], fin: bool) {
     }
     out.extend_from_slice(payload);
 }
+
+#[test]
+fn websocket_accepts_a_100_000_000_byte_fragmented_message_and_rejects_one_more() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let half = 50_000_000usize;
+    let server = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let request = read_ws_request(&mut socket);
+        let key = ws_key_from(&request);
+        let handshake = format!(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
+            websocket_accept(&key)
+        );
+        socket.write_all(handshake.as_bytes()).unwrap();
+        // First fragment of exactly 50,000,000 bytes.
+        let mut header = vec![0x01u8, 127];
+        header.extend_from_slice(&(half as u64).to_be_bytes());
+        socket.write_all(&header).unwrap();
+        let chunk = vec![b'a'; 64 * 1024];
+        let mut left = half;
+        while left > 0 {
+            let take = left.min(chunk.len());
+            socket.write_all(&chunk[..take]).unwrap();
+            left -= take;
+        }
+        // Final continuation fragment completing 100,000,000 bytes.
+        let mut header = vec![0x80u8, 127];
+        header.extend_from_slice(&(half as u64).to_be_bytes());
+        socket.write_all(&header).unwrap();
+        let mut left = half;
+        while left > 0 {
+            let take = left.min(chunk.len());
+            socket.write_all(&chunk[..take]).unwrap();
+            left -= take;
+        }
+        // A close frame lets the client finish cleanly.
+        write_server_frame(&mut socket, 0x08, &[0x03, 0xE8], true);
+        let _ = socket.set_read_timeout(Some(Duration::from_secs(2)));
+        let _ = read_client_frame(&mut socket);
+    });
+    let cancel = CancelToken::new();
+    let stream = connect_loopback("127.0.0.1", port, Duration::from_secs(5), &cancel).unwrap();
+    let config = WebSocketConfig::default();
+    assert_eq!(config.max_message, 100_000_000);
+    let mut ws = WebSocket::handshake(stream, &format!("127.0.0.1:{port}"), "/ws", &config, cancel)
+        .unwrap();
+    match ws.receive().unwrap() {
+        WsMessage::Text(text) => {
+            assert_eq!(text.len(), 100_000_000);
+            assert!(text.bytes().all(|byte| byte == b'a'));
+        }
+        other => panic!("unexpected message {other:?}"),
+    }
+    assert_eq!(ws.receive().unwrap(), WsMessage::Closed);
+    server.join().unwrap();
+
+    // One byte over the limit is refused with 1009 before reading payload.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let request = read_ws_request(&mut socket);
+        let key = ws_key_from(&request);
+        write_ws_handshake(&mut socket, &websocket_accept(&key), "");
+        let mut header = vec![0x81u8, 127];
+        header.extend_from_slice(&100_000_001u64.to_be_bytes());
+        socket.write_all(&header).unwrap();
+        let (opcode, payload) = read_close_code(&mut socket);
+        assert_eq!(opcode, 0x08);
+        u16::from_be_bytes([payload[0], payload[1]])
+    });
+    let cancel = CancelToken::new();
+    let stream = connect_loopback("127.0.0.1", port, Duration::from_secs(2), &cancel).unwrap();
+    let mut ws = WebSocket::handshake(
+        stream,
+        &format!("127.0.0.1:{port}"),
+        "/ws",
+        &WebSocketConfig::default(),
+        cancel,
+    )
+    .unwrap();
+    assert_eq!(
+        ws.receive().unwrap_err(),
+        TransportError::Limit("websocket message")
+    );
+    assert_eq!(server.join().unwrap(), 1009);
+}
+
+#[test]
+fn split_websocket_writer_shares_masks_and_serializes_with_the_reader() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let request = read_ws_request(&mut socket);
+        let key = ws_key_from(&request);
+        write_ws_handshake(&mut socket, &websocket_accept(&key), "");
+        // Ping first, then read the writer's text frame and the reader's pong
+        // (both must be masked with distinct masks), then close.
+        write_server_frame(&mut socket, 0x09, b"p", true);
+        let (opcode1, payload1, mask1) = read_client_frame_masked(&mut socket);
+        let (opcode2, payload2, mask2) = read_client_frame_masked(&mut socket);
+        assert_eq!(opcode1, 0x01);
+        assert_eq!(payload1, b"hello");
+        assert_eq!(opcode2, 0x0A);
+        assert_eq!(payload2, b"p");
+        assert_ne!(mask1, mask2);
+        write_server_frame(&mut socket, 0x08, &[0x03, 0xE8], true);
+        let (opcode3, payload3, mask3) = read_client_frame_masked(&mut socket);
+        assert_eq!(opcode3, 0x08);
+        assert_eq!(payload3, &[0x03, 0xE8]);
+        assert_ne!(mask2, mask3);
+    });
+    let cancel = CancelToken::new();
+    let stream = connect_loopback("127.0.0.1", port, Duration::from_secs(2), &cancel).unwrap();
+    let mut ws = WebSocket::handshake(
+        stream,
+        &format!("127.0.0.1:{port}"),
+        "/ws",
+        &WebSocketConfig::default(),
+        cancel,
+    )
+    .unwrap();
+    let mut writer = ws.clone_writer().unwrap();
+    writer.send_text("hello").unwrap();
+    assert_eq!(ws.receive().unwrap(), WsMessage::Closed);
+    server.join().unwrap();
+}

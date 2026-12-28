@@ -11,6 +11,7 @@ mod alloc;
 pub mod agent_routing;
 pub mod ai_alignment;
 pub mod claude_bridge;
+pub mod codex_server;
 mod canonical;
 mod canonical_tables;
 mod space_tables;

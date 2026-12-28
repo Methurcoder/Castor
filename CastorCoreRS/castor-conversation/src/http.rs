@@ -338,12 +338,21 @@ impl<S: TransportStream> Conn<S> {
         self.io.write_all(data, &mut sent)
     }
 
-    fn write_all_observed(
+    pub(crate) fn write_all_observed(
         &mut self,
         data: &[u8],
         sent: &mut dyn SentObserver,
     ) -> Result<(), TransportError> {
         self.io.write_all(data, sent)
+    }
+}
+
+impl Conn<TcpStream> {
+    /// Duplicates the connected socket for a split writer (WebSocket
+    /// full-duplex sends while the reader waits in the original stream).
+    /// Buffered read bytes stay with this connection.
+    pub fn try_clone_stream(&mut self) -> io::Result<TcpStream> {
+        self.io.stream_mut().try_clone()
     }
 }
 
