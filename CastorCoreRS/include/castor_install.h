@@ -31,6 +31,7 @@ extern "C" {
 #define CASTOR_INSTALL_INVALID 4
 #define CASTOR_INSTALL_LIMIT 5
 #define CASTOR_INSTALL_DELEGATE 6
+#define CASTOR_INSTALL_LINK_REFUSED 7
 
 /* Reusable state for install-flow kernels. Handles use the same poison rule
    as other core handles. The OS lock (`castor_install_lock`) is always held
@@ -164,6 +165,33 @@ int32_t castor_install_flow_resume(CastorInstallHandle *handle, uint8_t lock_hel
 int32_t castor_install_flow_uninstall(CastorInstallHandle *handle, uint8_t lock_held,
                                       const uint8_t *root, size_t root_length,
                                       uint8_t **out_blob, size_t *out_length);
+
+/* B-4 in-app setup records (ABI 22). Request/status JSON is produced and
+   consumed by Swift's Codable types; Rust validates the fields, writes the
+   files atomically, enforces the 8 KiB / 60 s / 0700 / no-symlink rules and
+   returns "CIRQ"/"CIRS" v1 blobs: magic, u32 version 1, u8 present, and when
+   present u32 JSON length + UTF-8 JSON. Statuses: 0 ok, 1 invalid argument,
+   2 invalid state, 3 internal/allocation, 4 invalid input, 5 limit, 6 let
+   Swift reproduce its Foundation error, 7 symlink refused (Swift throws
+   CocoaError.fileWriteInvalidFileName). */
+int32_t castor_install_inapp_submit(const uint8_t *request, size_t request_length,
+                                    const uint8_t *directory, size_t directory_length);
+int32_t castor_install_inapp_withdraw(const uint8_t *directory, size_t directory_length);
+int32_t castor_install_inapp_take_request(const uint8_t *directory, size_t directory_length,
+                                          double now_reference, uint8_t **out_blob,
+                                          size_t *out_length);
+int32_t castor_install_inapp_report(const uint8_t *status, size_t status_length,
+                                    const uint8_t *directory, size_t directory_length);
+int32_t castor_install_inapp_status(const uint8_t *id, size_t id_length,
+                                    const uint8_t *directory, size_t directory_length,
+                                    uint8_t **out_blob, size_t *out_length);
+int32_t castor_install_inapp_cancel(const uint8_t *id, size_t id_length,
+                                    const uint8_t *directory, size_t directory_length);
+int32_t castor_install_inapp_is_cancelled(const uint8_t *id, size_t id_length,
+                                          const uint8_t *directory, size_t directory_length,
+                                          uint8_t *out_cancelled);
+int32_t castor_install_inapp_clear_cancel(const uint8_t *id, size_t id_length,
+                                          const uint8_t *directory, size_t directory_length);
 
 #ifdef __cplusplus
 }

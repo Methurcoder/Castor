@@ -194,7 +194,7 @@ fn minimal_rig_blob() -> Vec<u8> {
 
 #[test]
 fn abi_version_is_twenty() {
-    assert_eq!(unsafe { castor_core_abi_version() }, 21);
+    assert_eq!(unsafe { castor_core_abi_version() }, 22);
 }
 
 #[test]
@@ -6454,4 +6454,126 @@ fn phase5_install_b3_flow_handle_lock_status_and_poison() {
         assert!(leftovers.is_empty());
         std::fs::remove_dir_all(&base).unwrap();
     }
+}
+
+#[test]
+fn phase5_install_b4_inapp_ffi_blobs_statuses_and_symlinks() {
+    let base = std::env::temp_dir().join(format!(
+        "castor-ffi-inapp-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    std::fs::create_dir_all(&base).unwrap();
+    let dir = base.join("Setup");
+    let dir_text = dir.to_string_lossy().into_owned();
+    let id = "12345678-1234-1234-1234-1234567890AB";
+    let request = format!(
+        "{{\"id\":\"{id}\",\"parentPID\":42,\"action\":\"install\",\"component\":\"SeeThrough\",\"createdAt\":800000000}}"
+    );
+    unsafe {
+        assert_eq!(
+            install::castor_install_inapp_submit(request.as_ptr(), request.len(), dir_text.as_ptr(), dir_text.len()),
+            CASTOR_OK
+        );
+        let mut blob: *mut u8 = std::ptr::null_mut();
+        let mut length = 0usize;
+        assert_eq!(
+            install::castor_install_inapp_take_request(
+                dir_text.as_ptr(), dir_text.len(), 800_000_010.0, &mut blob, &mut length),
+            CASTOR_OK
+        );
+        let bytes = std::slice::from_raw_parts(blob, length);
+        assert_eq!(&bytes[0..4], b"CIRQ");
+        assert_eq!(bytes[8], 1);
+        let json_len = u32::from_le_bytes(bytes[9..13].try_into().unwrap()) as usize;
+        assert_eq!(13 + json_len, length);
+        let json = std::str::from_utf8(&bytes[13..]).unwrap();
+        assert!(json.contains("\"parentPID\":42"));
+        install::castor_install_result_free(blob, length);
+        // Replay yields present = 0.
+        let mut again: *mut u8 = std::ptr::null_mut();
+        let mut again_length = 0usize;
+        assert_eq!(
+            install::castor_install_inapp_take_request(
+                dir_text.as_ptr(), dir_text.len(), 800_000_010.0, &mut again, &mut again_length),
+            CASTOR_OK
+        );
+        let bytes = std::slice::from_raw_parts(again, again_length);
+        assert_eq!(&bytes[0..4], b"CIRQ");
+        assert_eq!(bytes[8], 0);
+        assert_eq!(again_length, 9);
+        install::castor_install_result_free(again, again_length);
+        // Status belongs to its request id.
+        let status = format!(
+            "{{\"id\":\"{id}\",\"phase\":\"finished\",\"received\":5,\"total\":5,\"failure\":\"offline\"}}"
+        );
+        assert_eq!(
+            install::castor_install_inapp_report(status.as_ptr(), status.len(), dir_text.as_ptr(), dir_text.len()),
+            CASTOR_OK
+        );
+        let mut status_blob: *mut u8 = std::ptr::null_mut();
+        let mut status_length = 0usize;
+        assert_eq!(
+            install::castor_install_inapp_status(
+                id.as_ptr(), id.len(), dir_text.as_ptr(), dir_text.len(), &mut status_blob, &mut status_length),
+            CASTOR_OK
+        );
+        let bytes = std::slice::from_raw_parts(status_blob, status_length);
+        assert_eq!(&bytes[0..4], b"CIRS");
+        assert_eq!(bytes[8], 1);
+        install::castor_install_result_free(status_blob, status_length);
+        let mut cancelled: u8 = 0;
+        assert_eq!(
+            install::castor_install_inapp_cancel(id.as_ptr(), id.len(), dir_text.as_ptr(), dir_text.len()),
+            CASTOR_OK
+        );
+        assert_eq!(
+            install::castor_install_inapp_is_cancelled(
+                id.as_ptr(), id.len(), dir_text.as_ptr(), dir_text.len(), &mut cancelled),
+            CASTOR_OK
+        );
+        assert_eq!(cancelled, 1);
+        assert_eq!(
+            install::castor_install_inapp_clear_cancel(id.as_ptr(), id.len(), dir_text.as_ptr(), dir_text.len()),
+            CASTOR_OK
+        );
+        assert_eq!(
+            install::castor_install_inapp_is_cancelled(
+                id.as_ptr(), id.len(), dir_text.as_ptr(), dir_text.len(), &mut cancelled),
+            CASTOR_OK
+        );
+        assert_eq!(cancelled, 0);
+        // Malformed records are invalid input (4); outputs stay untouched.
+        let broken = b"{}";
+        assert_eq!(
+            install::castor_install_inapp_submit(broken.as_ptr(), broken.len(), dir_text.as_ptr(), dir_text.len()),
+            install::CASTOR_INSTALL_INVALID
+        );
+        // Symlinked folder is refused with status 7 and writes nothing.
+        #[cfg(unix)]
+        {
+            let real = base.join("Real");
+            std::fs::create_dir_all(&real).unwrap();
+            let link = base.join("Link");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            let link_text = link.to_string_lossy().into_owned();
+            assert_eq!(
+                install::castor_install_inapp_submit(
+                    request.as_ptr(), request.len(), link_text.as_ptr(), link_text.len()),
+                install::CASTOR_INSTALL_LINK_REFUSED
+            );
+            assert!(std::fs::read_dir(&real).unwrap().next().is_none());
+        }
+        // Null outputs/arguments.
+        assert_eq!(
+            install::castor_install_inapp_take_request(
+                dir_text.as_ptr(), dir_text.len(), 0.0, std::ptr::null_mut(), &mut status_length),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            install::castor_install_inapp_status(id.as_ptr(), id.len(), std::ptr::null(), 1, &mut status_blob, &mut status_length),
+            CASTOR_INVALID_ARGUMENT
+        );
+    }
+    std::fs::remove_dir_all(&base).unwrap();
 }

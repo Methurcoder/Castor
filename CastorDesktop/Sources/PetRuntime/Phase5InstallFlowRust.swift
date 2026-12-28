@@ -230,4 +230,113 @@ extension Phase5InstallRust {
         return try JSONSerialization.data(withJSONObject: object, options: [])
     }
 }
+// ---------------------------------------------------- B-4 in-app records ---
+
+enum InAppBlobResult {
+    case value(Data?)
+    case kernelFailure(Int32)
+}
+
+extension Phase5InstallRust {
+    static func inAppSubmit(_ request: Data, directory: String) -> Int32 {
+        let dir = Array(directory.utf8)
+        return request.withUnsafeBytes { raw in
+            dir.withUnsafeBufferPointer { buffer in
+                castor_install_inapp_submit(raw.bindMemory(to: UInt8.self).baseAddress, raw.count,
+                                            buffer.baseAddress, buffer.count)
+            }
+        }
+    }
+
+    static func inAppWithdraw(directory: String) -> Int32 {
+        let dir = Array(directory.utf8)
+        return dir.withUnsafeBufferPointer { buffer in
+            castor_install_inapp_withdraw(buffer.baseAddress, buffer.count)
+        }
+    }
+
+    static func inAppReport(_ status: Data, directory: String) -> Int32 {
+        let dir = Array(directory.utf8)
+        return status.withUnsafeBytes { raw in
+            dir.withUnsafeBufferPointer { buffer in
+                castor_install_inapp_report(raw.bindMemory(to: UInt8.self).baseAddress, raw.count,
+                                            buffer.baseAddress, buffer.count)
+            }
+        }
+    }
+
+    private static func decodeInAppBlob(_ status: Int32, _ blob: UnsafeMutablePointer<UInt8>?, _ length: Int, magic: [UInt8]) -> InAppBlobResult {
+        defer { if status == 0, let blob, length > 0 { castor_install_result_free(blob, length) } }
+        guard status == 0 else { return .kernelFailure(status) }
+        guard let blob, length >= 9 else { return .kernelFailure(3) }
+        let bytes = Array(UnsafeBufferPointer(start: blob, count: length))
+        guard Array(bytes[0..<4]) == magic else { return .kernelFailure(3) }
+        let version = UInt32(bytes[4]) | UInt32(bytes[5]) << 8 | UInt32(bytes[6]) << 16 | UInt32(bytes[7]) << 24
+        guard version == 1 else { return .kernelFailure(3) }
+        if bytes[8] == 0 {
+            guard length == 9 else { return .kernelFailure(3) }
+            return .value(nil)
+        }
+        guard bytes[8] == 1, length >= 13 else { return .kernelFailure(3) }
+        let count = UInt32(bytes[9]) | UInt32(bytes[10]) << 8 | UInt32(bytes[11]) << 16 | UInt32(bytes[12]) << 24
+        guard Int(count) + 13 == length else { return .kernelFailure(3) }
+        return .value(Data(bytes[13..<length]))
+    }
+
+    static func inAppTakeRequest(directory: String, now: Date) -> InAppBlobResult {
+        let dir = Array(directory.utf8)
+        var blob: UnsafeMutablePointer<UInt8>?
+        var length = 0
+        let status: Int32 = dir.withUnsafeBufferPointer { buffer in
+            castor_install_inapp_take_request(buffer.baseAddress, buffer.count,
+                now.timeIntervalSinceReferenceDate, &blob, &length)
+        }
+        return decodeInAppBlob(status, blob, length, magic: Array("CIRQ".utf8))
+    }
+
+    static func inAppStatus(id: UUID, directory: String) -> InAppBlobResult {
+        let idBytes = Array(id.uuidString.utf8), dir = Array(directory.utf8)
+        var blob: UnsafeMutablePointer<UInt8>?
+        var length = 0
+        let status: Int32 = idBytes.withUnsafeBufferPointer { idBuffer in
+            dir.withUnsafeBufferPointer { dirBuffer in
+                castor_install_inapp_status(idBuffer.baseAddress, idBuffer.count,
+                    dirBuffer.baseAddress, dirBuffer.count, &blob, &length)
+            }
+        }
+        return decodeInAppBlob(status, blob, length, magic: Array("CIRS".utf8))
+    }
+
+    static func inAppCancel(id: UUID, directory: String) -> Int32 {
+        let idBytes = Array(id.uuidString.utf8), dir = Array(directory.utf8)
+        return idBytes.withUnsafeBufferPointer { idBuffer in
+            dir.withUnsafeBufferPointer { dirBuffer in
+                castor_install_inapp_cancel(idBuffer.baseAddress, idBuffer.count,
+                    dirBuffer.baseAddress, dirBuffer.count)
+            }
+        }
+    }
+
+    static func inAppIsCancelled(id: UUID, directory: String) -> (status: Int32, cancelled: Bool) {
+        let idBytes = Array(id.uuidString.utf8), dir = Array(directory.utf8)
+        var cancelled: UInt8 = 0
+        let status: Int32 = idBytes.withUnsafeBufferPointer { idBuffer in
+            dir.withUnsafeBufferPointer { dirBuffer in
+                castor_install_inapp_is_cancelled(idBuffer.baseAddress, idBuffer.count,
+                    dirBuffer.baseAddress, dirBuffer.count, &cancelled)
+            }
+        }
+        return (status, cancelled != 0)
+    }
+
+    static func inAppClearCancel(id: UUID, directory: String) -> Int32 {
+        let idBytes = Array(id.uuidString.utf8), dir = Array(directory.utf8)
+        return idBytes.withUnsafeBufferPointer { idBuffer in
+            dir.withUnsafeBufferPointer { dirBuffer in
+                castor_install_inapp_clear_cancel(idBuffer.baseAddress, idBuffer.count,
+                    dirBuffer.baseAddress, dirBuffer.count)
+            }
+        }
+    }
+}
 #endif

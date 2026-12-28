@@ -124,35 +124,177 @@ public enum InAppSetup {
     }
 
     /// Castor: leaves the request for the CastorSetup it opens next.
-    public static func submit(_ request: Request, directory: URL) throws {
+    public static func submit(_ request: Request, directory: URL, backend: CoreBackend = .automatic) throws {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.inAppRecords) {
+            if rustPhase5ShouldFail(.inAppRecords) {
+                RustCoreActivity.recordFallback(.inAppRecords)
+            } else if let data = try? JSONEncoder().encode(request) {
+                let status = Phase5InstallRust.inAppSubmit(data, directory: directory.path)
+                if status == 0 { RustCoreActivity.recordRust(.inAppRecords); return }
+                if status == 7 { throw CocoaError(.fileWriteInvalidFileName) }
+                if status != 4 && status != 6 { RustCoreActivity.recordFallback(.inAppRecords) }
+            }
+        }
+        #endif
+        try submitSwift(request, directory: directory)
+    }
+    private static func submitSwift(_ request: Request, directory: URL) throws {
         try write(JSONEncoder().encode(Status(id: request.id, phase: .starting)), to: statusFile(directory))
         try write(JSONEncoder().encode(request), to: requestFile(directory))
     }
     /// Castor: takes back a request that CastorSetup did not start on.
-    public static func withdraw(directory: URL) {
+    public static func withdraw(directory: URL, backend: CoreBackend = .automatic) {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.inAppRecords) {
+            if rustPhase5ShouldFail(.inAppRecords) {
+                RustCoreActivity.recordFallback(.inAppRecords)
+            } else {
+                let status = Phase5InstallRust.inAppWithdraw(directory: directory.path)
+                if status == 0 { RustCoreActivity.recordRust(.inAppRecords); return }
+                if status != 4 && status != 6 { RustCoreActivity.recordFallback(.inAppRecords) }
+            }
+        }
+        #endif
+        withdrawSwift(directory: directory)
+    }
+    private static func withdrawSwift(directory: URL) {
         try? FileManager.default.removeItem(at: requestFile(directory))
     }
     /// CastorSetup: takes the waiting request. It is removed at once, so
     /// opening CastorSetup later never repeats it.
-    public static func takeRequest(directory: URL, now: Date = Date()) -> Request? {
+    public static func takeRequest(directory: URL, now: Date = Date(), backend: CoreBackend = .automatic) -> Request? {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.inAppRecords) {
+            if rustPhase5ShouldFail(.inAppRecords) {
+                RustCoreActivity.recordFallback(.inAppRecords)
+            } else {
+                switch Phase5InstallRust.inAppTakeRequest(directory: directory.path, now: now) {
+                case .value(let data):
+                    if let data, let request = try? JSONDecoder().decode(Request.self, from: data) {
+                        RustCoreActivity.recordRust(.inAppRecords)
+                        return request
+                    }
+                    if data == nil {
+                        RustCoreActivity.recordRust(.inAppRecords)
+                        return nil
+                    }
+                case .kernelFailure(let status):
+                    if status != 4 && status != 6 && status != 7 { RustCoreActivity.recordFallback(.inAppRecords) }
+                }
+            }
+        }
+        #endif
+        return takeRequestSwift(directory: directory, now: now)
+    }
+    private static func takeRequestSwift(directory: URL, now: Date) -> Request? {
         let file = requestFile(directory)
         let request = read(Request.self, from: file)
         if !isLink(directory) { try? FileManager.default.removeItem(at: file) }
         guard let request, request.parentPID > 1, abs(now.timeIntervalSince(request.createdAt)) <= requestLifetime else { return nil }
         return request
     }
-    public static func report(_ status: Status, directory: URL) throws {
+    public static func report(_ status: Status, directory: URL, backend: CoreBackend = .automatic) throws {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.inAppRecords) {
+            if rustPhase5ShouldFail(.inAppRecords) {
+                RustCoreActivity.recordFallback(.inAppRecords)
+            } else if let data = try? JSONEncoder().encode(status) {
+                let result = Phase5InstallRust.inAppReport(data, directory: directory.path)
+                if result == 0 { RustCoreActivity.recordRust(.inAppRecords); return }
+                if result == 7 { throw CocoaError(.fileWriteInvalidFileName) }
+                if result != 4 && result != 6 { RustCoreActivity.recordFallback(.inAppRecords) }
+            }
+        }
+        #endif
+        try reportSwift(status, directory: directory)
+    }
+    private static func reportSwift(_ status: Status, directory: URL) throws {
         try write(JSONEncoder().encode(status), to: statusFile(directory))
     }
     /// The status of `id`; nil while the file still belongs to another request.
-    public static func status(id: UUID, directory: URL) -> Status? {
+    public static func status(id: UUID, directory: URL, backend: CoreBackend = .automatic) -> Status? {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.inAppRecords) {
+            if rustPhase5ShouldFail(.inAppRecords) {
+                RustCoreActivity.recordFallback(.inAppRecords)
+            } else {
+                switch Phase5InstallRust.inAppStatus(id: id, directory: directory.path) {
+                case .value(let data):
+                    if let data, let status = try? JSONDecoder().decode(Status.self, from: data) {
+                        RustCoreActivity.recordRust(.inAppRecords)
+                        return status
+                    }
+                    if data == nil {
+                        RustCoreActivity.recordRust(.inAppRecords)
+                        return nil
+                    }
+                case .kernelFailure(let code):
+                    if code != 4 && code != 6 && code != 7 { RustCoreActivity.recordFallback(.inAppRecords) }
+                }
+            }
+        }
+        #endif
+        return statusSwift(id: id, directory: directory)
+    }
+    private static func statusSwift(id: UUID, directory: URL) -> Status? {
         read(Status.self, from: statusFile(directory)).flatMap { $0.id == id ? $0 : nil }
     }
-    public static func cancel(id: UUID, directory: URL) throws { try write(Data(), to: cancelFile(directory, id: id)) }
-    public static func isCancelled(id: UUID, directory: URL) -> Bool {
+    public static func cancel(id: UUID, directory: URL, backend: CoreBackend = .automatic) throws {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.inAppRecords) {
+            if rustPhase5ShouldFail(.inAppRecords) {
+                RustCoreActivity.recordFallback(.inAppRecords)
+            } else {
+                let status = Phase5InstallRust.inAppCancel(id: id, directory: directory.path)
+                if status == 0 { RustCoreActivity.recordRust(.inAppRecords); return }
+                if status == 7 { throw CocoaError(.fileWriteInvalidFileName) }
+                if status != 4 && status != 6 { RustCoreActivity.recordFallback(.inAppRecords) }
+            }
+        }
+        #endif
+        try cancelSwift(id: id, directory: directory)
+    }
+    private static func cancelSwift(id: UUID, directory: URL) throws {
+        try write(Data(), to: cancelFile(directory, id: id))
+    }
+    public static func isCancelled(id: UUID, directory: URL, backend: CoreBackend = .automatic) -> Bool {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.inAppRecords) {
+            if rustPhase5ShouldFail(.inAppRecords) {
+                RustCoreActivity.recordFallback(.inAppRecords)
+            } else {
+                let result = Phase5InstallRust.inAppIsCancelled(id: id, directory: directory.path)
+                if result.status == 0 {
+                    RustCoreActivity.recordRust(.inAppRecords)
+                    return result.cancelled
+                }
+                if result.status != 4 && result.status != 6 && result.status != 7 {
+                    RustCoreActivity.recordFallback(.inAppRecords)
+                }
+            }
+        }
+        #endif
+        return isCancelledSwift(id: id, directory: directory)
+    }
+    private static func isCancelledSwift(id: UUID, directory: URL) -> Bool {
         FileManager.default.fileExists(atPath: cancelFile(directory, id: id).path)
     }
-    public static func clearCancel(id: UUID, directory: URL) {
+    public static func clearCancel(id: UUID, directory: URL, backend: CoreBackend = .automatic) {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.inAppRecords) {
+            if rustPhase5ShouldFail(.inAppRecords) {
+                RustCoreActivity.recordFallback(.inAppRecords)
+            } else {
+                let status = Phase5InstallRust.inAppClearCancel(id: id, directory: directory.path)
+                if status == 0 { RustCoreActivity.recordRust(.inAppRecords); return }
+                if status != 4 && status != 6 { RustCoreActivity.recordFallback(.inAppRecords) }
+            }
+        }
+        #endif
+        clearCancelSwift(id: id, directory: directory)
+    }
+    private static func clearCancelSwift(id: UUID, directory: URL) {
         try? FileManager.default.removeItem(at: cancelFile(directory, id: id))
     }
 

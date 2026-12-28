@@ -1661,3 +1661,157 @@ fn install_flow_prune_and_uninstall_only_remove_verified_managed_items() {
     assert!(root.join("Castor-v0-windows_x86_64").is_dir() == false || root.join("Castor-v0-windows_x86_64").is_dir());
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+// --------------------------------------------------- B-4 in-app records ---
+
+use crate::in_app::{self, InAppError};
+
+fn inapp_temp(label: &str) -> std::path::PathBuf {
+    unique_temp_dir(label).join("Setup")
+}
+
+fn request_json(id: &str, pid: i32, action: &str, component: Option<&str>, created: f64) -> Vec<u8> {
+    let component_part = component.map(|c| format!(",\"component\":\"{c}\"")).unwrap_or_default();
+    format!(
+        "{{\"id\":\"{id}\",\"parentPID\":{pid},\"action\":\"{action}\"{},\"createdAt\":{}}}",
+        component_part, created
+    )
+    .into_bytes()
+}
+
+#[test]
+fn inapp_records_roundtrip_folder_mode_and_cross_readable_json() {
+    let dir = inapp_temp("records");
+    let id = "12345678-1234-1234-1234-1234567890AB";
+    let request = request_json(id, 42, "install", Some("SeeThrough"), 800_000_000.25);
+    in_app::submit(&request, &dir).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+    }
+    let status_bytes = std::fs::read(dir.join("status.json")).unwrap();
+    let value = castor_format::json::parse_json(&status_bytes).unwrap();
+    assert_eq!(value.get("phase").and_then(|v| v.as_str().ok()), Some("starting"));
+    assert_eq!(value.get("id").and_then(|v| v.as_str().ok()), Some(id));
+    // take returns a normalized JSON request that still carries the date bits.
+    let taken = in_app::take_request(&dir, 800_000_010.25).unwrap().unwrap();
+    let value = castor_format::json::parse_json(&taken).unwrap();
+    assert_eq!(value.get("parentPID").and_then(|v| v.as_i32().ok()), Some(42));
+    assert_eq!(value.get("action").and_then(|v| v.as_str().ok()), Some("install"));
+    assert_eq!(value.get("component").and_then(|v| v.as_str().ok()), Some("SeeThrough"));
+    assert_eq!(value.get("createdAt").and_then(|v| v.as_f64().ok()), Some(800_000_000.25));
+    assert!(!dir.join("request.json").exists());
+    assert_eq!(in_app::take_request(&dir, 800_000_010.25).unwrap(), None);
+    // Report/status/cancel round trip.
+    let status = format!(
+        "{{\"id\":\"{}\",\"phase\":\"downloading\",\"received\":25,\"total\":100,\"version\":\"v1.0.0\",\"failure\":\"offline\",\"diagnostic\":\"NSURLErrorDomain -1009\"}}",
+        id.to_lowercase()
+    );
+    in_app::report(status.as_bytes(), &dir).unwrap();
+    let read = in_app::status(id, &dir).unwrap().unwrap();
+    let value = castor_format::json::parse_json(&read).unwrap();
+    assert_eq!(value.get("received").and_then(|v| v.as_i64().ok()), Some(25));
+    assert_eq!(value.get("total").and_then(|v| v.as_i64().ok()), Some(100));
+    assert_eq!(value.get("failure").and_then(|v| v.as_str().ok()), Some("offline"));
+    assert_eq!(value.get("diagnostic").and_then(|v| v.as_str().ok()), Some("NSURLErrorDomain -1009"));
+    let other = "00000000-0000-0000-0000-000000000001";
+    assert_eq!(in_app::status(other, &dir).unwrap(), None);
+    in_app::cancel(id, &dir).unwrap();
+    assert!(in_app::is_cancelled(id, &dir).unwrap());
+    assert!(!in_app::is_cancelled(other, &dir).unwrap());
+    assert!(dir.join(format!("{}.cancel", id.to_uppercase())).is_file());
+    in_app::clear_cancel(id, &dir).unwrap();
+    assert!(!in_app::is_cancelled(id, &dir).unwrap());
+    in_app::withdraw(&dir);
+    std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn inapp_records_enforce_expiry_pid_size_malformed_and_replay() {
+    let dir = inapp_temp("limits");
+    let now = 800_000_000.0;
+    for (age, accepted) in [(-60.0, true), (60.0, true), (60.001, false), (-60.001, false)] {
+        in_app::submit(&request_json("12345678-1234-1234-1234-1234567890AB", 2, "repair", None, now + age), &dir).unwrap();
+        let taken = in_app::take_request(&dir, now).unwrap();
+        assert_eq!(taken.is_some(), accepted, "age {age}");
+        assert!(!dir.join("request.json").exists());
+    }
+    for (json, accepted) in [
+        (request_json("12345678-1234-1234-1234-1234567890AB", 1, "install", None, now), false),
+        (request_json("12345678-1234-1234-1234-1234567890AB", 0, "install", None, now), false),
+        (request_json("12345678-1234-1234-1234-1234567890ab", 2, "remove", Some("Depth"), now), true),
+        (b"{}".to_vec(), false),
+        (b"".to_vec(), false),
+        (b"{\"id\":\"x\",\"parentPID\":7,\"action\":\"install\",\"createdAt\":800000000}".to_vec(), false),
+        (b"{\"id\":\"12345678-1234-1234-1234-1234567890ab\",\"parentPID\":7.5,\"action\":\"install\",\"createdAt\":8e8}".to_vec(), false),
+        (b"{\"id\":\"12345678-1234-1234-1234-1234567890ab\",\"parentPID\":7,\"action\":\"run\",\"createdAt\":8e8}".to_vec(), false),
+        (b"{\"id\":\"12345678-1234-1234-1234-1234567890ab\",\"parentPID\":7,\"action\":\"install\",\"component\":\"Other\",\"createdAt\":8e8}".to_vec(), false),
+        (b"{\"id\":\"12345678-1234-1234-1234-1234567890ab\",\"parentPID\":7,\"action\":\"install\",\"createdAt\":true}".to_vec(), false),
+        (b"{\"id\":\"12345678-1234-1234-1234-1234567890ab\",\"parentPID\":7,\"action\":\"install\",\"createdAt\":8e8}".to_vec(), true),
+    ] {
+        std::fs::write(dir.join("request.json"), &json).unwrap();
+        let taken = in_app::take_request(&dir, now).unwrap();
+        assert_eq!(taken.is_some(), accepted, "{}", String::from_utf8_lossy(&json));
+        assert!(!dir.join("request.json").exists());
+    }
+    // A request file above 8 KiB is refused and removed on take.
+    let mut large = request_json("12345678-1234-1234-1234-1234567890AB", 7, "remove", None, now);
+    large.extend(std::iter::repeat(b' ').take(8200));
+    std::fs::write(dir.join("request.json"), &large).unwrap();
+    assert_eq!(in_app::take_request(&dir, now).unwrap(), None);
+    assert!(!dir.join("request.json").exists());
+    // Status files above 8 KiB are ignored without being removed.
+    std::fs::write(dir.join("status.json"), vec![b' '; 9000]).unwrap();
+    assert_eq!(in_app::status("12345678-1234-1234-1234-1234567890AB", &dir).unwrap(), None);
+    assert!(dir.join("status.json").exists());
+    // Malformed report/submit inputs are refused.
+    assert_eq!(in_app::report(b"{}", &dir), Err(InAppError::Invalid));
+    assert_eq!(in_app::submit(b"{}", &dir), Err(InAppError::Invalid));
+    std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn inapp_records_never_follow_symlinks_or_touch_targets() {
+    let base = unique_temp_dir("records-links");
+    let real = base.join("Real");
+    std::fs::create_dir_all(&real).unwrap();
+    let target = base.join("target.json");
+    std::fs::write(&target, b"keep").unwrap();
+    let id = "12345678-1234-1234-1234-1234567890AB";
+    // Symlinked request file: take refuses it, removes only the link.
+    std::os::unix::fs::symlink(&target, real.join("request.json")).unwrap();
+    assert_eq!(in_app::take_request(&real, 800_000_000.0).unwrap(), None);
+    assert!(!real.join("request.json").exists());
+    assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+    // Symlinked status file is never read.
+    std::os::unix::fs::symlink(&target, real.join("status.json")).unwrap();
+    assert_eq!(in_app::status(id, &real).unwrap(), None);
+    assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+    // Symlinked folder: take leaves the target request untouched.
+    std::fs::remove_file(real.join("status.json")).unwrap();
+    let linked = base.join("Linked");
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
+    std::fs::write(real.join("request.json"), request_json(id, 7, "install", None, 800_000_000.0)).unwrap();
+    assert_eq!(in_app::take_request(&linked, 800_000_000.0).unwrap(), None);
+    assert!(real.join("request.json").exists());
+    // Writing through a symlinked folder or record path is refused.
+    assert_eq!(in_app::submit(&request_json(id, 7, "install", None, 800_000_000.0), &linked), Err(InAppError::RefusedLink));
+    let write_dir = base.join("Write");
+    std::fs::create_dir_all(&write_dir).unwrap();
+    std::os::unix::fs::symlink(&target, write_dir.join("status.json")).unwrap();
+    assert_eq!(in_app::submit(&request_json(id, 7, "install", None, 800_000_000.0), &write_dir), Err(InAppError::RefusedLink));
+    assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+    // Existing folder mode is left alone like createDirectory.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&write_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_file(write_dir.join("status.json")).unwrap();
+        in_app::report(format!("{{\"id\":\"{id}\",\"phase\":\"finished\",\"received\":1,\"total\":1}}").as_bytes(), &write_dir).unwrap();
+        let mode = std::fs::metadata(&write_dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755);
+    }
+    std::fs::remove_dir_all(&base).unwrap();
+}

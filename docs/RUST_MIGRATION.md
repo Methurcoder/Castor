@@ -62,7 +62,7 @@ OS 固有の薄いアダプタを残して、段階的に Rust へ移す。11/11
 | C の窓口 | `CastorCoreRS/castor-ffi` だけが静的ライブラリ（`castor_core`）。全部の C 関数をここに置き、アプリに Rust の標準ライブラリが1つだけ入るようにする |
 | C の取り決め（ヘッダー） | `CastorCoreRS/include/*.h`（`castor_core.h` がまとめ）。`scripts/build-castor-core-rs.py` が `Arils/Sources/CCastorCore/` へ写す |
 | SwiftPM の C ターゲット | `Arils` パッケージの `CCastorCore`。`CASTOR_RUST_CORE=1` のとき（または静的ライブラリが置いてあり `CASTOR_RUST_CORE` 未設定のとき）存在し、`CASTOR_RUST_CORE=0` で外せる。`CastorDesktop` は Arils の product として使う。Xcode（Mac アプリ）は変数を設定しないので、置いてある静的ライブラリをリンクする |
-| 切り替え | `ArilsCore` の `CoreBackend`（`.automatic` / `.swift` / `.rust`）と `CoreModule`。`.automatic` は `CoreModule.rustByDefault` に入っているモジュールだけ Rust（フェーズ4で6件足して40件、うち Rust 既定は全40件。フェーズ5で19件を足し、全59件。A-1〜A-9 と B-1〜B-3 を追加して既定は52件、B-4〜B-6・C の7件は既定オフのまま）。`.swift` は常に Swift、`.rust` は常に Rust。Debug と `-DCASTOR_RUST_COMPARE` の Release だけ `CASTOR_RUST_MODULES` で既定を置き換えられる（空文字なら全部オフ）。通常の Release とアプリは環境を読まない |
+| 切り替え | `ArilsCore` の `CoreBackend`（`.automatic` / `.swift` / `.rust`）と `CoreModule`。`.automatic` は `CoreModule.rustByDefault` に入っているモジュールだけ Rust（フェーズ4で6件足して40件、うち Rust 既定は全40件。フェーズ5で19件を足し、全59件。A-1〜A-9 と B-1〜B-4 を追加して既定は53件、B-5・B-6・C の6件は既定オフのまま）。`.swift` は常に Swift、`.rust` は常に Rust。Debug と `-DCASTOR_RUST_COMPARE` の Release だけ `CASTOR_RUST_MODULES` で既定を置き換えられる（空文字なら全部オフ）。通常の Release とアプリは環境を読まない |
 | Swift の包み | 今の Swift ファイルの中。Rust がエラーを返したら Swift 版へ切り替えて続け、状態を持つもの（モーション、描画）は切り替えをログに残す |
 | Rust 単体のテスト | 各 crate の `tests` と `castor-ffi` の `#[cfg(test)]`。Swift 版で作った正解データ（golden）と比べる |
 | 同じ出力のテスト | 各 Swift テストターゲットの中。`#if CASTOR_RUST_CORE` のときだけ動く。不一致は `withKnownIssue` で理由を付けて残す |
@@ -1351,6 +1351,40 @@ Swift は URLSession 相当のダウンロード、展開コールバック、st
   取り消しで全 ZIP を取らないこと、全行動での停止と復旧、Swift/Rust 記録の相互読み取り、
   prune/uninstall の保護、`downloadFailed(0)` と取り消しの区別、Debug フックの前後 1 回ずつ、
   タスク取り消し）が Debug `=1` で成功。静的検査 32 passed。
+
+### フェーズ5 B-4 inAppRecords（2026-12-29）
+
+`InAppSetup` のファイル操作（`submit`・`withdraw`・`takeRequest`・`report`・`status`・
+`cancel`・`isCancelled`・`clearCancel`）を `castor-install/src/in_app.rs` と C ABI へ移した。
+
+- **C ABI**: `castor_install_inapp_submit` / `_withdraw` / `_take_request` / `_report` /
+  `_status` / `_cancel` / `_is_cancelled` / `_clear_cancel` を追加し、ABI を **21 から 22** に
+  上げた。取り出した依頼と状態は `CIRQ` / `CIRS` v1（magic、u32 版 1、u8 present、あれば u32 JSON 長 + JSON）。
+  状態コードは 0 成功、4 入力不正、6 Swift に任せる、7 リンク拒否（Swift は
+  `CocoaError(.fileWriteInvalidFileName)` を投げる）。
+- **規則**: 依頼は `createdAt` と `now` の差の絶対値が 60 秒以下、`parentPID > 1`。記録は 8 KiB 以下、
+  フォルダーとファイルがシンボリックリンクでない、通常ファイルのときだけ読む。フォルダー作成時は
+  作る各段を 0700 にし（既存フォルダーの権限は変えない）、書き込みは一時ファイル + rename の
+  原子的書き込み（ファイル権限は既定の umask どおり）。`takeRequest` はフォルダーがリンクでなければ
+  読んだ後に依頼ファイルを必ず消し、壊れた・期限切れ・大きすぎる依頼も nil を返して消す。
+  キャンセルファイル名は `UUID.uuidString`（大文字）.cancel。JSON の形と日付（2001-01-01 からの秒）は
+  Swift の合成 Codable と同じで、Swift が書いた記録を Rust が、Rust が書いた記録を Swift が読める。
+- **Swift**: 8 つの公開関数に `backend: CoreBackend = .automatic` を足した。Rust の成功は
+  `recordRust(.inAppRecords)` 1 回。リンク拒否は同じ Cocoa エラーで fallback 0。壊れた記録・
+  期限切れ・再生は nil で fallback 0。Rust 側の失敗だけ 1 回 `recordFallback` して Swift 実装を使う。
+  Debug では `RustPhase5TestHooks.failNext(.inAppRecords)` が 1 回失敗させる。
+
+#### B-4 の確認結果
+
+- `phase5_compare.py install --modules inAppRecords --seeds 400`（4,036 結果）: `SAME`、
+  `inAppRecords: rust 6212, fallback 0`。
+- わざと入れた間違い: 一時コピーの `in_app.rs` から `parentPID > 1` の確認を外したところ、
+  `--seeds 300` で 70/3,022 件の違い（setup requests）として検出された。確認後に一時コピーと
+  差し替えたライブラリを削除し、元のライブラリへ戻した。
+- テスト: Rust `castor-install` 24 passed・`castor-ffi` 57 passed。Swift
+  `Phase5InAppRecordsTests` 5 件（両バックエンドの同一スナップショット、記録の相互読み取り、
+  期限切れ・8 KiB 超・壊れた JSON・再生、シンボリックリンクと権限、活動回数と Debug フック）が
+  Debug `=1` で成功。静的検査 32 passed。
 
 ### 未確認・注意
 

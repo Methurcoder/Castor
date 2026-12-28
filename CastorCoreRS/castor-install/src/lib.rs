@@ -7,6 +7,7 @@
 
 pub mod archive;
 pub mod hash;
+pub mod in_app;
 pub mod install_flow;
 pub mod limits;
 pub mod lock;

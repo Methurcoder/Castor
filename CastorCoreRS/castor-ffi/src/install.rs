@@ -575,3 +575,263 @@ crate::castor_ffi! {
         drop(Box::from_raw(slice));
     }
 }
+
+// ------------------------------------------------- B-4 in-app records ---
+
+pub const CASTOR_INSTALL_LINK_REFUSED: i32 = 7;
+
+fn inapp_status(error: castor_install::in_app::InAppError) -> i32 {
+    use castor_install::in_app::InAppError;
+    match error {
+        InAppError::RefusedLink => CASTOR_INSTALL_LINK_REFUSED,
+        InAppError::Invalid => CASTOR_INSTALL_INVALID,
+        InAppError::Delegate => CASTOR_INSTALL_DELEGATE,
+        InAppError::Kernel(error) => kernel_status(error),
+    }
+}
+
+fn optional_json_blob(magic: &[u8; 4], payload: Option<&[u8]>) -> Result<Vec<u8>, KernelError> {
+    let mut body: Vec<u8> = Vec::new();
+    match payload {
+        Some(json) => {
+            let length = u32::try_from(json.len()).map_err(|_| KernelError::Limit("json bytes"))?;
+            let capacity = 5usize.checked_add(json.len()).ok_or(KernelError::Allocation)?;
+            body.try_reserve_exact(capacity).map_err(|_| KernelError::Allocation)?;
+            body.push(1);
+            body.extend_from_slice(&length.to_le_bytes());
+            body.extend_from_slice(json);
+        }
+        None => body.push(0),
+    }
+    blob_with_magic(magic, &body)
+}
+
+crate::castor_ffi! {
+    /// Writes the starting status and request files for one `InAppSetup.Request`
+    /// (JSON produced by Swift's default JSONEncoder). Returns 0 on success,
+    /// 7 when the folder or record path is a symlink, 4 for malformed input,
+    /// 6 when Swift should reproduce Foundation's exact error, or a kernel
+    /// status (1/2/3/5) on Rust-side failure.
+    fn castor_install_inapp_submit(
+        request: *const u8,
+        request_length: usize,
+        directory: *const u8,
+        directory_length: usize,
+    ) -> i32 {
+        let request = match unsafe { input_bytes(request, request_length) } {
+            Ok(bytes) => bytes,
+            Err(error) => return kernel_status(error),
+        };
+        let dir_bytes = match unsafe { input_bytes(directory, directory_length) } {
+            Ok(bytes) => bytes,
+            Err(error) => return kernel_status(error),
+        };
+        let dir = match path_from_utf8(dir_bytes) {
+            Ok(path) => path,
+            Err(error) => return kernel_status(error),
+        };
+        match castor_install::in_app::submit(request, &dir) {
+            Ok(()) => CASTOR_OK,
+            Err(error) => inapp_status(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// Removes a waiting request file (best effort).
+    fn castor_install_inapp_withdraw(directory: *const u8, directory_length: usize) -> i32 {
+        let bytes = match unsafe { input_bytes(directory, directory_length) } {
+            Ok(bytes) => bytes,
+            Err(error) => return kernel_status(error),
+        };
+        let dir = match path_from_utf8(bytes) {
+            Ok(path) => path,
+            Err(error) => return kernel_status(error),
+        };
+        castor_install::in_app::withdraw(&dir);
+        CASTOR_OK
+    }
+}
+
+crate::castor_ffi! {
+    /// Takes and removes the waiting request. Writes a `CIRQ` v1 blob to
+    /// `out_blob`: magic/version + u8 present + (if present) u32 JSON length +
+    /// request JSON. Expired, malformed, symlinked or oversized requests return
+    /// present=0 (and the file is removed unless the folder is a symlink).
+    fn castor_install_inapp_take_request(
+        directory: *const u8,
+        directory_length: usize,
+        now_reference: f64,
+        out_blob: *mut *mut u8,
+        out_length: *mut usize,
+    ) -> i32 {
+        if out_blob.is_null() || out_length.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let bytes = match unsafe { input_bytes(directory, directory_length) } {
+            Ok(bytes) => bytes,
+            Err(error) => return kernel_status(error),
+        };
+        let dir = match path_from_utf8(bytes) {
+            Ok(path) => path,
+            Err(error) => return kernel_status(error),
+        };
+        match castor_install::in_app::take_request(&dir, now_reference)
+            .and_then(|value| optional_json_blob(b"CIRQ", value.as_deref()).map_err(Into::into))
+        {
+            Ok(blob) => write_blob(blob, out_blob, out_length),
+            Err(error) => inapp_status(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// Writes one `InAppSetup.Status` record (JSON from Swift's encoder) with
+    /// the same folder/link/permission rules as `submit`.
+    fn castor_install_inapp_report(
+        status: *const u8,
+        status_length: usize,
+        directory: *const u8,
+        directory_length: usize,
+    ) -> i32 {
+        let status = match unsafe { input_bytes(status, status_length) } {
+            Ok(bytes) => bytes,
+            Err(error) => return kernel_status(error),
+        };
+        let dir_bytes = match unsafe { input_bytes(directory, directory_length) } {
+            Ok(bytes) => bytes,
+            Err(error) => return kernel_status(error),
+        };
+        let dir = match path_from_utf8(dir_bytes) {
+            Ok(path) => path,
+            Err(error) => return kernel_status(error),
+        };
+        match castor_install::in_app::report(status, &dir) {
+            Ok(()) => CASTOR_OK,
+            Err(error) => inapp_status(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// Reads the status file when it still belongs to `id` (UUID text),
+    /// writing a `CIRS` v1 blob with the same present/JSON layout as `take`.
+    fn castor_install_inapp_status(
+        id: *const u8,
+        id_length: usize,
+        directory: *const u8,
+        directory_length: usize,
+        out_blob: *mut *mut u8,
+        out_length: *mut usize,
+    ) -> i32 {
+        if out_blob.is_null() || out_length.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let id = match unsafe { input_text(id, id_length) } {
+            Ok(text) => text,
+            Err(error) => return kernel_status(error),
+        };
+        let dir_bytes = match unsafe { input_bytes(directory, directory_length) } {
+            Ok(bytes) => bytes,
+            Err(error) => return kernel_status(error),
+        };
+        let dir = match path_from_utf8(dir_bytes) {
+            Ok(path) => path,
+            Err(error) => return kernel_status(error),
+        };
+        match castor_install::in_app::status(id, &dir)
+            .and_then(|value| optional_json_blob(b"CIRS", value.as_deref()).map_err(Into::into))
+        {
+            Ok(blob) => write_blob(blob, out_blob, out_length),
+            Err(error) => inapp_status(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// Writes the (empty) per-request cancel file.
+    fn castor_install_inapp_cancel(
+        id: *const u8,
+        id_length: usize,
+        directory: *const u8,
+        directory_length: usize,
+    ) -> i32 {
+        let id = match unsafe { input_text(id, id_length) } {
+            Ok(text) => text,
+            Err(error) => return kernel_status(error),
+        };
+        let dir_bytes = match unsafe { input_bytes(directory, directory_length) } {
+            Ok(bytes) => bytes,
+            Err(error) => return kernel_status(error),
+        };
+        let dir = match path_from_utf8(dir_bytes) {
+            Ok(path) => path,
+            Err(error) => return kernel_status(error),
+        };
+        match castor_install::in_app::cancel(id, &dir) {
+            Ok(()) => CASTOR_OK,
+            Err(error) => inapp_status(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// Reports whether the cancel file exists, writing 1/0 to `out_cancelled`.
+    fn castor_install_inapp_is_cancelled(
+        id: *const u8,
+        id_length: usize,
+        directory: *const u8,
+        directory_length: usize,
+        out_cancelled: *mut u8,
+    ) -> i32 {
+        if out_cancelled.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let id = match unsafe { input_text(id, id_length) } {
+            Ok(text) => text,
+            Err(error) => return kernel_status(error),
+        };
+        let dir_bytes = match unsafe { input_bytes(directory, directory_length) } {
+            Ok(bytes) => bytes,
+            Err(error) => return kernel_status(error),
+        };
+        let dir = match path_from_utf8(dir_bytes) {
+            Ok(path) => path,
+            Err(error) => return kernel_status(error),
+        };
+        match castor_install::in_app::is_cancelled(id, &dir) {
+            Ok(value) => {
+                unsafe { *out_cancelled = if value { 1 } else { 0 } };
+                CASTOR_OK
+            }
+            Err(error) => inapp_status(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// Removes the per-request cancel file (best effort).
+    fn castor_install_inapp_clear_cancel(
+        id: *const u8,
+        id_length: usize,
+        directory: *const u8,
+        directory_length: usize,
+    ) -> i32 {
+        let id = match unsafe { input_text(id, id_length) } {
+            Ok(text) => text,
+            Err(error) => return kernel_status(error),
+        };
+        let dir_bytes = match unsafe { input_bytes(directory, directory_length) } {
+            Ok(bytes) => bytes,
+            Err(error) => return kernel_status(error),
+        };
+        let dir = match path_from_utf8(dir_bytes) {
+            Ok(path) => path,
+            Err(error) => return kernel_status(error),
+        };
+        match castor_install::in_app::clear_cancel(id, &dir) {
+            Ok(()) => CASTOR_OK,
+            Err(error) => inapp_status(error),
+        }
+    }
+}
