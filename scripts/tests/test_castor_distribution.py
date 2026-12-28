@@ -437,10 +437,11 @@ class DistributionTests(unittest.TestCase):
         (setup_mac/'Contents/MacOS').mkdir(parents=True)
         (setup_mac/'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleExecutable':'CastorSetup'}))
         binary = setup_mac/'Contents/MacOS/CastorSetup'
-        home = '/Users/private-builder'
+        # Path.home() reads USERPROFILE on Windows and HOME elsewhere.
+        home = str(Path('/Users/private-builder'))
         binary.write_bytes(struct.pack('<II', 0xfeedfacf, 0x0100000c) + b'code' + (home+'/CastorSetup').encode() + b'code')
         binary.chmod(0o755)
-        with mock.patch.dict(os.environ, {'HOME': home}):
+        with mock.patch.dict(os.environ, {'HOME': home, 'USERPROFILE': home}):
             with self.assertRaisesRegex(ValueError, 'Local home path'):
                 release.prepare(self.output, 'local-test', {'macos_arm64': self.mac}, {'macos_arm64': setup_mac})
         self.assertFalse(self.output.exists())
