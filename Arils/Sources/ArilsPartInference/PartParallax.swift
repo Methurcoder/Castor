@@ -1124,7 +1124,12 @@ struct CanvasPlanes {
     /// `texture` with the pulled parts' share of every pixel replaced by what
     /// lies behind them, so pulling one away shows that.
     func removingPulled(_ texture: Bitmap, tags: Set<String>, origin: (x: Int, y: Int), source: Bitmap) -> Bitmap {
-        let planes = tags.compactMap { tag in pulledVisible[tag].flatMap { v in pulledBehind[tag].map { (v, $0) } } }
+        // Process the planes in `pulledTags` order, not Set order: with three
+        // or more overlapping pieces the floating-point sum must be the same
+        // on every launch on every platform.
+        let planes = PartParallax.pulledTags.filter { tags.contains($0) }.compactMap { tag in
+            pulledVisible[tag].flatMap { v in pulledBehind[tag].map { (v, $0) } }
+        }
         guard !planes.isEmpty else { return texture }
         var out = texture
         for ty in 0..<texture.height {
