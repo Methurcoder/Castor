@@ -105,6 +105,22 @@ pub fn trim_swift_whitespace_and_newlines(text: &str) -> &str {
     }
 }
 
+/// Swift `max(_:_:)` for finite doubles: equal operands (including -0.0 and
+/// +0.0) return the second argument.
+pub fn swift_max_f64(left: f64, right: f64) -> f64 {
+    if right >= left { right } else { left }
+}
+
+/// Swift `min(_:_:)` for finite doubles: equal operands return the first.
+pub fn swift_min_f64(left: f64, right: f64) -> f64 {
+    if right < left { right } else { left }
+}
+
+/// `min(max(value, lower), upper)` with Swift's argument-order semantics.
+pub fn swift_clamp_f64(value: f64, lower: f64, upper: f64) -> f64 {
+    swift_min_f64(swift_max_f64(value, lower), upper)
+}
+
 /// Swift `Character.isASCII`: every scalar in the grapheme is ASCII.
 pub fn is_swift_ascii(text: &str) -> bool {
     text.is_ascii()

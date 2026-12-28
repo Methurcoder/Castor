@@ -257,7 +257,30 @@ public nonisolated enum OllamaResponseParser: Sendable {
         }
     }
 
-    public static func parse(_ content: String, fallback: MotionState = .idle) -> OllamaReply {
+    public static func parse(_ content: String, fallback: MotionState = .idle, backend: CoreBackend = .automatic) -> OllamaReply {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.replyParse) {
+            if rustPhase5ShouldFail(.replyParse) {
+                RustCoreActivity.recordFallback(.replyParse)
+            } else {
+                switch Self.rustParse(content, fallback: fallback) {
+                case .success(let reply):
+                    RustCoreActivity.recordRust(.replyParse)
+                    return reply
+                case .malformed:
+                    // Inputs the strict shared reader rejects but Swift's
+                    // decoder may accept: retry Swift without counting a fallback.
+                    return Self.swiftParse(content, fallback: fallback)
+                case .failed:
+                    RustCoreActivity.recordFallback(.replyParse)
+                }
+            }
+        }
+        #endif
+        return Self.swiftParse(content, fallback: fallback)
+    }
+
+    private static func swiftParse(_ content: String, fallback: MotionState) -> OllamaReply {
         guard let payload = decodePayload(from: content) else {
             return OllamaReply(
                 text: content.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -273,6 +296,101 @@ public nonisolated enum OllamaResponseParser: Sendable {
             speech: speechMetadata(from: payload.speech)
         )
     }
+
+    #if CASTOR_RUST_CORE
+    private enum RustReplyResult {
+        case success(OllamaReply)
+        case malformed
+        case failed
+    }
+
+    private static func rustMotionCode(_ state: MotionState) -> UInt32 {
+        switch state {
+        case .idle: 0
+        case .thinking: 1
+        case .listening: 2
+        case .surprised: 3
+        }
+    }
+
+    private static func motionState(code: UInt32) -> MotionState? {
+        switch code {
+        case 0: .idle
+        case 1: .thinking
+        case 2: .listening
+        case 3: .surprised
+        default: nil
+        }
+    }
+
+    private static func speechEmotion(code: UInt32) -> OllamaSpeechEmotion? {
+        let emotions: [OllamaSpeechEmotion] = [.neutral, .happy, .sad, .angry, .surprised,
+                                                .thoughtful, .embarrassed, .frustrated, .jealous]
+        let index = Int(code)
+        return index < emotions.count ? emotions[index] : nil
+    }
+
+    private static func rustParse(_ content: String, fallback: MotionState) -> RustReplyResult {
+        let bytes = Array(content.utf8)
+        var pointer: UnsafeMutablePointer<UInt8>?
+        var length = 0
+        let status: Int32 = bytes.withUnsafeBufferPointer { buffer in
+            if let base = buffer.baseAddress {
+                return castor_conversation_reply_parse(base, buffer.count, rustMotionCode(fallback), &pointer, &length)
+            }
+            var dummy: UInt8 = 0
+            return withUnsafePointer(to: &dummy) {
+                castor_conversation_reply_parse($0, 0, rustMotionCode(fallback), &pointer, &length)
+            }
+        }
+        if status == Int32(CASTOR_CONVERSATION_MALFORMED) { return .malformed }
+        guard status == Int32(CASTOR_CONVERSATION_OK), let pointer, length >= 44 else {
+            return .failed
+        }
+        defer { castor_conversation_result_free(pointer, length) }
+        let blob = UnsafeRawBufferPointer(start: pointer, count: length)
+        func u32(_ offset: Int) -> UInt32 {
+            UInt32(blob[offset]) | UInt32(blob[offset + 1]) << 8
+                | UInt32(blob[offset + 2]) << 16 | UInt32(blob[offset + 3]) << 24
+        }
+        func u64(_ offset: Int) -> UInt64 {
+            var value: UInt64 = 0
+            for index in 0..<8 { value |= UInt64(blob[offset + index]) << UInt64(index * 8) }
+            return value
+        }
+        guard blob[0] == 0x43, blob[1] == 0x52, blob[2] == 0x50, blob[3] == 0x59,
+              u32(4) == 1 else { return .failed }
+        guard let state = motionState(code: u32(8)),
+              let emotion = speechEmotion(code: u32(12)) else { return .failed }
+        let intensity = Double(bitPattern: u64(16))
+        let speakingRate = Double(bitPattern: u64(24))
+        let notePresent = u32(32)
+        let textLength = Int(u32(36))
+        let noteLength = Int(u32(40))
+        guard intensity.isFinite, speakingRate.isFinite, notePresent <= 1,
+              textLength <= length - 44, noteLength <= length - 44 - textLength,
+              textLength + noteLength == length - 44 else { return .failed }
+        if notePresent == 0, noteLength != 0 { return .failed }
+        let textBytes = UnsafeRawBufferPointer(rebasing: blob[44..<(44 + textLength)])
+        guard String(bytes: textBytes, encoding: .utf8) != nil else { return .failed }
+        // String(bytes:encoding:) strips a leading UTF-8 BOM; decoding preserves
+        // every scalar of the Rust UTF-8 payload.
+        let text = String(decoding: textBytes, as: UTF8.self)
+        var note: String?
+        if notePresent == 1 {
+            let noteBytes = UnsafeRawBufferPointer(rebasing: blob[(44 + textLength)..<length])
+            guard String(bytes: noteBytes, encoding: .utf8) != nil else { return .failed }
+            note = String(decoding: noteBytes, as: UTF8.self)
+        }
+        let speech = OllamaSpeechMetadata(
+            emotion: emotion,
+            intensity: intensity,
+            speakingRate: speakingRate,
+            performanceNote: note
+        )
+        return .success(OllamaReply(text: text, motionState: state, speech: speech))
+    }
+    #endif
 
     public static func motionState(from value: String?) -> MotionState? {
         guard let value else {

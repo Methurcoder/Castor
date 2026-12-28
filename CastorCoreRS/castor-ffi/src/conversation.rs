@@ -14,6 +14,7 @@ use castor_conversation::desktop_preferences::{read_preferences, write_preferenc
 use castor_conversation::feeling::FeelingTokenizer;
 use castor_conversation::limits::{self, ConversationError};
 use castor_conversation::model_names::parameter_scale_text;
+use castor_conversation::reply_parse::{parse_reply, OllamaReply};
 use castor_conversation::wave::decode_wave;
 
 use crate::{FfiHandle, CASTOR_INTERNAL_ERROR, CASTOR_INVALID_ARGUMENT, CASTOR_INVALID_STATE, CASTOR_OK};
@@ -28,6 +29,7 @@ const MODEL_SCALE_RESULT_VERSION: u32 = 1;
 const TOKEN_RESULT_VERSION: u32 = 1;
 const ROUTING_RESULT_VERSION: u32 = 1;
 const PREFERENCES_RESULT_VERSION: u32 = 1;
+const REPLY_RESULT_VERSION: u32 = 1;
 
 /// Reusable conversation/settings state. The poison flag is set when an FFI
 /// call on this handle panics; afterwards only destruction is allowed.
@@ -196,6 +198,32 @@ fn preferences_blob(json: &str) -> Result<Vec<u8>, ConversationError> {
     bytes.extend_from_slice(&PREFERENCES_RESULT_VERSION.to_le_bytes());
     bytes.extend_from_slice(&length.to_le_bytes());
     bytes.extend_from_slice(json.as_bytes());
+    Ok(bytes)
+}
+
+fn reply_blob(reply: &OllamaReply) -> Result<Vec<u8>, ConversationError> {
+    let text_length = u32::try_from(reply.text.len()).map_err(|_| ConversationError::Limit("reply text"))?;
+    let note = reply.speech.performance_note.as_deref().unwrap_or("");
+    let note_present = reply.speech.performance_note.is_some();
+    let note_length = u32::try_from(note.len()).map_err(|_| ConversationError::Limit("reply note"))?;
+    let text_bytes = usize::try_from(text_length).map_err(|_| ConversationError::Limit("reply text"))?;
+    let note_bytes = usize::try_from(note_length).map_err(|_| ConversationError::Limit("reply note"))?;
+    let total = 44usize
+        .checked_add(text_bytes)
+        .and_then(|value| value.checked_add(note_bytes))
+        .ok_or(ConversationError::InvalidArgument)?;
+    let mut bytes = allocate_blob(total)?;
+    bytes.extend_from_slice(b"CRPY");
+    bytes.extend_from_slice(&REPLY_RESULT_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&reply.motion_state.to_le_bytes());
+    bytes.extend_from_slice(&reply.speech.emotion.to_le_bytes());
+    bytes.extend_from_slice(&reply.speech.intensity.to_bits().to_le_bytes());
+    bytes.extend_from_slice(&reply.speech.speaking_rate.to_bits().to_le_bytes());
+    bytes.extend_from_slice(&(if note_present { 1u32 } else { 0u32 }).to_le_bytes());
+    bytes.extend_from_slice(&text_length.to_le_bytes());
+    bytes.extend_from_slice(&note_length.to_le_bytes());
+    bytes.extend_from_slice(reply.text.as_bytes());
+    bytes.extend_from_slice(note.as_bytes());
     Ok(bytes)
 }
 
@@ -390,6 +418,34 @@ crate::castor_ffi! {
             Err(error) => return kernel_status_for(error),
         };
         let blob = match prompt_needs_external_agent(text).and_then(routing_blob) {
+            Ok(blob) => blob,
+            Err(error) => return kernel_status_for(error),
+        };
+        write_blob(blob, out_blob, out_length)
+    }
+}
+
+crate::castor_ffi! {
+    /// Parses one model reply (UTF-8, at most 4 MiB) with the given fallback
+    /// motion state (0..3) into a `CRPY` result blob.
+    fn castor_conversation_reply_parse(
+        data: *const u8,
+        data_length: usize,
+        fallback_motion: u32,
+        out_blob: *mut *mut u8,
+        out_length: *mut usize,
+    ) -> i32 {
+        if out_blob.is_null() || out_length.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        if fallback_motion > 3 {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let text = match utf8_input(data, data_length) {
+            Ok(text) => text,
+            Err(error) => return kernel_status_for(error),
+        };
+        let blob = match parse_reply(text, fallback_motion).and_then(|reply| reply_blob(&reply)) {
             Ok(blob) => blob,
             Err(error) => return kernel_status_for(error),
         };

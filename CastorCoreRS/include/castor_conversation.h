@@ -85,6 +85,20 @@ int32_t castor_conversation_feeling_encode(CastorConversationHandle *handle,
 int32_t castor_conversation_agent_routing(const uint8_t *data, size_t data_length,
                                           uint8_t **out_blob, size_t *out_length);
 
+/* Model reply result, magic "CRPY", version 1:
+   u32 motion_state (0 idle, 1 thinking, 2 listening, 3 surprised),
+   u32 emotion (0 neutral, 1 happy, 2 sad, 3 angry, 4 surprised,
+   5 thoughtful, 6 embarrassed, 7 frustrated, 8 jealous),
+   u64 intensity (f64 bits), u64 speaking_rate (f64 bits),
+   u32 note_present (0/1), u32 text_length, u32 note_length,
+   followed by UTF-8 text bytes and note bytes. The fallback motion state is
+   passed as 0..3. Inputs whose only issue is a numeric literal the shared
+   reader rejects but JSONDecoder might skip return MALFORMED so Swift retries
+   its own parser without counting a fallback. */
+int32_t castor_conversation_reply_parse(const uint8_t *data, size_t data_length,
+                                        uint32_t fallback_motion,
+                                        uint8_t **out_blob, size_t *out_length);
+
 /* Desktop preferences result, magic "CPRF", version 1: u32 json_length, then
    UTF-8 canonical preferences JSON (explicit fields only, sorted keys). The
    `_read` entry parses one Preferences.json document; `_write` validates and

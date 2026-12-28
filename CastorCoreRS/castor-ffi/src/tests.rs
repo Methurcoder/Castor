@@ -5515,3 +5515,84 @@ fn conversation_preferences_read_write_blob_and_errors() {
         CASTOR_INVALID_ARGUMENT
     );
 }
+
+#[test]
+fn conversation_reply_parse_blob_layout_and_errors() {
+    let input = br#"{"response":" Hello. ","motion_state":"thinking","tts":{"emotion":"happy","intensity":0.85,"speaking_rate":1.25,"performance_note":" note "}}"#;
+    let mut blob: *mut u8 = std::ptr::null_mut();
+    let mut length = 0usize;
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_reply_parse(
+                input.as_ptr(), input.len(), 0, &mut blob, &mut length)
+        },
+        CASTOR_OK
+    );
+    let bytes = unsafe { std::slice::from_raw_parts(blob, length) };
+    assert_eq!(&bytes[0..4], b"CRPY");
+    assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 1);
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 1);
+    assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 1);
+    assert_eq!(f64::from_bits(u64::from_le_bytes(bytes[16..24].try_into().unwrap())), 0.85);
+    assert_eq!(f64::from_bits(u64::from_le_bytes(bytes[24..32].try_into().unwrap())), 1.25);
+    assert_eq!(u32::from_le_bytes(bytes[32..36].try_into().unwrap()), 1);
+    let text_length = u32::from_le_bytes(bytes[36..40].try_into().unwrap()) as usize;
+    let note_length = u32::from_le_bytes(bytes[40..44].try_into().unwrap()) as usize;
+    assert_eq!(text_length + note_length + 44, length);
+    assert_eq!(&bytes[44..44 + text_length], b"Hello.");
+    assert_eq!(&bytes[44 + text_length..], b"note");
+    unsafe { conversation::castor_conversation_result_free(blob, length) };
+
+    // Wrong shapes return a plain fallback result, not MALFORMED.
+    let plain = b"not json";
+    let mut plain_blob: *mut u8 = std::ptr::null_mut();
+    let mut plain_length = 0usize;
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_reply_parse(
+                plain.as_ptr(), plain.len(), 3, &mut plain_blob, &mut plain_length)
+        },
+        CASTOR_OK
+    );
+    let bytes = unsafe { std::slice::from_raw_parts(plain_blob, plain_length) };
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 3);
+    assert_eq!(u32::from_le_bytes(bytes[32..36].try_into().unwrap()), 0);
+    assert_eq!(&bytes[44..], b"not json");
+    unsafe { conversation::castor_conversation_result_free(plain_blob, plain_length) };
+
+    // Invalid UTF-8 and out-of-range fallback motion are invalid arguments/malformed.
+    let invalid = [0xFFu8];
+    let mut untouched_blob = 0x1 as *mut u8;
+    let mut untouched_length = 999usize;
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_reply_parse(
+                invalid.as_ptr(), invalid.len(), 0, &mut untouched_blob, &mut untouched_length)
+        },
+        conversation::CASTOR_CONVERSATION_MALFORMED
+    );
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_reply_parse(
+                plain.as_ptr(), plain.len(), 4, &mut untouched_blob, &mut untouched_length)
+        },
+        CASTOR_INVALID_ARGUMENT
+    );
+    assert_eq!(untouched_blob as usize, 0x1);
+    assert_eq!(untouched_length, 999);
+    let huge = vec![b'a'; 4 * 1024 * 1024 + 1];
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_reply_parse(
+                huge.as_ptr(), huge.len(), 0, &mut untouched_blob, &mut untouched_length)
+        },
+        conversation::CASTOR_CONVERSATION_LIMIT
+    );
+    assert_eq!(
+        unsafe {
+            conversation::castor_conversation_reply_parse(
+                std::ptr::null(), 0, 0, &mut untouched_blob, &mut untouched_length)
+        },
+        CASTOR_INVALID_ARGUMENT
+    );
+}
