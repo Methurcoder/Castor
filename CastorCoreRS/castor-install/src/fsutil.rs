@@ -231,7 +231,7 @@ pub fn durable_write(data: &[u8], target: &Path) -> Result<(), DurableError> {
         return Err(DurableError::Write);
     }
     drop(file);
-    if replace_file(&staging, target).is_err() {
+    if replace_file_atomic(&staging, target).is_err() {
         let _ = fs::remove_file(&staging);
         return Err(DurableError::Replace);
     }
@@ -248,7 +248,7 @@ pub fn write_new_file(path: &Path, data: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(not(windows))]
-fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+pub fn replace_file_atomic(from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(from, to)
 }
 

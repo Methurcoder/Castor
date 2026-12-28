@@ -32,6 +32,8 @@ extern "C" {
 #define CASTOR_INSTALL_LIMIT 5
 #define CASTOR_INSTALL_DELEGATE 6
 #define CASTOR_INSTALL_LINK_REFUSED 7
+#define CASTOR_INSTALL_LAYOUT_NOT_SELECTED 8
+#define CASTOR_INSTALL_LAYOUT_OCCUPIED 9
 
 /* Reusable state for install-flow kernels. Handles use the same poison rule
    as other core handles. The OS lock (`castor_install_lock`) is always held
@@ -192,6 +194,21 @@ int32_t castor_install_inapp_is_cancelled(const uint8_t *id, size_t id_length,
                                           uint8_t *out_cancelled);
 int32_t castor_install_inapp_clear_cancel(const uint8_t *id, size_t id_length,
                                           const uint8_t *directory, size_t directory_length);
+
+/* B-5 install layout (ABI 23). Link/remove requests are JSON:
+   {"app":{"folder":"...","component":code},"root":"...","launch_folder":"...",
+    "legacy_roots":["..."]}; component 0 app, 1..4 helpers. Retire requests:
+   {"legacy_root":"...","root":"...","component":code,"empty_folders":["..."]}.
+   Statuses: 0 ok, 4 invalid selection record, 6 let Swift reproduce its exact
+   error (no fallback), 8 not selected, 9 occupied, plus kernel statuses. */
+int32_t castor_install_layout_selected_root(const uint8_t *root, size_t root_length,
+                                            const uint8_t *legacy_root, size_t legacy_root_length,
+                                            uint8_t *out_legacy);
+int32_t castor_install_layout_link(const uint8_t *request, size_t request_length);
+int32_t castor_install_layout_remove(const uint8_t *request, size_t request_length);
+int32_t castor_install_flow_retire(CastorInstallHandle *handle, uint8_t lock_held,
+                                   const uint8_t *request, size_t request_length,
+                                   uint8_t **out_blob, size_t *out_length);
 
 #ifdef __cplusplus
 }

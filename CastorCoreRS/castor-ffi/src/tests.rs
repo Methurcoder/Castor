@@ -194,7 +194,7 @@ fn minimal_rig_blob() -> Vec<u8> {
 
 #[test]
 fn abi_version_is_twenty() {
-    assert_eq!(unsafe { castor_core_abi_version() }, 22);
+    assert_eq!(unsafe { castor_core_abi_version() }, 23);
 }
 
 #[test]
@@ -6572,6 +6572,108 @@ fn phase5_install_b4_inapp_ffi_blobs_statuses_and_symlinks() {
         );
         assert_eq!(
             install::castor_install_inapp_status(id.as_ptr(), id.len(), std::ptr::null(), 1, &mut status_blob, &mut status_length),
+            CASTOR_INVALID_ARGUMENT
+        );
+    }
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn phase5_install_b5_layout_ffi_links_selection_and_retire() {
+    let base = std::env::temp_dir().join(format!(
+        "castor-ffi-layout-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    let root = base.join("Versions");
+    let legacy = base.join("Applications");
+    let launch = base.join("Launch");
+    std::fs::create_dir_all(root.join("Castor-v1-macos_arm64/Castor.app")).unwrap();
+    std::fs::create_dir_all(root.join(".CastorInstaller")).unwrap();
+    std::fs::create_dir_all(&launch).unwrap();
+    let record = "{\"version\":\"v1\",\"platform\":\"macos_arm64\",\"folder\":\"Castor-v1-macos_arm64\",\"files\":{\"Castor.app/Contents/MacOS/Castor\":\"0000000000000000000000000000000000000000000000000000000000000000\"}}";
+    std::fs::write(root.join(".CastorInstaller/CurrentInstall.json"), record).unwrap();
+    let req = format!(
+        "{{\"app\":{{\"folder\":\"Castor-v1-macos_arm64\",\"component\":0}},\"root\":\"{}\",\"launch_folder\":\"{}\",\"legacy_roots\":[\"{}\"]}}",
+        root.to_string_lossy(), launch.to_string_lossy(), legacy.to_string_lossy()
+    );
+    unsafe {
+        assert_eq!(
+            install::castor_install_layout_link(req.as_ptr(), req.len()),
+            CASTOR_OK
+        );
+        let link = launch.join("Castor.app");
+        assert_eq!(
+            std::fs::read_link(&link).unwrap(),
+            root.join("Castor-v1-macos_arm64/Castor.app")
+        );
+        // selected_root: new root wins.
+        let root_text = root.to_string_lossy().into_owned();
+        let legacy_text = legacy.to_string_lossy().into_owned();
+        let mut use_legacy: u8 = 9;
+        assert_eq!(
+            install::castor_install_layout_selected_root(
+                root_text.as_ptr(), root_text.len(), legacy_text.as_ptr(), legacy_text.len(), &mut use_legacy),
+            CASTOR_OK
+        );
+        assert_eq!(use_legacy, 0);
+        // With the new selection removed, a legacy selection with its folder wins.
+        std::fs::remove_file(root.join(".CastorInstaller/CurrentInstall.json")).unwrap();
+        std::fs::create_dir_all(legacy.join("Castor-v1-macos_arm64/.CastorInstaller")).unwrap();
+        std::fs::write(legacy.join("CurrentInstall.json"), record).unwrap();
+        assert_eq!(
+            install::castor_install_layout_selected_root(
+                root_text.as_ptr(), root_text.len(), legacy_text.as_ptr(), legacy_text.len(), &mut use_legacy),
+            CASTOR_OK
+        );
+        assert_eq!(use_legacy, 1);
+        // Not selected (no new selection) -> status 8.
+        assert_eq!(
+            install::castor_install_layout_link(req.as_ptr(), req.len()),
+            install::CASTOR_INSTALL_LAYOUT_NOT_SELECTED
+        );
+        // Remove matching link; non-matching target stays.
+        assert_eq!(
+            install::castor_install_layout_remove(req.as_ptr(), req.len()),
+            CASTOR_OK
+        );
+        assert!(std::fs::symlink_metadata(&link).is_err());
+        // Occupied by a real file -> status 9 and content untouched.
+        std::fs::write(&link, b"keep").unwrap();
+        std::fs::write(root.join(".CastorInstaller/CurrentInstall.json"), record).unwrap();
+        assert_eq!(
+            install::castor_install_layout_link(req.as_ptr(), req.len()),
+            install::CASTOR_INSTALL_LAYOUT_OCCUPIED
+        );
+        assert_eq!(std::fs::read(&link).unwrap(), b"keep");
+        // Retire flow requires lock held and starts with a Trash action.
+        let retire_req = format!(
+            "{{\"legacy_root\":\"{}\",\"root\":\"{}\",\"component\":0,\"empty_folders\":[]}}",
+            legacy_text, root_text
+        );
+        let mut handle: *mut install::CastorInstallHandle = std::ptr::null_mut();
+        assert_eq!(install::castor_install_handle_create(&mut handle), CASTOR_OK);
+        let mut blob: *mut u8 = std::ptr::null_mut();
+        let mut length = 0usize;
+        assert_eq!(
+            install::castor_install_flow_retire(
+                handle, 0, retire_req.as_ptr(), retire_req.len(), &mut blob, &mut length),
+            CASTOR_INVALID_STATE
+        );
+        assert_eq!(
+            install::castor_install_flow_retire(
+                handle, 1, retire_req.as_ptr(), retire_req.len(), &mut blob, &mut length),
+            CASTOR_OK
+        );
+        let action = std::slice::from_raw_parts(blob, length);
+        assert_eq!(&action[0..4], b"CACT");
+        assert_eq!(action[8], 14); // Trash legacy version folder (or receipt/meta)
+        install::castor_install_result_free(blob, length);
+        install::castor_install_handle_free(handle);
+        // Layout request parsing errors are invalid arguments.
+        let broken = b"{}";
+        assert_eq!(
+            install::castor_install_layout_link(broken.as_ptr(), broken.len()),
             CASTOR_INVALID_ARGUMENT
         );
     }

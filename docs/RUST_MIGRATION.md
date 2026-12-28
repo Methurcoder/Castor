@@ -62,7 +62,7 @@ OS 固有の薄いアダプタを残して、段階的に Rust へ移す。11/11
 | C の窓口 | `CastorCoreRS/castor-ffi` だけが静的ライブラリ（`castor_core`）。全部の C 関数をここに置き、アプリに Rust の標準ライブラリが1つだけ入るようにする |
 | C の取り決め（ヘッダー） | `CastorCoreRS/include/*.h`（`castor_core.h` がまとめ）。`scripts/build-castor-core-rs.py` が `Arils/Sources/CCastorCore/` へ写す |
 | SwiftPM の C ターゲット | `Arils` パッケージの `CCastorCore`。`CASTOR_RUST_CORE=1` のとき（または静的ライブラリが置いてあり `CASTOR_RUST_CORE` 未設定のとき）存在し、`CASTOR_RUST_CORE=0` で外せる。`CastorDesktop` は Arils の product として使う。Xcode（Mac アプリ）は変数を設定しないので、置いてある静的ライブラリをリンクする |
-| 切り替え | `ArilsCore` の `CoreBackend`（`.automatic` / `.swift` / `.rust`）と `CoreModule`。`.automatic` は `CoreModule.rustByDefault` に入っているモジュールだけ Rust（フェーズ4で6件足して40件、うち Rust 既定は全40件。フェーズ5で19件を足し、全59件。A-1〜A-9 と B-1〜B-4 を追加して既定は53件、B-5・B-6・C の6件は既定オフのまま）。`.swift` は常に Swift、`.rust` は常に Rust。Debug と `-DCASTOR_RUST_COMPARE` の Release だけ `CASTOR_RUST_MODULES` で既定を置き換えられる（空文字なら全部オフ）。通常の Release とアプリは環境を読まない |
+| 切り替え | `ArilsCore` の `CoreBackend`（`.automatic` / `.swift` / `.rust`）と `CoreModule`。`.automatic` は `CoreModule.rustByDefault` に入っているモジュールだけ Rust（フェーズ4で6件足して40件、うち Rust 既定は全40件。フェーズ5で19件を足し、全59件。A-1〜A-9 と B-1〜B-5 を追加して既定は54件、B-6・C の5件は既定オフのまま）。`.swift` は常に Swift、`.rust` は常に Rust。Debug と `-DCASTOR_RUST_COMPARE` の Release だけ `CASTOR_RUST_MODULES` で既定を置き換えられる（空文字なら全部オフ）。通常の Release とアプリは環境を読まない |
 | Swift の包み | 今の Swift ファイルの中。Rust がエラーを返したら Swift 版へ切り替えて続け、状態を持つもの（モーション、描画）は切り替えをログに残す |
 | Rust 単体のテスト | 各 crate の `tests` と `castor-ffi` の `#[cfg(test)]`。Swift 版で作った正解データ（golden）と比べる |
 | 同じ出力のテスト | 各 Swift テストターゲットの中。`#if CASTOR_RUST_CORE` のときだけ動く。不一致は `withKnownIssue` で理由を付けて残す |
@@ -1384,6 +1384,48 @@ Swift は URLSession 相当のダウンロード、展開コールバック、st
 - テスト: Rust `castor-install` 24 passed・`castor-ffi` 57 passed。Swift
   `Phase5InAppRecordsTests` 5 件（両バックエンドの同一スナップショット、記録の相互読み取り、
   期限切れ・8 KiB 超・壊れた JSON・再生、シンボリックリンクと権限、活動回数と Debug フック）が
+  Debug `=1` で成功。静的検査 32 passed。
+
+### フェーズ5 B-5 installLayout（2026-12-29）
+
+`DesktopInstallLayout` の起動用リンク・削除・古い置き場所の引っ越しを
+`castor-install/src/layout.rs` と C ABI へ移した。
+
+- **C ABI**: `castor_install_layout_selected_root` / `_link` / `_remove` と
+  `castor_install_flow_retire` を追加し、ABI を **22 から 23** に上げた。リンク/削除の要求は JSON
+  （app の folder と component、root、launch_folder、legacy_roots）、引っ越しは
+  legacy_root・root・component・empty_folders。状態は 0 成功、4 選択記録が不正、6 は Swift に
+  任せて同じエラーを出させる（fallback 0）、8 未選択、9 占有、ほかに kernel の 1/2/3/5。
+- **リンク**: 選択中の版が `app.folder` と一致すること、既存の項目が Castor のリンクであること
+  （`/` 始まりはそのまま、相対はリンクのフォルダー基準。`<stem>.app` で、置き場所の親が root か
+  legacyRoots、legacy では版フォルダーが消えているか、その `CastorInstall.json` の component と
+  folder が一致）を確認してから、`.castor-link-<UUID>` にリンクを作り、1 回の rename で交換する。
+  それ以外の実体・別の場所へのリンク・記録のない legacy 版は `occupied` のまま残す。
+  削除はリンク先が選択版の app のときだけ。`URL.standardizedFileURL.path` の `/private` の
+  扱い（存在する経路だけ `/private` を落とす）も合わせた。
+- **引っ越し**: Swift が元のガード（新 root に選択があり、legacy に版・メタ・`CurrentInstall.json`
+  のどれかがある）を確認してから legacy ロックを保持し、Rust が記録付きの版フォルダーだけを
+  名前順に Trash 行動へ渡す。残っていればそこで終了し、無くなれば `CurrentInstall.json`（記録が
+  読めるとき）と `.CastorInstaller` を Trash にし、`emptyFolders` を `.DS_Store` だけの間だけ
+  順に消す。Trash が投げたエラーはそのまま伝わる。選択場所の判定
+  （`selectedRoot`）も Rust へ移し、新しい root に選択が無く legacy に選択と実フォルダーがある
+  ときだけ legacy を返す。
+- **Swift**: `selectedRoot` / `linkLaunchEntry` / `removeLaunchEntry` / `retireLegacyVersions` に
+  `backend: CoreBackend = .automatic` を足した。成功は `recordRust(.installLayout)` 1 回、
+  Rust の kernel 失敗は 1 回 `recordFallback` して Swift 実装をやり直す。`notSelected`・`occupied`・
+  `invalidManifest`・壊れた記録のデコードエラーは fallback 0。Debug では
+  `RustPhase5TestHooks.failNext(.installLayout)` が 1 回失敗させる。
+
+#### B-5 の確認結果
+
+- `phase5_compare.py install --modules installLayout --seeds 400`（4,036 結果）: `SAME`、
+  `installLayout: rust 2284, fallback 0`。
+- わざと入れた間違い: 一時コピーの `layout.rs` で既存リンクの検証を常に true にしたところ、
+  `--seeds 300` で 15/3,022 件の違い（install step 1〜6）として検出された。確認後に一時コピーと
+  差し替えたライブラリを削除し、元のライブラリへ戻した。
+- テスト: Rust `castor-install` 27 passed・`castor-ffi` 58 passed。Swift
+  `Phase5InstallLayoutTests` 5 件（リンク交換・削除・占有・未選択・記録不正、legacy の規則、
+  selectedRoot、引っ越しと空フォルダー掃除、Trash エラーの伝播、活動回数と Debug フック）が
   Debug `=1` で成功。静的検査 32 passed。
 
 ### 未確認・注意

@@ -16,7 +16,8 @@ use std::sync::Mutex;
 
 use castor_install::archive;
 use castor_install::hash;
-use castor_install::install_flow::{self, InstallFlow, PruneFlow};
+use castor_install::install_flow::{self, Action, InstallFlow, PruneFlow};
+use castor_install::layout::{self, LayoutError, RetireAction, RetireState};
 use castor_install::limits::{self, InstallError, KernelError};
 use castor_install::lock::InstallLockHeld;
 use castor_install::package;
@@ -39,6 +40,7 @@ const DISPLAY_MAGIC: &[u8; 4] = b"CVSN";
 enum InstallSession {
     Install(Box<InstallFlow>),
     Prune(Box<PruneFlow>),
+    Retire(Box<RetireState>),
 }
 
 pub struct CastorInstallHandle {
@@ -517,6 +519,7 @@ crate::castor_ffi! {
         let action = match guard.as_mut() {
             Some(InstallSession::Install(flow)) => flow.advance(event),
             Some(InstallSession::Prune(flow)) => flow.advance(event),
+            Some(InstallSession::Retire(state)) => encode_retire_action(state.resume(event)),
             None => return CASTOR_INVALID_STATE,
         };
         drop(guard);
@@ -561,6 +564,151 @@ crate::castor_ffi! {
             Ok(None) => CASTOR_INSTALL_DELEGATE,
             Err(error) => kernel_status(error),
         }
+    }
+}
+
+pub const CASTOR_INSTALL_LAYOUT_NOT_SELECTED: i32 = 8;
+pub const CASTOR_INSTALL_LAYOUT_OCCUPIED: i32 = 9;
+
+fn layout_status(error: LayoutError) -> i32 {
+    match error {
+        LayoutError::Kernel(error) => kernel_status(error),
+        LayoutError::InvalidManifest => CASTOR_INSTALL_INVALID,
+        LayoutError::NotSelected => CASTOR_INSTALL_LAYOUT_NOT_SELECTED,
+        LayoutError::Occupied => CASTOR_INSTALL_LAYOUT_OCCUPIED,
+        LayoutError::Delegate => CASTOR_INSTALL_DELEGATE,
+    }
+}
+
+fn encode_retire_action(action: RetireAction) -> Result<Vec<u8>, KernelError> {
+    match action {
+        RetireAction::Trash(path) => Action::Trash(path).encode(),
+        RetireAction::Done(count) => Action::DoneCount(count).encode(),
+        RetireAction::Error(kind) => Action::Error(kind).encode(),
+    }
+}
+
+crate::castor_ffi! {
+    /// Decides whether `DesktopInstallLayout.selectedRoot` uses the legacy
+    /// root: writes 1 to `out_legacy` when the new root has no selection and
+    /// the legacy root has a selected version whose folder still exists.
+    fn castor_install_layout_selected_root(
+        root: *const u8,
+        root_length: usize,
+        legacy_root: *const u8,
+        legacy_root_length: usize,
+        out_legacy: *mut u8,
+    ) -> i32 {
+        if out_legacy.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let root_bytes = match unsafe { input_bytes(root, root_length) } {
+            Ok(bytes) => bytes,
+            Err(error) => return kernel_status(error),
+        };
+        let root = match path_from_utf8(root_bytes) {
+            Ok(path) => path,
+            Err(error) => return kernel_status(error),
+        };
+        let legacy = if legacy_root.is_null() || legacy_root_length == 0 {
+            None
+        } else {
+            let bytes = match unsafe { input_bytes(legacy_root, legacy_root_length) } {
+                Ok(bytes) => bytes,
+                Err(error) => return kernel_status(error),
+            };
+            match path_from_utf8(bytes) {
+                Ok(path) => Some(path),
+                Err(error) => return kernel_status(error),
+            }
+        };
+        match layout::selected_root_is_legacy(&root, legacy.as_deref()) {
+            Ok(value) => {
+                unsafe { *out_legacy = if value { 1 } else { 0 } };
+                CASTOR_OK
+            }
+            Err(error) => kernel_status(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// Points `<launch_folder>/<stem>.app` at the selected version, replacing
+    /// only a symlink verified to be Castor's; other existing entries are
+    /// refused with status 9 (occupied), no selection with 8, invalid record
+    /// with 4, and 6 asks Swift to reproduce its exact decoding/IO error.
+    fn castor_install_layout_link(request: *const u8, request_length: usize) -> i32 {
+        let bytes = match unsafe { input_bytes(request, request_length) } {
+            Ok(bytes) => bytes,
+            Err(error) => return kernel_status(error),
+        };
+        let parsed = match layout::parse_link_request(bytes) {
+            Ok(request) => request,
+            Err(error) => return kernel_status(error),
+        };
+        match layout::link_launch_entry(&parsed) {
+            Ok(()) => CASTOR_OK,
+            Err(error) => layout_status(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// Removes `<launch_folder>/<stem>.app` only when it is a symlink whose
+    /// destination equals the selected version's app path.
+    fn castor_install_layout_remove(request: *const u8, request_length: usize) -> i32 {
+        let bytes = match unsafe { input_bytes(request, request_length) } {
+            Ok(bytes) => bytes,
+            Err(error) => return kernel_status(error),
+        };
+        let parsed = match layout::parse_link_request(bytes) {
+            Ok(request) => request,
+            Err(error) => return kernel_status(error),
+        };
+        match layout::remove_launch_entry(&parsed.folder, parsed.component, &parsed.root, &parsed.launch_folder) {
+            Ok(()) => CASTOR_OK,
+            Err(error) => layout_status(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// Starts `DesktopInstallLayout.retireLegacyVersions` (legacy lock held by
+    /// Swift). Emits Trash actions for verified legacy folders, the receipt
+    /// and metadata while no folder remains, and ends with DoneCount.
+    fn castor_install_flow_retire(
+        handle: *mut CastorInstallHandle,
+        lock_held: u8,
+        request: *const u8,
+        request_length: usize,
+        out_blob: *mut *mut u8,
+        out_length: *mut usize,
+    ) handle(handle) -> i32 {
+        if handle.is_null() || out_blob.is_null() || out_length.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        if let Err(status) = lock_proof(lock_held) {
+            return status;
+        }
+        let bytes = match unsafe { input_bytes(request, request_length) } {
+            Ok(bytes) => bytes,
+            Err(error) => return kernel_status(error),
+        };
+        let parsed = match layout::parse_retire_request(bytes) {
+            Ok(request) => request,
+            Err(error) => return kernel_status(error),
+        };
+        let mut state = Box::new(layout::RetireState::new(parsed));
+        let action = match encode_retire_action(state.start()) {
+            Ok(action) => action,
+            Err(error) => return kernel_status(error),
+        };
+        let handle_ref = unsafe { &*handle };
+        match handle_ref.session.lock() {
+            Ok(mut guard) => *guard = Some(InstallSession::Retire(state)),
+            Err(_) => return CASTOR_INTERNAL_ERROR,
+        }
+        write_raw_blob(action, out_blob, out_length)
     }
 }
 

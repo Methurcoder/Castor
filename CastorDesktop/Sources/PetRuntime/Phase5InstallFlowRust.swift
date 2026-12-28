@@ -339,4 +339,66 @@ extension Phase5InstallRust {
         }
     }
 }
+// ------------------------------------------------- B-5 install layout ---
+
+extension Phase5InstallRust {
+    static func layoutSelectedRoot(rootPath: String, legacyPath: String?) -> (status: Int32, useLegacy: Bool) {
+        let root = Array(rootPath.utf8)
+        let legacy = legacyPath.map { Array($0.utf8) }
+        var useLegacy: UInt8 = 0
+        let status: Int32 = root.withUnsafeBufferPointer { rootBuffer in
+            if let legacy {
+                return legacy.withUnsafeBufferPointer { legacyBuffer in
+                    castor_install_layout_selected_root(rootBuffer.baseAddress, rootBuffer.count,
+                        legacyBuffer.baseAddress, legacyBuffer.count, &useLegacy)
+                }
+            }
+            return castor_install_layout_selected_root(rootBuffer.baseAddress, rootBuffer.count,
+                nil, 0, &useLegacy)
+        }
+        return (status, useLegacy != 0)
+    }
+
+    static func layoutLink(request: Data) -> Int32 {
+        request.withUnsafeBytes { raw in
+            castor_install_layout_link(raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
+        }
+    }
+
+    static func layoutRemove(request: Data) -> Int32 {
+        request.withUnsafeBytes { raw in
+            castor_install_layout_remove(raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
+        }
+    }
+
+    static func layoutLinkRequestData(app: DesktopInstalledApp, root: URL, launchFolder: URL, legacyRoots: [URL]) -> Data? {
+        let object: [String: Any] = [
+            "app": ["folder": app.folder, "component": Int(app.component?.installCode ?? 0)],
+            "root": root.path,
+            "launch_folder": launchFolder.path,
+            "legacy_roots": legacyRoots.map(\.path),
+        ]
+        return try? JSONSerialization.data(withJSONObject: object, options: [])
+    }
+
+    static func layoutRetireRequestData(legacyRoot: URL, root: URL, component: DesktopHelperComponent?, emptyFolders: [URL]) -> Data? {
+        let object: [String: Any] = [
+            "legacy_root": legacyRoot.path,
+            "root": root.path,
+            "component": Int(component?.installCode ?? 0),
+            "empty_folders": emptyFolders.map(\.path),
+        ]
+        return try? JSONSerialization.data(withJSONObject: object, options: [])
+    }
+
+    static func flowRetire(handle: OpaquePointer, request: Data, lockHeld: UInt8 = 1) -> InstallFlowCallResult {
+        var blob: UnsafeMutablePointer<UInt8>?
+        var length = 0
+        let status: Int32 = request.withUnsafeBytes { raw in
+            castor_install_flow_retire(handle, lockHeld,
+                raw.bindMemory(to: UInt8.self).baseAddress, raw.count, &blob, &length)
+        }
+        return takeBlob(status, blob, length)
+    }
+}
 #endif

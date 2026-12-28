@@ -1,4 +1,8 @@
+import ArilsCore
 import Foundation
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -34,7 +38,26 @@ public enum DesktopInstallLayout {
     /// `root` once it has a selected version. Until then, `legacyRoot` while
     /// the version an older Setup selected there is still in place, so Launch
     /// and Remove keep working before the first update.
-    public static func selectedRoot(root:URL,legacyRoot:URL?)->URL {
+    public static func selectedRoot(root:URL,legacyRoot:URL?,backend:CoreBackend = .automatic)->URL {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.installLayout) {
+            if rustPhase5ShouldFail(.installLayout) {
+                RustCoreActivity.recordFallback(.installLayout)
+            } else {
+                let result = Phase5InstallRust.layoutSelectedRoot(rootPath: root.path, legacyPath: legacyRoot?.path)
+                if result.status == 0 {
+                    RustCoreActivity.recordRust(.installLayout)
+                    return result.useLegacy ? (legacyRoot ?? root) : root
+                }
+                if result.status != 4 && result.status != 6 {
+                    RustCoreActivity.recordFallback(.installLayout)
+                }
+            }
+        }
+        #endif
+        return selectedRootSwift(root: root, legacyRoot: legacyRoot)
+    }
+    private static func selectedRootSwift(root:URL,legacyRoot:URL?)->URL {
         if (try? DesktopInstaller.selected(root:root)) != nil {return root}
         guard let legacyRoot,let app=try? DesktopInstaller.selected(root:legacyRoot),
               FileManager.default.fileExists(atPath:legacyRoot.appendingPathComponent(app.folder).path) else {return root}
@@ -48,7 +71,35 @@ public enum DesktopInstallLayout {
     /// made: into `root`, or into one of `legacyRoots` at a version folder that
     /// is gone or carries this installer's record. Anything else, such as a
     /// copy of the app or a link elsewhere, is kept and this throws.
-    public static func linkLaunchEntry(_ app:DesktopInstalledApp,root:URL,launchFolder:URL,legacyRoots:[URL]=[]) throws {
+    public static func linkLaunchEntry(_ app:DesktopInstalledApp,root:URL,launchFolder:URL,legacyRoots:[URL]=[],
+                                       backend:CoreBackend = .automatic) throws {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.installLayout) {
+            if rustPhase5ShouldFail(.installLayout) {
+                RustCoreActivity.recordFallback(.installLayout)
+            } else if let request = Phase5InstallRust.layoutLinkRequestData(
+                app: app, root: root, launchFolder: launchFolder, legacyRoots: legacyRoots) {
+                let status = Phase5InstallRust.layoutLink(request: request)
+                switch status {
+                case 0:
+                    RustCoreActivity.recordRust(.installLayout)
+                    return
+                case 8: throw LayoutError.notSelected
+                case 9: throw LayoutError.occupied
+                case 4: throw DesktopInstaller.InstallError.invalidManifest
+                case 6:
+                    break
+                default:
+                    RustCoreActivity.recordFallback(.installLayout)
+                }
+            } else {
+                RustCoreActivity.recordFallback(.installLayout)
+            }
+        }
+        #endif
+        try linkLaunchEntrySwift(app, root: root, launchFolder: launchFolder, legacyRoots: legacyRoots)
+    }
+    private static func linkLaunchEntrySwift(_ app:DesktopInstalledApp,root:URL,launchFolder:URL,legacyRoots:[URL]) throws {
         guard try DesktopInstaller.selected(root:root)?.folder==app.folder else {throw LayoutError.notSelected}
         let stem=app.component?.stem ?? "Castor"
         let link=launchFolder.appendingPathComponent(stem+".app")
@@ -81,7 +132,27 @@ public enum DesktopInstallLayout {
     }
 
     /// Removes `<launchFolder>/<stem>.app` only when it points at `app` in `root`.
-    public static func removeLaunchEntry(_ app:DesktopInstalledApp,root:URL,launchFolder:URL) {
+    public static func removeLaunchEntry(_ app:DesktopInstalledApp,root:URL,launchFolder:URL,
+                                         backend:CoreBackend = .automatic) {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.installLayout) {
+            if rustPhase5ShouldFail(.installLayout) {
+                RustCoreActivity.recordFallback(.installLayout)
+            } else if let request = Phase5InstallRust.layoutLinkRequestData(
+                app: app, root: root, launchFolder: launchFolder, legacyRoots: []) {
+                let status = Phase5InstallRust.layoutRemove(request: request)
+                if status == 0 { RustCoreActivity.recordRust(.installLayout); return }
+                if status != 4 && status != 6 && status != 8 && status != 9 {
+                    RustCoreActivity.recordFallback(.installLayout)
+                }
+            } else {
+                RustCoreActivity.recordFallback(.installLayout)
+            }
+        }
+        #endif
+        removeLaunchEntrySwift(app, root: root, launchFolder: launchFolder)
+    }
+    private static func removeLaunchEntrySwift(_ app:DesktopInstalledApp,root:URL,launchFolder:URL) {
         let stem=app.component?.stem ?? "Castor"
         let link=launchFolder.appendingPathComponent(stem+".app")
         let target=root.appendingPathComponent(app.folder).appendingPathComponent(stem+".app")
@@ -101,6 +172,96 @@ public enum DesktopInstallLayout {
     /// Characters and settings never live in these folders.
     @discardableResult
     public static func retireLegacyVersions(legacyRoot:URL,root:URL,component:DesktopHelperComponent?,emptyFolders:[URL]=[],
+                                            trash:(URL) throws -> Void, backend:CoreBackend = .automatic) throws -> Int {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.installLayout) {
+            if rustPhase5ShouldFail(.installLayout) {
+                RustCoreActivity.recordFallback(.installLayout)
+            } else {
+                if !retireHasWork(legacyRoot: legacyRoot, root: root, component: component) { return 0 }
+                switch try retireLegacyVersionsRust(legacyRoot: legacyRoot, root: root, component: component,
+                                                   emptyFolders: emptyFolders, trash: trash) {
+                case .count(let count):
+                    RustCoreActivity.recordRust(.installLayout)
+                    return count
+                case .delegate:
+                    return try retireLegacyVersionsSwift(legacyRoot: legacyRoot, root: root, component: component,
+                                                         emptyFolders: emptyFolders, trash: trash)
+                case .restart:
+                    RustCoreActivity.recordFallback(.installLayout)
+                    return try retireLegacyVersionsSwift(legacyRoot: legacyRoot, root: root, component: component,
+                                                         emptyFolders: emptyFolders, trash: trash)
+                }
+            }
+        }
+        #endif
+        return try retireLegacyVersionsSwift(legacyRoot: legacyRoot, root: root, component: component,
+                                             emptyFolders: emptyFolders, trash: trash)
+    }
+
+    #if CASTOR_RUST_CORE
+    private struct LayoutKernelFailure: Error {}
+    private enum RetireRustOutcome { case count(Int), delegate, restart }
+
+    private static func retireHasWork(legacyRoot:URL,root:URL,component:DesktopHelperComponent?) -> Bool {
+        let manager = FileManager.default
+        guard legacyRoot.standardizedFileURL.path != root.standardizedFileURL.path,
+              let current = try? DesktopInstaller.selected(root: root), current.component == component,
+              manager.fileExists(atPath: root.appendingPathComponent(current.folder).path) else { return false }
+        let meta = DesktopInstaller.metadataRoot(root: legacyRoot)
+        let receipt = legacyRoot.appendingPathComponent("CurrentInstall.json")
+        return !legacyVersions(legacyRoot, component).isEmpty
+            || manager.fileExists(atPath: meta.path) || manager.fileExists(atPath: receipt.path)
+    }
+
+    private static func retireLegacyVersionsRust(legacyRoot:URL,root:URL,component:DesktopHelperComponent?,
+                                                 emptyFolders:[URL],trash:(URL) throws -> Void) throws -> RetireRustOutcome {
+        let lease = try DesktopInstaller.lock(root: legacyRoot)
+        defer { lease.release() }
+        guard let handle = Phase5InstallRust.createFlowHandle() else { throw LayoutKernelFailure() }
+        defer { castor_install_handle_free(handle) }
+        guard let request = Phase5InstallRust.layoutRetireRequestData(
+            legacyRoot: legacyRoot, root: root, component: component, emptyFolders: emptyFolders) else {
+            return .restart
+        }
+        var savedError: Error?
+        do {
+            var action: InstallFlowAction
+            switch Phase5InstallRust.flowRetire(handle: handle, request: request) {
+            case .action(let first): action = first
+            case .kernelFailure(let status):
+                if status == 6 { return .delegate }
+                throw LayoutKernelFailure()
+            }
+            while true {
+                switch action {
+                case .doneCount(let count):
+                    return .count(count)
+                case .error(let kind):
+                    if kind == 6 { throw savedError ?? CancellationError() }
+                    throw DesktopInstaller.InstallError.invalidManifest
+                case .trash(let path):
+                    var event: UInt32 = 0
+                    savedError = nil
+                    do { try trash(URL(fileURLWithPath: path)) }
+                    catch { savedError = error; event = 6 }
+                    switch Phase5InstallRust.flowResume(handle: handle, event: event) {
+                    case .action(let next): action = next
+                    case .kernelFailure: throw LayoutKernelFailure()
+                    }
+                case .delegate:
+                    return .delegate
+                default:
+                    throw LayoutKernelFailure()
+                }
+            }
+        } catch is LayoutKernelFailure {
+            return .restart
+        }
+    }
+    #endif
+
+    private static func retireLegacyVersionsSwift(legacyRoot:URL,root:URL,component:DesktopHelperComponent?,emptyFolders:[URL]=[],
                                             trash:(URL) throws -> Void) throws -> Int {
         let manager=FileManager.default
         guard legacyRoot.standardizedFileURL.path != root.standardizedFileURL.path,

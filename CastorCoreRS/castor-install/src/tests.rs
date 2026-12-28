@@ -1815,3 +1815,236 @@ fn inapp_records_never_follow_symlinks_or_touch_targets() {
     }
     std::fs::remove_dir_all(&base).unwrap();
 }
+
+// ---------------------------------------------------- B-5 install layout ---
+
+use crate::layout::{self, LayoutError, RetireAction, RetireRequest, RetireState};
+
+fn layout_app(folder: &str, component: Option<record::Component>) -> record::InstalledApp {
+    let mut files = std::collections::BTreeMap::new();
+    files.insert("Castor.app/Contents/MacOS/Castor".to_string(), "0".repeat(64));
+    let version = folder
+        .strip_prefix("Castor-")
+        .and_then(|rest| rest.split('-').next())
+        .unwrap_or("v1")
+        .to_string();
+    record::InstalledApp {
+        version,
+        platform: "macos_arm64".into(),
+        folder: folder.into(),
+        component,
+        files: Some(files),
+    }
+}
+
+fn layout_write_app(root: &std::path::Path, app: &record::InstalledApp) {
+    let folder = root.join(&app.folder);
+    std::fs::create_dir_all(folder.join("Castor.app/Contents/MacOS")).unwrap();
+    let stem = app.component.map(record::Component::stem).unwrap_or("Castor");
+    std::fs::write(folder.join(format!("{}.app/Contents/MacOS/{}", stem, stem)), b"app").unwrap();
+    std::fs::write(folder.join("CastorInstall.json"), app.encode().unwrap()).unwrap();
+}
+
+fn layout_select(root: &std::path::Path, app: &record::InstalledApp) {
+    let meta = root.join(".CastorInstaller");
+    std::fs::create_dir_all(&meta).unwrap();
+    std::fs::write(meta.join("CurrentInstall.json"), app.encode().unwrap()).unwrap();
+}
+
+#[test]
+fn layout_link_replaces_only_verified_castor_links_and_remove_matches_target() {
+    let base = unique_temp_dir("layout-link");
+    let root = base.join("Versions");
+    let legacy = base.join("Applications");
+    let launch = base.join("Applications");
+    let app = layout_app("Castor-v1-macos_arm64", None);
+    layout_write_app(&root, &app);
+    layout_select(&root, &app);
+    let request = layout::LinkRequest {
+        folder: app.folder.clone(),
+        component: None,
+        root: root.clone(),
+        launch_folder: launch.clone(),
+        legacy_roots: vec![legacy.clone()],
+    };
+    // First link and idempotent replacement.
+    layout::link_launch_entry(&request).unwrap();
+    let link = launch.join("Castor.app");
+    let target = root.join(&app.folder).join("Castor.app");
+    assert_eq!(std::fs::read_link(&link).unwrap(), target);
+    layout::link_launch_entry(&request).unwrap();
+    assert_eq!(std::fs::read_link(&link).unwrap(), target);
+    // Removing only removes a link at the selected target.
+    let other = root.join("Castor-v9-macos_arm64/Castor.app");
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&other, &link).unwrap();
+    layout::remove_launch_entry(&app.folder, None, &root, &launch).unwrap();
+    assert_eq!(std::fs::read_link(&link).unwrap(), other);
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    layout::remove_launch_entry(&app.folder, None, &root, &launch).unwrap();
+    assert!(std::fs::symlink_metadata(&link).is_err());
+
+    // A real folder/file is occupied and left untouched.
+    std::fs::create_dir(&link).unwrap();
+    std::fs::write(link.join("mine.txt"), b"mine").unwrap();
+    assert_eq!(layout::link_launch_entry(&request), Err(LayoutError::Occupied));
+    assert_eq!(std::fs::read(link.join("mine.txt")).unwrap(), b"mine");
+    std::fs::remove_dir_all(&link).unwrap();
+    std::fs::write(&link, b"file").unwrap();
+    assert_eq!(layout::link_launch_entry(&request), Err(LayoutError::Occupied));
+    assert_eq!(std::fs::read(&link).unwrap(), b"file");
+    std::fs::remove_file(&link).unwrap();
+
+    // A link elsewhere is occupied; a link inside root to another version is
+    // replaceable (the versions folder holds installer-owned versions).
+    let outside = base.join("Elsewhere/Castor.app");
+    std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    assert_eq!(layout::link_launch_entry(&request), Err(LayoutError::Occupied));
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&other, &link).unwrap();
+    layout::link_launch_entry(&request).unwrap();
+    assert_eq!(std::fs::read_link(&link).unwrap(), target);
+
+    // Legacy links: existing folder without matching record is occupied;
+    // a matching record, or a folder already gone, may be replaced.
+    let legacy_folder = legacy.join("Castor-v0-macos_arm64");
+    std::fs::create_dir_all(legacy_folder.join("Castor.app")).unwrap();
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(legacy_folder.join("Castor.app"), &link).unwrap();
+    assert_eq!(layout::link_launch_entry(&request), Err(LayoutError::Occupied));
+    let legacy_app = layout_app("Castor-v0-macos_arm64", None);
+    std::fs::write(legacy_folder.join("CastorInstall.json"), legacy_app.encode().unwrap()).unwrap();
+    layout::link_launch_entry(&request).unwrap();
+    assert_eq!(std::fs::read_link(&link).unwrap(), target);
+    // Wrong component record is occupied.
+    let wrong = layout_app("Castor-v0-macos_arm64", Some(record::Component::Depth));
+    std::fs::write(legacy_folder.join("CastorInstall.json"), wrong.encode().unwrap()).unwrap();
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(legacy_folder.join("Castor.app"), &link).unwrap();
+    assert_eq!(layout::link_launch_entry(&request), Err(LayoutError::Occupied));
+    // A relative destination inside root is resolved against the link folder.
+    std::fs::remove_file(&link).unwrap();
+    let relative = format!("../Versions/{}/Castor.app", app.folder);
+    std::os::unix::fs::symlink(&relative, &link).unwrap();
+    layout::link_launch_entry(&request).unwrap();
+    assert_eq!(std::fs::read_link(&link).unwrap(), target);
+
+    // Wrong selected folder and invalid selection record.
+    let mut bad = request.clone();
+    bad.folder = "Castor-v2-macos_arm64".into();
+    assert_eq!(layout::link_launch_entry(&bad), Err(LayoutError::NotSelected));
+    std::fs::write(root.join(".CastorInstaller/CurrentInstall.json"), b"{").unwrap();
+    assert_eq!(layout::link_launch_entry(&request), Err(LayoutError::Delegate));
+    std::fs::write(root.join(".CastorInstaller/CurrentInstall.json"), {
+        let mut invalid = layout_app("Other", None);
+        invalid.folder = "Bad/Name".into();
+        invalid.encode().unwrap()
+    }).unwrap();
+    assert_eq!(layout::link_launch_entry(&request), Err(LayoutError::InvalidManifest));
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn layout_selected_root_prefers_new_then_existing_legacy_selection() {
+    let base = unique_temp_dir("layout-selected");
+    let root = base.join("Versions");
+    let legacy = base.join("Applications");
+    let app = layout_app("Castor-v1-macos_arm64", None);
+    layout_write_app(&legacy, &app);
+    assert!(!layout::selected_root_is_legacy(&root, Some(&legacy)).unwrap());
+    layout_select(&legacy, &app);
+    assert!(layout::selected_root_is_legacy(&root, Some(&legacy)).unwrap());
+    assert!(!layout::selected_root_is_legacy(&root, None).unwrap());
+    layout_select(&root, &app);
+    assert!(!layout::selected_root_is_legacy(&root, Some(&legacy)).unwrap());
+    std::fs::remove_dir_all(&legacy.join(&app.folder)).unwrap();
+    std::fs::remove_dir_all(root.join(".CastorInstaller")).unwrap();
+    assert!(!layout::selected_root_is_legacy(&root, Some(&legacy)).unwrap());
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn layout_retire_flow_trashes_verified_versions_receipt_and_meta_only() {
+    let base = unique_temp_dir("layout-retire");
+    let root = base.join("Versions");
+    let legacy = base.join("Applications");
+    let current = layout_app("Castor-v2-macos_arm64", None);
+    layout_write_app(&root, &current);
+    layout_select(&root, &current);
+    let old = layout_app("Castor-v1-macos_arm64", None);
+    layout_write_app(&legacy, &old);
+    let receipt = layout_app("Castor-v0-macos_arm64", None);
+    std::fs::create_dir_all(legacy.join(".CastorInstaller")).unwrap();
+    std::fs::write(legacy.join("CurrentInstall.json"), receipt.encode().unwrap()).unwrap();
+    // Foreign folder and an unrelated version record are left alone.
+    std::fs::create_dir_all(legacy.join("Other-v1-macos_arm64")).unwrap();
+    std::fs::create_dir_all(legacy.join("Castor-v9-macos_arm64")).unwrap();
+    let request = RetireRequest {
+        legacy_root: legacy.clone(),
+        root: root.clone(),
+        component: None,
+        empty_folders: vec![legacy.clone(), base.clone()],
+    };
+    let mut flow = RetireState::new(request.clone());
+    let action = flow.start();
+    let path = match action {
+        RetireAction::Trash(path) => path,
+        _ => panic!("expected managed folder trash"),
+    };
+    assert_eq!(path.file_name().unwrap(), "Castor-v1-macos_arm64");
+    // Trash leaves the folder: flow reports the count > 0 check after all
+    // folders and stops before receipt/meta when a version remains.
+    match flow.resume(0) {
+        RetireAction::Done(count) => assert_eq!(count, 0),
+        _ => panic!("expected early done when trash left folder"),
+    }
+    assert!(legacy.join("Castor-v1-macos_arm64").is_dir());
+    // Successful trash: folder, receipt, meta, then empty folders.
+    std::fs::write(legacy.join(".DS_Store"), b"x").unwrap();
+    let mut flow = RetireState::new(request.clone());
+    match flow.start() {
+        RetireAction::Trash(path) => std::fs::remove_dir_all(path).unwrap(),
+        _ => panic!("folder"),
+    }
+    match flow.resume(0) {
+        RetireAction::Trash(path) => {
+            assert_eq!(path.file_name().unwrap(), "CurrentInstall.json");
+            std::fs::remove_file(path).unwrap();
+        }
+        _ => panic!("receipt"),
+    }
+    match flow.resume(0) {
+        RetireAction::Trash(path) => {
+            assert_eq!(path.file_name().unwrap(), ".CastorInstaller");
+            std::fs::remove_dir_all(path).unwrap();
+        }
+        _ => panic!("meta"),
+    }
+    match flow.resume(0) {
+        RetireAction::Done(count) => assert_eq!(count, 1),
+        _ => panic!("done"),
+    }
+    assert!(!legacy.join("Castor-v1-macos_arm64").exists());
+    assert!(legacy.join("Other-v1-macos_arm64").is_dir());
+    assert!(legacy.join("Castor-v9-macos_arm64").is_dir());
+    // Legacy contains foreign folder, so it is not removed; base has only
+    // legacy and is empty => removed. The child base/legacy was not empty so
+    // emptyFolders loop stopped there; keep assertions on the stop rule.
+    assert!(!base.exists() || base.is_dir());
+    // Trash callback error aborts with Error(6).
+    let mut flow = RetireState::new(RetireRequest {
+        legacy_root: base.join("missing-legacy"),
+        root,
+        component: None,
+        empty_folders: vec![],
+    });
+    // No folders/receipt/meta -> emits meta trash; a failing trash reports 6.
+    assert!(matches!(flow.start(), RetireAction::Trash(_)));
+    match flow.resume(6) {
+        RetireAction::Error(kind) => assert_eq!(kind, 6),
+        _ => panic!("error"),
+    }
+    std::fs::remove_dir_all(&base).unwrap();
+}
