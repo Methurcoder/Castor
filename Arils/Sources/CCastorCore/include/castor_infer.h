@@ -17,6 +17,7 @@ extern "C" {
 #define CASTOR_INFER_MAX_PARTS 1024u
 #define CASTOR_INFER_MAX_CANDIDATES ((uint64_t)1 << 20)
 #define CASTOR_INFER_MAX_TILES ((uint64_t)1 << 18)
+#define CASTOR_INFER_MAX_PARALLAX_POINTS ((uint64_t)1 << 20)
 
 /* Success status returned by the face finish steps when detection completed
    with no face. It is not an error: the caller returns nil without falling
@@ -150,6 +151,72 @@ typedef struct CastorInferDepthDescription {
     const float *fallback;
     size_t fallback_length;
 } CastorInferDepthDescription;
+
+/* Borrowed inputs for building `PartParallax` canvas planes once. `tags` and
+   `draw_order` are NUL-separated UTF-8 names. `layers` points to `layer_count`
+   (== `tag_count`) straight RGBA8 canvas layers of `width * height * 4` bytes
+   in tag order; the pointers are only read during `castor_infer_part_parallax_begin`. */
+typedef struct CastorInferParallaxParts {
+    uint32_t width;
+    uint32_t height;
+    CastorInferPartMapping mapping;
+    const uint8_t *tags;
+    size_t tags_length;
+    uint32_t tag_count;
+    const uint8_t *const *layers;
+    const size_t *layer_lengths;
+    size_t layer_count;
+    const uint8_t *draw_order;
+    size_t draw_order_length;
+    uint32_t draw_order_count;
+} CastorInferParallaxParts;
+
+/* Depth model frame of `PartDepthMap.frame`. */
+typedef struct CastorInferParallaxFrame {
+    uint32_t width;
+    uint32_t height;
+    int64_t offset_x;
+    int64_t offset_y;
+    uint32_t fitted_width;
+    uint32_t fitted_height;
+    uint32_t canvas_width;
+    uint32_t canvas_height;
+} CastorInferParallaxFrame;
+
+/* `PartDepthMap` as read by `CanvasPlanes`: `tags` is NUL-separated, `means`
+   has one resolved mean per tag, and when `has_planes` is nonzero `has_frame`
+   must be nonzero and `planes` holds `plane_count` (== `tag_count`) planes of
+   `frame.width * frame.height` finite floats. */
+typedef struct CastorInferParallaxDepth {
+    const uint8_t *tags;
+    size_t tags_length;
+    uint32_t tag_count;
+    const float *means;
+    size_t means_length;
+    uint32_t has_frame;
+    uint32_t has_planes;
+    CastorInferParallaxFrame frame;
+    const float *const *planes;
+    const size_t *plane_lengths;
+    size_t plane_count;
+} CastorInferParallaxDepth;
+
+typedef struct CastorInferRect {
+    double x;
+    double y;
+    double width;
+    double height;
+} CastorInferRect;
+
+/* `HeadRegionProfile(plan:)` inputs for the body layer's ownership weight.
+   The Rust side builds the shared castor-rig `HeadProfile` from them. */
+typedef struct CastorInferParallaxOwnership {
+    uint32_t has_ownership;
+    CastorInferRect head;
+    CastorInferRect eye_left;
+    CastorInferRect eye_right;
+    CastorInferRect mouth;
+} CastorInferParallaxOwnership;
 
 /* Reusable per-picture state for the inference kernels. One handle walks the
    model hand-off: Rust asks for a named/shaped model input, Swift allocates
@@ -464,6 +531,102 @@ int32_t castor_infer_part_depth_finish(CastorInferWork *work,
                                        const size_t *out_plane_lengths,
                                        size_t out_plane_count,
                                        float *out_means, size_t out_means_length);
+
+/// `PartParallax.apply`: builds the `CanvasPlanes` for one image once from
+/// borrowed part layers (`parts->layers`, never copied) and depth data. The
+/// layers and depth buffers are only read during this call. Returns 0 on
+/// success, 1 on invalid arguments/limits or non-finite depth data, 2 in the
+/// wrong state, 3 on allocation failure.
+int32_t castor_infer_part_parallax_begin(CastorInferWork *work,
+                                         const CastorInferParallaxParts *parts,
+                                         const CastorInferParallaxDepth *depth,
+                                         const CastorInferParallaxOwnership *ownership);
+
+/// Computes `CanvasPlanes.layer(group)` from the borrowed premultiplied
+/// `source` bitmap and stores the optional result as the pending output.
+/// `group`: 0 front hair, 1 back hair, 2 eyebrow, 3 none. Returns 0 on
+/// success (a too-small layer is `nil`, not an error), 1 on invalid
+/// arguments/limits, 2 in the wrong state, 3 on allocation failure.
+int32_t castor_infer_part_parallax_layer(CastorInferWork *work, uint32_t group,
+                                         const uint8_t *source, size_t source_length,
+                                         uint32_t source_width, uint32_t source_height);
+
+/// Computes `CanvasPlanes.pulledLayer(tag, ...)` from borrowed source and body
+/// bitmaps and stores the optional result as pending output. When `has_x_range`
+/// is nonzero only picture columns in `[x_range_lower, x_range_upper]` count.
+/// Returns 0 on success (nil is a success), 1 on invalid arguments/limits, 2
+/// in the wrong state, 3 on allocation failure.
+int32_t castor_infer_part_parallax_pulled_layer(
+    CastorInferWork *work, const char *tag,
+    const uint8_t *source, size_t source_length, uint32_t source_width, uint32_t source_height,
+    const uint8_t *body, size_t body_length, uint32_t body_width, uint32_t body_height,
+    int64_t body_origin_x, int64_t body_origin_y, uint8_t has_x_range, float x_range_lower,
+    float x_range_upper, float minimum_area_divisor);
+
+/// Reports the pending layer output: `out_has` becomes 1 and `out_rect`
+/// receives `x, y, width, height` when one exists, otherwise `out_has` is 0.
+/// Returns 0 on success, 1 on invalid arguments, 2 in the wrong state.
+int32_t castor_infer_part_parallax_output_info(const CastorInferWork *work, uint32_t *out_has,
+                                               int64_t *out_rect);
+
+/// Copies the pending layer output's premultiplied RGBA8 pixels into
+/// `out_pixels` and clears the pending output. Returns 0 on success, 1 on a
+/// wrong length or arguments, 2 when no output is pending or in the wrong
+/// state.
+int32_t castor_infer_part_parallax_take_output(CastorInferWork *work, uint8_t *out_pixels,
+                                               size_t out_pixels_length);
+
+/// `CanvasPlanes.removingHair` written directly into `out_pixels` (same
+/// `texture_width * texture_height * 4` bytes as the borrowed premultiplied
+/// texture). `kind`: 0 head, 1 body (uses the ownership profile from `begin`),
+/// 2 all. Returns 0 on success, 1 on invalid arguments/limits, 2 in the wrong
+/// state, 3 on allocation failure; `out_pixels` is untouched when validation
+/// fails.
+int32_t castor_infer_part_parallax_removing_hair(
+    CastorInferWork *work, const uint8_t *texture, size_t texture_length, uint32_t texture_width,
+    uint32_t texture_height, int64_t origin_x, int64_t origin_y, const uint8_t *source,
+    size_t source_length, uint32_t source_width, uint32_t source_height, uint32_t kind,
+    uint8_t removing_front, uint8_t removing_back, uint8_t removing_eyebrow, uint8_t *out_pixels,
+    size_t out_pixels_length);
+
+/// `CanvasPlanes.removingPulled` written directly into `out_pixels` (same size
+/// as the borrowed premultiplied texture). `tags` is `tag_count` NUL-separated
+/// pulled tag names; Rust always processes them in `PartParallax.pulledTags`
+/// order. Returns 0 on success, 1 on invalid arguments/limits, 2 in the wrong
+/// state, 3 on allocation failure; `out_pixels` is untouched when validation
+/// fails.
+int32_t castor_infer_part_parallax_removing_pulled(
+    CastorInferWork *work, const uint8_t *texture, size_t texture_length, uint32_t texture_width,
+    uint32_t texture_height, int64_t origin_x, int64_t origin_y, const uint8_t *source,
+    size_t source_length, uint32_t source_width, uint32_t source_height, const uint8_t *tags,
+    size_t tags_length, uint32_t tag_count, uint8_t *out_pixels, size_t out_pixels_length);
+
+/// `CanvasPlanes.limitingPulledVisibility(tag, toPictureXRanges:)`: keeps only
+/// canvas columns mapping into the `range_count` inclusive `[lower, upper]`
+/// ranges (interleaved float pairs) of `tag`'s stored visibility. Empty ranges
+/// or an absent tag is a no-op. Returns 0 on success, 1 on invalid
+/// arguments/limits, 2 in the wrong state, 3 on allocation failure.
+int32_t castor_infer_part_parallax_limiting_pulled_visibility(CastorInferWork *work,
+                                                              const char *tag,
+                                                              const float *ranges,
+                                                              size_t range_count);
+
+/// One batched `CanvasPlanes.depth` call for `point_count` picture points
+/// (interleaved x, y floats), writing the depth and motion weight of every
+/// point into `out_z` and `out_weight`. Returns 0 on success, 1 on invalid
+/// arguments/limits or non-finite input, 2 in the wrong state, 3 on allocation
+/// failure.
+int32_t castor_infer_part_parallax_depth(const CastorInferWork *work, uint32_t group,
+                                         const float *points, size_t point_count, float reach,
+                                         float *out_z, float *out_weight);
+
+/// One batched `CanvasPlanes.exposedLegCover` call for `point_count` picture
+/// points (interleaved x, y floats), writing one cover value per point. Returns
+/// 0 on success, 1 on invalid arguments/limits or non-finite input, 2 in the
+/// wrong state, 3 on allocation failure.
+int32_t castor_infer_part_parallax_exposed_leg_cover(const CastorInferWork *work,
+                                                     const float *points, size_t point_count,
+                                                     float *out_cover);
 
 #ifdef __cplusplus
 }

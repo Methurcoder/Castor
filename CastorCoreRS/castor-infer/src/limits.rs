@@ -19,6 +19,8 @@ pub const MAX_PARTS: usize = 1024;
 pub const MAX_CANDIDATES: usize = 1 << 20;
 /// Maximum number of refiner tiles for one canvas.
 pub const MAX_TILES: usize = 1 << 18;
+/// Maximum number of mesh points in one batched parallax depth or leg-cover call.
+pub const MAX_PARALLAX_POINTS: usize = 1 << 20;
 
 /// Failure from a limit check or fallible allocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

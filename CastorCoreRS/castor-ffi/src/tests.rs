@@ -186,8 +186,8 @@ fn minimal_rig_blob() -> Vec<u8> {
 // --------------------------------------------------------------- tests ---
 
 #[test]
-fn abi_version_is_sixteen() {
-    assert_eq!(unsafe { castor_core_abi_version() }, 16);
+fn abi_version_is_seventeen() {
+    assert_eq!(unsafe { castor_core_abi_version() }, 17);
 }
 
 #[test]
@@ -4260,6 +4260,773 @@ fn part_depth_ffi_rejects_bad_descriptions_and_poisoned_handles() {
                 poisoned, answer.as_ptr(), answer.len(), pointers.as_ptr(), lengths.as_ptr(),
                 pointers.len(), planes.as_mut_ptr(), plane_lengths.as_ptr(), plane_lengths.len(),
                 means.as_mut_ptr(), means.len()),
+            CASTOR_INTERNAL_ERROR
+        );
+        assert_eq!(infer::castor_infer_work_destroy(poisoned), ());
+    }
+}
+
+// ------------------------------------------------ part parallax FFI ---
+
+const PARALLAX_ORDER: [&str; 24] = [
+    "wings", "back hair", "tail", "legwear", "footwear", "bottomwear", "topwear", "neck",
+    "neckwear", "handwear", "head", "ears", "earwear", "face", "nose", "mouth", "eyewhite",
+    "irides", "eyelash", "eyebrow", "eyewear", "front hair", "headwear", "objects",
+];
+
+fn parallax_nul_list(names: &[&str]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for name in names {
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.push(0);
+    }
+    bytes
+}
+
+fn parallax_set(layer: &mut [u8], x: usize, y: usize, colour: [u8; 3], alpha: u8) {
+    let i = (y * 16 + x) * 4;
+    layer[i] = colour[0];
+    layer[i + 1] = colour[1];
+    layer[i + 2] = colour[2];
+    layer[i + 3] = alpha;
+}
+
+fn parallax_fixture() -> (Vec<Vec<u8>>, Vec<u8>) {
+    let colours: Vec<[u8; 3]> = (0..24)
+        .map(|k| [(40 + k * 7) as u8, (80 + k * 3) as u8, (120 + k * 5) as u8])
+        .collect();
+    let mut layers: Vec<Vec<u8>> = (0..24).map(|_| vec![0u8; 16 * 16 * 4]).collect();
+    for y in 0..16usize {
+        for x in 0..16usize {
+            let fx = x as f32 - 7.5;
+            // back hair (index 1): ellipse
+            let back_hair = (fx / 6.5).powi(2) + ((y as f32 - 6.0) / 6.0).powi(2) <= 1.0;
+            if back_hair && !(x >= 6 && x < 10 && y >= 5 && y < 8) {
+                parallax_set(&mut layers[1], x, y, colours[1], 255);
+            }
+            // face (index 13)
+            if (fx / 4.2).powi(2) + ((y as f32 - 6.0) / 5.2).powi(2) <= 1.0 {
+                parallax_set(&mut layers[13], x, y, colours[13], 255);
+            }
+            // front hair (index 21)
+            if x >= 2 && x < 14 && y >= 1 && y < 8 {
+                parallax_set(&mut layers[21], x, y, colours[21], if y == 7 { 170 } else { 225 });
+            }
+            // eyebrow (index 19)
+            if y >= 4 && y < 6 && ((x >= 5 && x < 9) || (x >= 9 && x < 13)) {
+                parallax_set(&mut layers[19], x, y, colours[19], 255);
+            }
+            // eyes, mouth, nose etc small shapes
+            if y >= 5 && y < 7 && ((x >= 5 && x < 8) || (x >= 9 && x < 12)) {
+                parallax_set(&mut layers[16], x, y, colours[16], 255);
+                parallax_set(&mut layers[18], x, y, colours[18], 220);
+                if x == 6 || x == 10 { parallax_set(&mut layers[17], x, y, colours[17], 255); }
+            }
+            if y == 8 && x >= 7 && x < 9 { parallax_set(&mut layers[15], x, y, colours[15], 255); }
+            if x == 7 && y == 7 { parallax_set(&mut layers[14], x, y, colours[14], 255); }
+            // neck (index 7)
+            if x >= 7 && x < 9 && y >= 7 && y < 10 { parallax_set(&mut layers[7], x, y, colours[7], 255); }
+            // topwear (index 6)
+            if x >= 5 && x < 11 && y >= 9 && y < 12 { parallax_set(&mut layers[6], x, y, colours[6], 230); }
+            // bottomwear (index 5)
+            if x >= 4 && x < 12 && y >= 10 && y < 15 { parallax_set(&mut layers[5], x, y, colours[5], 220); }
+            // legwear/footwear
+            if y >= 12 && y < 16 && ((x >= 6 && x < 8) || (x >= 9 && x < 11)) {
+                parallax_set(&mut layers[3], x, y, colours[3], 230);
+            }
+            if y >= 14 && ((x >= 6 && x < 8) || (x >= 9 && x < 11)) {
+                parallax_set(&mut layers[4], x, y, colours[4], 255);
+            }
+            // handwear arms
+            if y >= 8 && y < 15 && ((x >= 1 && x < 4) || (x >= 13 && x < 16)) {
+                parallax_set(&mut layers[9], x, y, colours[9], 240);
+            }
+            // neckwear
+            if x >= 7 && x < 9 && y >= 9 && y < 11 { parallax_set(&mut layers[8], x, y, colours[8], 255); }
+            // wings (0), tail (2), objects (23)
+            if ((fx - 13.0).powi(2) / 6.0 + ((y as f32 - 8.5) / 4.0).powi(2) <= 1.0)
+                || ((fx + 13.0).powi(2) / 6.0 + ((y as f32 - 8.5) / 4.0).powi(2) <= 1.0)
+            {
+                parallax_set(&mut layers[0], x, y, colours[0], 200);
+            }
+            if x >= 12 && x < 16 && y >= 11 && y < 14 { parallax_set(&mut layers[2], x, y, colours[2], 220); }
+            if x >= 10 && x < 12 && y >= 9 && y < 12 { parallax_set(&mut layers[23], x, y, colours[23], 230); }
+            if x >= 1 && x < 3 && y >= 1 && y < 3 { parallax_set(&mut layers[0], x, y, colours[0], 255); }
+            if x >= 10 && x < 13 && y >= 1 && y < 3 { parallax_set(&mut layers[22], x, y, colours[22], 200); }
+            if x >= 3 && x < 5 && y >= 5 && y < 8 { parallax_set(&mut layers[11], x, y, colours[11], 200); }
+            if x >= 11 && x < 13 && y >= 5 && y < 8 { parallax_set(&mut layers[12], x, y, colours[12], 200); }
+        }
+    }
+    let mut source = vec![0u8; 16 * 16 * 4];
+    for y in 0..16usize {
+        for x in 0..16usize {
+            let i = (y * 16 + x) * 4;
+            source[i] = (30 + x * 12) as u8;
+            source[i + 1] = (40 + y * 11) as u8;
+            source[i + 2] = (50 + ((x + y) % 7) * 20) as u8;
+            source[i + 3] = 255;
+        }
+    }
+    (layers, source)
+}
+
+fn parallax_depth_tags() -> Vec<&'static str> {
+    PARALLAX_ORDER.iter().copied().filter(|name| *name != "head").collect()
+}
+
+fn parallax_mapping() -> infer::CastorInferPartMapping {
+    let mut mapping = infer::CastorInferPartMapping::default();
+    mapping.source_width = 16;
+    mapping.source_height = 16;
+    mapping.crop_x = 0;
+    mapping.crop_y = 0;
+    mapping.pad_x = 0;
+    mapping.pad_y = 0;
+    mapping.padded_width = 16;
+    mapping.padded_height = 16;
+    mapping.canvas_width = 16;
+    mapping.canvas_height = 16;
+    mapping
+}
+
+fn parallax_ownership() -> infer::CastorInferParallaxOwnership {
+    let rect = |x: f64, y: f64, width: f64, height: f64| infer::CastorInferRect { x, y, width, height };
+    infer::CastorInferParallaxOwnership {
+        has_ownership: 1,
+        head: rect(3.0, 1.0, 10.0, 10.0),
+        eye_left: rect(5.0, 5.0, 3.0, 2.0),
+        eye_right: rect(9.0, 5.0, 3.0, 2.0),
+        mouth: rect(7.0, 8.0, 2.0, 1.0),
+    }
+}
+
+/// Calls `castor_infer_part_parallax_begin` with all fixture-owned buffers.
+/// `mutate` can adjust the C structs (or pointed-to values) for bad-input
+/// checks; the callback runs while every pointed-to buffer is alive.
+unsafe fn parallax_begin_with(
+    work: *mut infer::CastorInferWork,
+    layers: &[Vec<u8>],
+    order: &[&str],
+    depth_tags: &[&str],
+    means: &[f32],
+    mutate: impl FnOnce(&mut infer::CastorInferParallaxParts,
+                        &mut infer::CastorInferParallaxDepth,
+                        &mut infer::CastorInferParallaxOwnership,
+                        &mut [*const u8],
+                        &mut [usize],
+                        &mut [*const f32],
+                        &mut [usize]),
+) -> i32 {
+    let tag_names: Vec<&str> = PARALLAX_ORDER.to_vec();
+    let tags_bytes = parallax_nul_list(&tag_names);
+    let order_bytes = parallax_nul_list(order);
+    let depth_tag_bytes = parallax_nul_list(depth_tags);
+    let mut layer_ptrs: Vec<*const u8> = layers.iter().map(Vec::as_ptr).collect();
+    let mut layer_lengths: Vec<usize> = layers.iter().map(Vec::len).collect();
+    let mut plane_ptrs: Vec<*const f32> = Vec::new();
+    let mut plane_lengths: Vec<usize> = Vec::new();
+    let mut parts = infer::CastorInferParallaxParts {
+        width: 16,
+        height: 16,
+        mapping: parallax_mapping(),
+        tags: tags_bytes.as_ptr(),
+        tags_length: tags_bytes.len(),
+        tag_count: tag_names.len() as u32,
+        layers: layer_ptrs.as_ptr(),
+        layer_lengths: layer_lengths.as_ptr(),
+        layer_count: layers.len(),
+        draw_order: order_bytes.as_ptr(),
+        draw_order_length: order_bytes.len(),
+        draw_order_count: order.len() as u32,
+    };
+    let mut depth = infer::CastorInferParallaxDepth {
+        tags: depth_tag_bytes.as_ptr(),
+        tags_length: depth_tag_bytes.len(),
+        tag_count: depth_tags.len() as u32,
+        means: means.as_ptr(),
+        means_length: means.len(),
+        has_frame: 0,
+        has_planes: 0,
+        frame: infer::CastorInferParallaxFrame::default(),
+        planes: plane_ptrs.as_ptr(),
+        plane_lengths: plane_lengths.as_ptr(),
+        plane_count: 0,
+    };
+    let mut ownership = parallax_ownership();
+    mutate(
+        &mut parts,
+        &mut depth,
+        &mut ownership,
+        &mut layer_ptrs,
+        &mut layer_lengths,
+        &mut plane_ptrs,
+        &mut plane_lengths,
+    );
+    infer::castor_infer_part_parallax_begin(work, &parts, &depth, &ownership)
+}
+
+#[test]
+fn part_parallax_ffi_full_handoff_and_layer_operations() {
+    unsafe {
+        let (layers, source) = parallax_fixture();
+        let order = PARALLAX_ORDER.to_vec();
+        let depth_tags = parallax_depth_tags();
+        let means: Vec<f32> = (0..depth_tags.len()).map(|k| 0.15 + (k % 7) as f32 * 0.1).collect();
+        let mut work: *mut infer::CastorInferWork = std::ptr::null_mut();
+        assert_eq!(infer::castor_infer_work_create(&mut work), CASTOR_OK);
+        assert_eq!(
+            parallax_begin_with(work, &layers, &order, &depth_tags, &means, |_, _, _, _, _, _, _| {}),
+            CASTOR_OK
+        );
+        // The parallax state has no model request.
+        assert!(infer::castor_infer_work_request_model(work).is_null());
+        assert!(infer::castor_infer_work_request_input(work).is_null());
+        assert!(infer::castor_infer_work_request_output(work).is_null());
+        assert_eq!(infer::castor_infer_work_request_output_count(work), 0);
+        assert_eq!(infer::castor_infer_work_request_batch_count(work), 0);
+        // Starting over while active is an invalid state.
+        assert_eq!(
+            parallax_begin_with(work, &layers, &order, &depth_tags, &means, |_, _, _, _, _, _, _| {}),
+            CASTOR_INVALID_STATE
+        );
+
+        // layer(front) -> output_info -> take_output.
+        assert_eq!(
+            infer::castor_infer_part_parallax_layer(
+                work, 0, source.as_ptr(), source.len(), 16, 16),
+            CASTOR_OK
+        );
+        let mut has = 9u32;
+        let mut rect = [0i64; 4];
+        assert_eq!(infer::castor_infer_part_parallax_output_info(work, &mut has, rect.as_mut_ptr()), CASTOR_OK);
+        assert_eq!(has, 1);
+        assert!(rect[2] >= 4 && rect[3] >= 4);
+        let width = rect[2] as usize;
+        let height = rect[3] as usize;
+        let bytes = width * height * 4;
+        let mut out = vec![0u8; bytes];
+        // Wrong length fails without clearing the pending output.
+        assert_eq!(
+            infer::castor_infer_part_parallax_take_output(work, out.as_mut_ptr(), bytes - 1),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_part_parallax_take_output(work, out.as_mut_ptr(), bytes),
+            CASTOR_OK
+        );
+        assert!(out.iter().any(|&byte| byte != 0));
+        assert_eq!(
+            infer::castor_infer_part_parallax_take_output(work, out.as_mut_ptr(), bytes),
+            CASTOR_INVALID_STATE
+        );
+        // group 2 eyebrow -> pending; group 3 Rest -> nil is success.
+        assert_eq!(
+            infer::castor_infer_part_parallax_layer(
+                work, 2, source.as_ptr(), source.len(), 16, 16),
+            CASTOR_OK
+        );
+        assert_eq!(infer::castor_infer_part_parallax_output_info(work, &mut has, rect.as_mut_ptr()), CASTOR_OK);
+        assert_eq!(has, 1);
+        let mut take_bytes = vec![0u8; rect[2] as usize * rect[3] as usize * 4];
+        assert_eq!(
+            infer::castor_infer_part_parallax_take_output(work, take_bytes.as_mut_ptr(), take_bytes.len()),
+            CASTOR_OK
+        );
+        assert_eq!(
+            infer::castor_infer_part_parallax_layer(
+                work, 3, source.as_ptr(), source.len(), 16, 16),
+            CASTOR_OK
+        );
+        assert_eq!(infer::castor_infer_part_parallax_output_info(work, &mut has, rect.as_mut_ptr()), CASTOR_OK);
+        assert_eq!(has, 0);
+        assert_eq!(
+            infer::castor_infer_part_parallax_take_output(work, take_bytes.as_mut_ptr(), take_bytes.len()),
+            CASTOR_INVALID_STATE
+        );
+        assert_eq!(
+            infer::castor_infer_part_parallax_layer(
+                work, 7, source.as_ptr(), source.len(), 16, 16),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_part_parallax_layer(
+                work, 0, source.as_ptr(), source.len() - 1, 16, 16),
+            CASTOR_INVALID_ARGUMENT
+        );
+        // Unsupported source dimensions are rejected.
+        assert_eq!(
+            infer::castor_infer_part_parallax_layer(
+                work, 0, source.as_ptr(), source.len(), 8, 8),
+            CASTOR_INVALID_ARGUMENT
+        );
+
+        // pulledLayer(bottomwear) and the left arm range.
+        let bottomwear = std::ffi::CString::new("bottomwear").unwrap();
+        assert_eq!(
+            infer::castor_infer_part_parallax_pulled_layer(
+                work, bottomwear.as_ptr(),
+                source.as_ptr(), source.len(), 16, 16,
+                source.as_ptr(), source.len(), 16, 16,
+                0, 0, 0, 0.0, 0.0, 400.0),
+            CASTOR_OK
+        );
+        assert_eq!(infer::castor_infer_part_parallax_output_info(work, &mut has, rect.as_mut_ptr()), CASTOR_OK);
+        assert_eq!(has, 1);
+        let mut pulled = vec![0u8; rect[2] as usize * rect[3] as usize * 4];
+        assert_eq!(
+            infer::castor_infer_part_parallax_take_output(work, pulled.as_mut_ptr(), pulled.len()),
+            CASTOR_OK
+        );
+        assert!(pulled.iter().any(|&byte| byte != 0));
+        let handwear = std::ffi::CString::new("handwear").unwrap();
+        assert_eq!(
+            infer::castor_infer_part_parallax_pulled_layer(
+                work, handwear.as_ptr(),
+                source.as_ptr(), source.len(), 16, 16,
+                source.as_ptr(), source.len(), 16, 16,
+                0, 0, 1, -1000.0, 8.0, 400.0),
+            CASTOR_OK
+        );
+        assert_eq!(infer::castor_infer_part_parallax_output_info(work, &mut has, rect.as_mut_ptr()), CASTOR_OK);
+        assert_eq!(has, 1);
+        let mut left = vec![0u8; rect[2] as usize * rect[3] as usize * 4];
+        assert_eq!(
+            infer::castor_infer_part_parallax_take_output(work, left.as_mut_ptr(), left.len()),
+            CASTOR_OK
+        );
+        // A bogus range or divisor fails without changing state.
+        assert_eq!(
+            infer::castor_infer_part_parallax_pulled_layer(
+                work, bottomwear.as_ptr(),
+                source.as_ptr(), source.len(), 16, 16,
+                source.as_ptr(), source.len(), 16, 16,
+                0, 0, 1, 8.0, 1.0, 400.0),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_part_parallax_pulled_layer(
+                work, bottomwear.as_ptr(),
+                source.as_ptr(), source.len(), 16, 16,
+                source.as_ptr(), source.len(), 16, 16,
+                0, 0, 0, 0.0, 0.0, 0.0),
+            CASTOR_INVALID_ARGUMENT
+        );
+
+        // limitingPulledVisibility (handwear to left columns).
+        let ranges = [0.0f32, 8.0];
+        assert_eq!(
+            infer::castor_infer_part_parallax_limiting_pulled_visibility(
+                work, handwear.as_ptr(), ranges.as_ptr(), 1),
+            CASTOR_OK
+        );
+        let bad_ranges = [f32::NAN, 8.0];
+        assert_eq!(
+            infer::castor_infer_part_parallax_limiting_pulled_visibility(
+                work, handwear.as_ptr(), bad_ranges.as_ptr(), 1),
+            CASTOR_INVALID_ARGUMENT
+        );
+
+        // removingHair writes directly into out_pixels.
+        let mut texture = vec![0u8; 8 * 8 * 4];
+        for y in 0..8 {
+            for x in 0..8 {
+                let i = (y * 8 + x) * 4;
+                texture[i] = 200;
+                texture[i + 1] = 120;
+                texture[i + 2] = 60;
+                texture[i + 3] = 255;
+            }
+        }
+        let mut removed = vec![0u8; texture.len()];
+        assert_eq!(
+            infer::castor_infer_part_parallax_removing_hair(
+                work, texture.as_ptr(), texture.len(), 8, 8, 3, 2,
+                source.as_ptr(), source.len(), 16, 16, 1,
+                1, 1, 1, removed.as_mut_ptr(), removed.len()),
+            CASTOR_OK
+        );
+        assert_ne!(removed, texture);
+        let mut untouched = vec![0u8; texture.len()];
+        assert_eq!(
+            infer::castor_infer_part_parallax_removing_hair(
+                work, texture.as_ptr(), texture.len(), 8, 8, 3, 2,
+                source.as_ptr(), source.len(), 16, 16, 0,
+                0, 0, 0, untouched.as_mut_ptr(), untouched.len()),
+            CASTOR_OK
+        );
+        assert_eq!(untouched, texture);
+        let mut sentinel = vec![0x5Au8; texture.len()];
+        assert_eq!(
+            infer::castor_infer_part_parallax_removing_hair(
+                work, texture.as_ptr(), texture.len(), 8, 8, 3, 2,
+                source.as_ptr(), source.len(), 16, 16, 1,
+                1, 1, 1, sentinel.as_mut_ptr(), sentinel.len() - 1),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(sentinel.iter().all(|&byte| byte == 0x5A));
+        assert_eq!(
+            infer::castor_infer_part_parallax_removing_hair(
+                work, texture.as_ptr(), texture.len(), 8, 8, 3, 2,
+                source.as_ptr(), source.len(), 16, 16, 9,
+                1, 1, 1, sentinel.as_mut_ptr(), sentinel.len()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(sentinel.iter().all(|&byte| byte == 0x5A));
+
+        // removingPulled processes tags in PartParallax.pulledTags order:
+        // reversed tag lists produce identical output.
+        let mut body = vec![0u8; 16 * 16 * 4];
+        for y in 0..16 {
+            for x in 0..16 {
+                let i = (y * 16 + x) * 4;
+                body[i] = 180;
+                body[i + 1] = 150;
+                body[i + 2] = 120;
+                body[i + 3] = 255;
+            }
+        }
+        let tags_forward = parallax_nul_list(&["bottomwear", "objects"]);
+        let tags_reverse = parallax_nul_list(&["objects", "bottomwear"]);
+        let mut out_a = vec![0u8; body.len()];
+        let mut out_b = vec![0u8; body.len()];
+        assert_eq!(
+            infer::castor_infer_part_parallax_removing_pulled(
+                work, body.as_ptr(), body.len(), 16, 16, 0, 0,
+                source.as_ptr(), source.len(), 16, 16,
+                tags_forward.as_ptr(), tags_forward.len(), 2,
+                out_a.as_mut_ptr(), out_a.len()),
+            CASTOR_OK
+        );
+        assert_eq!(
+            infer::castor_infer_part_parallax_removing_pulled(
+                work, body.as_ptr(), body.len(), 16, 16, 0, 0,
+                source.as_ptr(), source.len(), 16, 16,
+                tags_reverse.as_ptr(), tags_reverse.len(), 2,
+                out_b.as_mut_ptr(), out_b.len()),
+            CASTOR_OK
+        );
+        assert_eq!(out_a, out_b);
+        let bad_tag = parallax_nul_list(&["unknown"]);
+        let mut sentinel = vec![0x33u8; body.len()];
+        assert_eq!(
+            infer::castor_infer_part_parallax_removing_pulled(
+                work, body.as_ptr(), body.len(), 16, 16, 0, 0,
+                source.as_ptr(), source.len(), 16, 16,
+                bad_tag.as_ptr(), bad_tag.len(), 1,
+                sentinel.as_mut_ptr(), sentinel.len()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(sentinel.iter().all(|&byte| byte == 0x33));
+        assert_eq!(
+            infer::castor_infer_part_parallax_removing_pulled(
+                work, body.as_ptr(), body.len(), 16, 16, 0, 0,
+                source.as_ptr(), source.len(), 16, 16,
+                tags_forward.as_ptr(), tags_forward.len(), 2,
+                sentinel.as_mut_ptr(), sentinel.len() - 1),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(sentinel.iter().all(|&byte| byte == 0x33));
+
+        // Batched depth: finite outputs, non-finite input rejected untouched.
+        let points = [5.0f32, 5.0, 8.0, 10.0, 2.0, 3.0];
+        let mut z = [7.0f32; 3];
+        let mut weight = [8.0f32; 3];
+        assert_eq!(
+            infer::castor_infer_part_parallax_depth(
+                work, 0, points.as_ptr(), 3, 2.0, z.as_mut_ptr(), weight.as_mut_ptr()),
+            CASTOR_OK
+        );
+        assert!(z.iter().all(|value| value.is_finite()));
+        assert!(weight.iter().all(|value| value.is_finite() && *value >= 0.0));
+        assert_eq!(
+            infer::castor_infer_part_parallax_depth(
+                work, 9, points.as_ptr(), 3, 2.0, z.as_mut_ptr(), weight.as_mut_ptr()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        let bad_points = [1.0f32, 1.0, 2.0, 2.0, 3.0, f32::NAN];
+        let mut z_sentinel = [4.0f32; 3];
+        let mut w_sentinel = [5.0f32; 3];
+        assert_eq!(
+            infer::castor_infer_part_parallax_depth(
+                work, 0, bad_points.as_ptr(), 3, 2.0, z_sentinel.as_mut_ptr(), w_sentinel.as_mut_ptr()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(z_sentinel, [4.0; 3]);
+        assert_eq!(w_sentinel, [5.0; 3]);
+        assert_eq!(
+            infer::castor_infer_part_parallax_depth(
+                work, 0, points.as_ptr(), 3, f32::INFINITY, z.as_mut_ptr(), weight.as_mut_ptr()),
+            CASTOR_INVALID_ARGUMENT
+        );
+
+        // Batched exposed-leg cover.
+        let mut cover = [9.0f32; 3];
+        assert_eq!(
+            infer::castor_infer_part_parallax_exposed_leg_cover(
+                work, points.as_ptr(), 3, cover.as_mut_ptr()),
+            CASTOR_OK
+        );
+        assert!(cover.iter().all(|value| value.is_finite() && (0.0..=1.0).contains(value)));
+        let mut cover_sentinel = [6.0f32; 2];
+        let bad_cover_points = [1.0f32, 1.0, f32::NAN, 2.0];
+        assert_eq!(
+            infer::castor_infer_part_parallax_exposed_leg_cover(
+                work, bad_cover_points.as_ptr(), 2, cover_sentinel.as_mut_ptr()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(cover_sentinel, [6.0; 2]);
+        assert_eq!(infer::castor_infer_part_parallax_exposed_leg_cover(work, points.as_ptr(), 0, std::ptr::null_mut()), CASTOR_OK);
+
+        // A depth map with planes exercises the canvasPlane resampling path.
+        let mut work2: *mut infer::CastorInferWork = std::ptr::null_mut();
+        assert_eq!(infer::castor_infer_work_create(&mut work2), CASTOR_OK);
+        let plane_count = depth_tags.len();
+        let mut frame_planes: Vec<Vec<f32>> = (0..plane_count)
+            .map(|k| (0..(16 * 16)).map(|i| ((i * 7 + k * 11) % 31) as f32 / 31.0).collect())
+            .collect();
+        let mut frame_ptrs: Vec<*const f32> = frame_planes.iter().map(Vec::as_ptr).collect();
+        let mut frame_lengths: Vec<usize> = frame_planes.iter().map(Vec::len).collect();
+        let frame = infer::CastorInferParallaxFrame {
+            width: 16,
+            height: 16,
+            offset_x: 1,
+            offset_y: 1,
+            fitted_width: 12,
+            fitted_height: 12,
+            canvas_width: 16,
+            canvas_height: 16,
+        };
+        assert_eq!(
+            parallax_begin_with(work2, &layers, &order, &depth_tags, &means, |_, depth, _, _, _, _, _| {
+                depth.has_frame = 1;
+                depth.has_planes = 1;
+                depth.frame = frame;
+                depth.planes = frame_ptrs.as_ptr();
+                depth.plane_lengths = frame_lengths.as_ptr();
+                depth.plane_count = plane_count;
+            }),
+            CASTOR_OK
+        );
+        let mut z2 = [0.0f32; 3];
+        let mut w2 = [0.0f32; 3];
+        assert_eq!(
+            infer::castor_infer_part_parallax_depth(
+                work2, 1, points.as_ptr(), 3, 2.0, z2.as_mut_ptr(), w2.as_mut_ptr()),
+            CASTOR_OK
+        );
+        assert!(z2.iter().all(|value| value.is_finite()));
+        assert_ne!(z, z2);
+        assert_eq!(infer::castor_infer_work_destroy(work2), ());
+        // Silence helper-only mutation warnings without changing test data.
+        let _ = (&mut frame_ptrs, &mut frame_lengths, &mut frame_planes);
+
+        assert_eq!(infer::castor_infer_work_destroy(work), ());
+    }
+}
+
+#[test]
+fn part_parallax_ffi_rejects_bad_inputs_and_poisoned_handles() {
+    unsafe {
+        let (layers, source) = parallax_fixture();
+        let order = PARALLAX_ORDER.to_vec();
+        let depth_tags = parallax_depth_tags();
+        let means: Vec<f32> = (0..depth_tags.len()).map(|k| 0.1 + (k % 5) as f32 * 0.15).collect();
+        let mut work: *mut infer::CastorInferWork = std::ptr::null_mut();
+        assert_eq!(infer::castor_infer_work_create(&mut work), CASTOR_OK);
+
+        // Calls before begin report the wrong state and leave state usable.
+        let mut has = 0u32;
+        let mut rect = [0i64; 4];
+        assert_eq!(
+            infer::castor_infer_part_parallax_layer(work, 0, source.as_ptr(), source.len(), 16, 16),
+            CASTOR_INVALID_STATE
+        );
+        assert_eq!(infer::castor_infer_part_parallax_output_info(work, &mut has, rect.as_mut_ptr()), CASTOR_INVALID_STATE);
+        let mut out = vec![0u8; 16];
+        assert_eq!(infer::castor_infer_part_parallax_take_output(work, out.as_mut_ptr(), out.len()), CASTOR_INVALID_STATE);
+        let bottomwear = std::ffi::CString::new("bottomwear").unwrap();
+        assert_eq!(
+            infer::castor_infer_part_parallax_pulled_layer(
+                work, bottomwear.as_ptr(),
+                source.as_ptr(), source.len(), 16, 16,
+                source.as_ptr(), source.len(), 16, 16,
+                0, 0, 0, 0.0, 0.0, 400.0),
+            CASTOR_INVALID_STATE
+        );
+        assert_eq!(
+            infer::castor_infer_part_parallax_removing_hair(
+                work, source.as_ptr(), source.len(), 16, 16, 0, 0,
+                source.as_ptr(), source.len(), 16, 16, 1, 1, 1, 1,
+                out.as_mut_ptr(), out.len()),
+            CASTOR_INVALID_STATE
+        );
+        let tag_bytes = parallax_nul_list(&["bottomwear"]);
+        assert_eq!(
+            infer::castor_infer_part_parallax_removing_pulled(
+                work, source.as_ptr(), source.len(), 16, 16, 0, 0,
+                source.as_ptr(), source.len(), 16, 16,
+                tag_bytes.as_ptr(), tag_bytes.len(), 1,
+                out.as_mut_ptr(), out.len()),
+            CASTOR_INVALID_STATE
+        );
+        let ranges = [0.0f32, 8.0];
+        assert_eq!(
+            infer::castor_infer_part_parallax_limiting_pulled_visibility(
+                work, bottomwear.as_ptr(), ranges.as_ptr(), 1),
+            CASTOR_INVALID_STATE
+        );
+        let points = [1.0f32, 1.0];
+        let mut z = [0.0f32; 1];
+        let mut w = [0.0f32; 1];
+        assert_eq!(
+            infer::castor_infer_part_parallax_depth(work, 0, points.as_ptr(), 1, 1.0, z.as_mut_ptr(), w.as_mut_ptr()),
+            CASTOR_INVALID_STATE
+        );
+        let mut cover = [0.0f32; 1];
+        assert_eq!(
+            infer::castor_infer_part_parallax_exposed_leg_cover(work, points.as_ptr(), 1, cover.as_mut_ptr()),
+            CASTOR_INVALID_STATE
+        );
+
+        // Bad begins leave the handle empty and reusable.
+        let check = |mutate: &dyn Fn(&mut infer::CastorInferParallaxParts,
+                                     &mut infer::CastorInferParallaxDepth,
+                                     &mut infer::CastorInferParallaxOwnership,
+                                     &mut [*const u8],
+                                     &mut [usize],
+                                     &mut [*const f32],
+                                     &mut [usize])| {
+            let status = parallax_begin_with(work, &layers, &order, &depth_tags, &means,
+                |parts, depth, ownership, layer_ptrs, layer_lens, plane_ptrs, plane_lens| {
+                    mutate(parts, depth, ownership, layer_ptrs, layer_lens, plane_ptrs, plane_lens);
+                });
+            assert_eq!(status, CASTOR_INVALID_ARGUMENT);
+        };
+        check(&|parts, _, _, _, _, _, _| parts.width = 0);
+        check(&|parts, _, _, _, _, _, _| parts.height = 65_536);
+        check(&|_, _, _, layer_ptrs, _, _, _| layer_ptrs[0] = std::ptr::null());
+        check(&|_, _, _, _, layer_lens, _, _| layer_lens[0] = 3);
+        check(&|parts, _, _, _, _, _, _| parts.layer_count = 23);
+        check(&|parts, _, _, _, _, _, _| parts.mapping.padded_width = 0);
+        check(&|parts, _, _, _, _, _, _| parts.mapping.canvas_width = 0);
+        check(&|parts, _, _, _, _, _, _| parts.draw_order_count = 25);
+        check(&|_, depth, _, _, _, _, _| depth.means_length = 1);
+        // Depth means NaN / infinity.
+        for bad in [f32::NAN, f32::INFINITY] {
+            let mut bad_means = means.clone();
+            bad_means[3] = bad;
+            assert_eq!(
+                parallax_begin_with(work, &layers, &order, &depth_tags, &bad_means, |_, _, _, _, _, _, _| {}),
+                CASTOR_INVALID_ARGUMENT
+            );
+        }
+        // Missing frame for planes and bad plane counts/lengths/values.
+        let bad_plane = vec![0.5f32; 16 * 16];
+        let plane_ptrs: Vec<*const f32> = vec![bad_plane.as_ptr(); depth_tags.len()];
+        let plane_lens: Vec<usize> = vec![bad_plane.len(); depth_tags.len()];
+        assert_eq!(
+            parallax_begin_with(work, &layers, &order, &depth_tags, &means, |_, depth, _, _, _, _, _| {
+                depth.has_planes = 1;
+                depth.has_frame = 0;
+                depth.planes = plane_ptrs.as_ptr();
+                depth.plane_lengths = plane_lens.as_ptr();
+                depth.plane_count = depth_tags.len();
+            }),
+            CASTOR_INVALID_ARGUMENT
+        );
+        let mut bad_plane_nan = bad_plane.clone();
+        bad_plane_nan[7] = f32::NAN;
+        let plane_ptrs_nan: Vec<*const f32> = vec![bad_plane_nan.as_ptr(); depth_tags.len()];
+        let frame = infer::CastorInferParallaxFrame {
+            width: 16,
+            height: 16,
+            offset_x: 0,
+            offset_y: 0,
+            fitted_width: 16,
+            fitted_height: 16,
+            canvas_width: 16,
+            canvas_height: 16,
+        };
+        assert_eq!(
+            parallax_begin_with(work, &layers, &order, &depth_tags, &means, |_, depth, _, _, _, _, _| {
+                depth.has_planes = 1;
+                depth.has_frame = 1;
+                depth.frame = frame;
+                depth.planes = plane_ptrs_nan.as_ptr();
+                depth.plane_lengths = plane_lens.as_ptr();
+                depth.plane_count = depth_tags.len();
+            }),
+            CASTOR_INVALID_ARGUMENT
+        );
+        let mut short_lens = plane_lens.clone();
+        short_lens[2] = 3;
+        assert_eq!(
+            parallax_begin_with(work, &layers, &order, &depth_tags, &means, |_, depth, _, _, _, _, _| {
+                depth.has_planes = 1;
+                depth.has_frame = 1;
+                depth.frame = frame;
+                depth.planes = plane_ptrs.as_ptr();
+                depth.plane_lengths = short_lens.as_ptr();
+                depth.plane_count = depth_tags.len();
+            }),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            parallax_begin_with(work, &layers, &order, &depth_tags, &means, |_, depth, _, _, _, _, _| {
+                depth.has_planes = 1;
+                depth.has_frame = 1;
+                depth.frame = frame;
+                depth.planes = plane_ptrs.as_ptr();
+                depth.plane_lengths = plane_lens.as_ptr();
+                depth.plane_count = depth_tags.len() - 1;
+            }),
+            CASTOR_INVALID_ARGUMENT
+        );
+        // Non-finite ownership rectangle fails without creating a session.
+        assert_eq!(
+            parallax_begin_with(work, &layers, &order, &depth_tags, &means, |_, _, ownership, _, _, _, _| {
+                ownership.head.width = f64::NAN;
+            }),
+            CASTOR_INVALID_ARGUMENT
+        );
+        // Null parts/depth/ownership is rejected, NULL ownership is allowed.
+        assert_eq!(
+            infer::castor_infer_part_parallax_begin(work, std::ptr::null(), std::ptr::null(), std::ptr::null()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        // A valid begin still succeeds after all rejected attempts.
+        assert_eq!(
+            parallax_begin_with(work, &layers, &order, &depth_tags, &means, |_, _, _, _, _, _, _| {}),
+            CASTOR_OK
+        );
+        assert_eq!(infer::castor_infer_work_destroy(work), ());
+
+        // Poisoned handles reject every parallax call until destroyed.
+        let mut poisoned: *mut infer::CastorInferWork = std::ptr::null_mut();
+        assert_eq!(infer::castor_infer_work_create(&mut poisoned), CASTOR_OK);
+        assert_eq!(castor_test_panic_on_infer_work(poisoned), CASTOR_INTERNAL_ERROR);
+        assert_eq!(
+            parallax_begin_with(poisoned, &layers, &order, &depth_tags, &means, |_, _, _, _, _, _, _| {}),
+            CASTOR_INTERNAL_ERROR
+        );
+        assert_eq!(
+            infer::castor_infer_part_parallax_layer(poisoned, 0, source.as_ptr(), source.len(), 16, 16),
+            CASTOR_INTERNAL_ERROR
+        );
+        assert_eq!(
+            infer::castor_infer_part_parallax_output_info(poisoned, &mut has, rect.as_mut_ptr()),
+            CASTOR_INTERNAL_ERROR
+        );
+        assert_eq!(
+            infer::castor_infer_part_parallax_take_output(poisoned, out.as_mut_ptr(), out.len()),
+            CASTOR_INTERNAL_ERROR
+        );
+        assert_eq!(
+            infer::castor_infer_part_parallax_depth(poisoned, 0, points.as_ptr(), 1, 1.0, z.as_mut_ptr(), w.as_mut_ptr()),
+            CASTOR_INTERNAL_ERROR
+        );
+        assert_eq!(
+            infer::castor_infer_part_parallax_exposed_leg_cover(poisoned, points.as_ptr(), 1, cover.as_mut_ptr()),
             CASTOR_INTERNAL_ERROR
         );
         assert_eq!(infer::castor_infer_work_destroy(poisoned), ());

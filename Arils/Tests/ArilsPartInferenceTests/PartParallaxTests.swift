@@ -8,7 +8,7 @@ import Testing
 /// A small character drawn from parts: back hair behind the head, a face whose
 /// skin goes on under the fringe, a fringe, a neck and a shirt. The canvas is
 /// the picture itself. `dressed` adds legs, a skirt wider than them and two arms.
-private struct Drawn {
+struct Drawn {
     static let width = 96, height = 128
     let order: [String]
     let colours: [String: (UInt8, UInt8, UInt8)]
@@ -96,7 +96,7 @@ private struct Drawn {
     }
 }
 
-private extension PartModelDescription {
+extension PartModelDescription {
     /// The lab's draw order (`layers.DRAW_ORDER`).
     static let defaultDrawOrderForTests = [
         "wings", "back hair", "tail", "legwear", "footwear", "bottomwear", "topwear", "neck", "neckwear", "handwear",
@@ -600,4 +600,42 @@ private func onAGreenWall() -> (picture: Bitmap, mask: FloatPlane, layout: FaceL
     // A picture with real transparency is used as it is.
     #expect(RigLayerBuilder.build(source: picture, analysisMask: mask, extractionMask: mask,
                                   layout: layout, maskIsAuthoritative: true).cleanedSource == nil)
+}
+
+@Test func hiddenColoursSkipBoundaryAt095IsExact() {
+    // Two 8x8 layers: back is red on the left, green on the right; the front
+    // is blue over the right half with alpha 12 or 13. The hidden fraction of
+    // the back layer is 1 - alpha/255: 0.95294 (> 0.95: hidden pass skipped)
+    // or 0.94902 (< 0.95: hidden colours spread from the shown half).
+    func boundary(alpha: UInt8) -> (back: [UInt8], front: [UInt8]) {
+        let w = 8, h = 8
+        var back = [UInt8](repeating: 0, count: w * h * 4)
+        var front = back
+        for y in 0..<h {
+            for x in 0..<w {
+                let i = (y * w + x) * 4
+                back[i + 3] = 255
+                if x < 4 {
+                    back[i] = 255
+                } else {
+                    back[i + 1] = 255
+                    front[i + 2] = 255
+                    front[i + 3] = alpha
+                }
+            }
+        }
+        return (back, front)
+    }
+    let aboveLayers = boundary(alpha: 12)
+    let above = CanvasPlanes.hiddenColoursFromShown([aboveLayers.back, aboveLayers.front], width: 8, height: 8)
+    #expect(above[0] == aboveLayers.back, "through 0.95294 must skip the hidden pass")
+    #expect(above[1] == aboveLayers.front)
+    let belowLayers = boundary(alpha: 13)
+    let below = CanvasPlanes.hiddenColoursFromShown([belowLayers.back, belowLayers.front], width: 8, height: 8)
+    // At x=4,y=0 the hidden green (0,255,0) becomes (5,250,0) from the shown red.
+    let hidden = 4 * 4
+    #expect(Array(below[0][hidden..<(hidden + 4)]) == [5, 250, 0, 255])
+    #expect(below[0] != belowLayers.back, "through 0.94902 must run the hidden pass")
+    #expect(below[0][0] == 255, "shown pixels keep their colour")
+    #expect(below[1] == belowLayers.front, "the front layer is untouched")
 }

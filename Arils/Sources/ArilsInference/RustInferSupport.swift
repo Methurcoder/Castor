@@ -18,9 +18,24 @@ public enum RustInferTestHooks {
     private static let prefix = "castor.infer.hook."
 
     private static func key(_ module: CoreModule) -> String { prefix + module.rawValue }
+    private static func countKey(_ module: CoreModule) -> String { prefix + "count." + module.rawValue }
 
     public static func failNext(_ module: CoreModule, after passes: Int = 0) {
         Thread.current.threadDictionary[key(module)] = max(0, passes)
+    }
+
+    /// Test-only hand-off counter: while counting is active, every
+    /// `rustInferShouldFail` hand-off for `module` increments the count.
+    public static func startCounting(_ module: CoreModule) {
+        Thread.current.threadDictionary[countKey(module)] = 0
+    }
+
+    public static func stopCounting(_ module: CoreModule) {
+        Thread.current.threadDictionary.removeObject(forKey: countKey(module))
+    }
+
+    public static func handoffCount(_ module: CoreModule) -> Int {
+        Thread.current.threadDictionary[countKey(module)] as? Int ?? 0
     }
 
     private static func take(_ key: String) -> Bool {
@@ -34,7 +49,14 @@ public enum RustInferTestHooks {
         return true
     }
 
-    public static func consumeFailure(_ module: CoreModule) -> Bool { take(key(module)) }
+    public static func consumeFailure(_ module: CoreModule) -> Bool {
+        let dictionary = Thread.current.threadDictionary
+        let countingKey = countKey(module)
+        if let count = dictionary[countingKey] as? Int {
+            dictionary[countingKey] = count + 1
+        }
+        return take(key(module))
+    }
 }
 #endif
 

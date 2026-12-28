@@ -16,8 +16,11 @@ use castor_infer::face::{self, FaceError};
 use castor_infer::limits::{self, LimitError};
 use castor_infer::part::{self, PartError, PartMapping};
 use castor_infer::part_depth::{self, DepthError};
+use castor_infer::part_parallax::{self, ParallaxError};
 use castor_infer::part_repair;
 use castor_infer::segmentation::{self, Letterbox};
+use castor_rig::depth::{HeadProfile, Plan as HeadPlan};
+use castor_rig::image::Rect;
 
 use crate::{
     FfiHandle, CASTOR_INTERNAL_ERROR, CASTOR_INVALID_ARGUMENT, CASTOR_INVALID_STATE, CASTOR_OK,
@@ -140,6 +143,69 @@ pub struct CastorInferDepthDescription {
 }
 
 #[repr(C)]
+pub struct CastorInferParallaxParts {
+    pub width: u32,
+    pub height: u32,
+    pub mapping: CastorInferPartMapping,
+    pub tags: *const u8,
+    pub tags_length: usize,
+    pub tag_count: u32,
+    pub layers: *const *const u8,
+    pub layer_lengths: *const usize,
+    pub layer_count: usize,
+    pub draw_order: *const u8,
+    pub draw_order_length: usize,
+    pub draw_order_count: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct CastorInferParallaxFrame {
+    pub width: u32,
+    pub height: u32,
+    pub offset_x: i64,
+    pub offset_y: i64,
+    pub fitted_width: u32,
+    pub fitted_height: u32,
+    pub canvas_width: u32,
+    pub canvas_height: u32,
+}
+
+#[repr(C)]
+pub struct CastorInferParallaxDepth {
+    pub tags: *const u8,
+    pub tags_length: usize,
+    pub tag_count: u32,
+    pub means: *const f32,
+    pub means_length: usize,
+    pub has_frame: u32,
+    pub has_planes: u32,
+    pub frame: CastorInferParallaxFrame,
+    pub planes: *const *const f32,
+    pub plane_lengths: *const usize,
+    pub plane_count: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct CastorInferRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct CastorInferParallaxOwnership {
+    pub has_ownership: u32,
+    pub head: CastorInferRect,
+    pub eye_left: CastorInferRect,
+    pub eye_right: CastorInferRect,
+    pub mouth: CastorInferRect,
+}
+
+#[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct CastorInferPartInfo {
     pub canvas_width: u32,
@@ -175,6 +241,7 @@ enum WorkState {
     Face(face::FaceSession),
     Part(part::PartSession),
     PartDepth(part_depth::DepthSession),
+    PartParallax(part_parallax::ParallaxSession),
     Finished,
 }
 
@@ -227,6 +294,20 @@ impl WorkState {
     fn depth(&mut self) -> Option<&mut part_depth::DepthSession> {
         match self {
             WorkState::PartDepth(session) => Some(session),
+            _ => None,
+        }
+    }
+
+    fn parallax(&self) -> Option<&part_parallax::ParallaxSession> {
+        match self {
+            WorkState::PartParallax(session) => Some(session),
+            _ => None,
+        }
+    }
+
+    fn parallax_mut(&mut self) -> Option<&mut part_parallax::ParallaxSession> {
+        match self {
+            WorkState::PartParallax(session) => Some(session),
             _ => None,
         }
     }
@@ -285,6 +366,14 @@ fn depth_status(error: DepthError) -> i32 {
         DepthError::InvalidArgument => CASTOR_INVALID_ARGUMENT,
         DepthError::InvalidState => CASTOR_INVALID_STATE,
         DepthError::Allocation => CASTOR_INTERNAL_ERROR,
+    }
+}
+
+fn parallax_status(error: ParallaxError) -> i32 {
+    match error {
+        ParallaxError::InvalidArgument => CASTOR_INVALID_ARGUMENT,
+        ParallaxError::InvalidState => CASTOR_INVALID_STATE,
+        ParallaxError::Allocation => CASTOR_INTERNAL_ERROR,
     }
 }
 
@@ -1798,5 +1887,686 @@ crate::castor_ffi! {
             }
             Err(error) => depth_status(error),
         }
+    }
+}
+
+crate::castor_ffi! {
+    /// `PartParallax.apply`: builds the canvas planes once from borrowed part
+    /// layers and depth data. `parts.layers` points to `tag_count` straight
+    /// RGBA8 canvas layers (each `width * height * 4` bytes); the pointers are
+    /// only read during this call and never retained. `depth.means` holds one
+    /// resolved mean per depth tag (missing tags use 0.6); when `has_planes`
+    /// is nonzero, `has_frame` must be nonzero and `planes` must hold one
+    /// finite `frame.width * frame.height` plane per depth tag.
+    /// `ownership` may be NULL; otherwise `has_ownership` nonzero supplies
+    /// the head profile rectangles. Returns 0 on success, 1 on invalid
+    /// arguments/limits, 2 in the wrong state, 3 on allocation failure.
+    fn castor_infer_part_parallax_begin(
+        work: *mut CastorInferWork,
+        parts: *const CastorInferParallaxParts,
+        depth: *const CastorInferParallaxDepth,
+        ownership: *const CastorInferParallaxOwnership,
+    ) handle(work) -> i32 {
+        if work.is_null() || parts.is_null() || depth.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let work = unsafe { &mut *work };
+        if !matches!(work.state, WorkState::Empty) {
+            return CASTOR_INVALID_STATE;
+        }
+        let parts = unsafe { &*parts };
+        let depth = unsafe { &*depth };
+        let width = parts.width as usize;
+        let height = parts.height as usize;
+        if width == 0 || height == 0 {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let canvas_bytes = match limits::check_rgba_bytes(width, height) {
+            Ok(bytes) => bytes,
+            Err(error) => return status_for(error),
+        };
+        let tags = match tag_list(parts.tags, parts.tags_length, parts.tag_count) {
+            Ok(tags) => tags,
+            Err(error) => return status_for(error),
+        };
+        let layer_count = parts.layer_count;
+        if layer_count != tags.len() || layer_count > limits::MAX_PARTS {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let draw_order = match tag_list(parts.draw_order, parts.draw_order_length, parts.draw_order_count) {
+            Ok(order) => order,
+            Err(error) => return status_for(error),
+        };
+        let mut layer_refs: Vec<&[u8]> = Vec::new();
+        if let Err(error) = limits::reserve_exact(&mut layer_refs, layer_count) {
+            return status_for(error);
+        }
+        if layer_count > 0 {
+            if parts.layers.is_null() || parts.layer_lengths.is_null() {
+                return CASTOR_INVALID_ARGUMENT;
+            }
+            let raw_layers = unsafe { slice::from_raw_parts(parts.layers, layer_count) };
+            let raw_lengths = unsafe { slice::from_raw_parts(parts.layer_lengths, layer_count) };
+            for index in 0..layer_count {
+                if raw_layers[index].is_null() || raw_lengths[index] != canvas_bytes {
+                    return CASTOR_INVALID_ARGUMENT;
+                }
+                layer_refs.push(unsafe { slice::from_raw_parts(raw_layers[index], canvas_bytes) });
+            }
+        }
+        let mapping = PartMapping {
+            source_width: parts.mapping.source_width,
+            source_height: parts.mapping.source_height,
+            crop_x: parts.mapping.crop_x,
+            crop_y: parts.mapping.crop_y,
+            pad_x: parts.mapping.pad_x,
+            pad_y: parts.mapping.pad_y,
+            padded_width: parts.mapping.padded_width,
+            padded_height: parts.mapping.padded_height,
+            canvas_width: parts.mapping.canvas_width,
+            canvas_height: parts.mapping.canvas_height,
+        };
+        let depth_tags = match tag_list(depth.tags, depth.tags_length, depth.tag_count) {
+            Ok(tags) => tags,
+            Err(error) => return status_for(error),
+        };
+        if depth.means_length != depth_tags.len() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let means: &[f32] = if depth_tags.is_empty() {
+            &[]
+        } else {
+            if depth.means.is_null() {
+                return CASTOR_INVALID_ARGUMENT;
+            }
+            unsafe { slice::from_raw_parts(depth.means, depth_tags.len()) }
+        };
+        let mut frame: Option<part_parallax::DepthFrame> = None;
+        let mut plane_refs: Option<Vec<&[f32]>> = None;
+        if depth.has_planes != 0 {
+            if depth.has_frame == 0 || depth.plane_count != depth_tags.len()
+                || depth.plane_count > limits::MAX_PARTS
+            {
+                return CASTOR_INVALID_ARGUMENT;
+            }
+            let raw = &depth.frame;
+            let candidate = part_parallax::DepthFrame {
+                width: raw.width as usize,
+                height: raw.height as usize,
+                offset_x: raw.offset_x,
+                offset_y: raw.offset_y,
+                fitted_width: raw.fitted_width as usize,
+                fitted_height: raw.fitted_height as usize,
+                canvas_width: raw.canvas_width as usize,
+                canvas_height: raw.canvas_height as usize,
+            };
+            let frame_pixels = match limits::check_image_dimensions(candidate.width, candidate.height) {
+                Ok(pixels) => pixels,
+                Err(error) => return status_for(error),
+            };
+            let mut refs: Vec<&[f32]> = Vec::new();
+            if let Err(error) = limits::reserve_exact(&mut refs, depth.plane_count) {
+                return status_for(error);
+            }
+            if depth.plane_count > 0 {
+                if depth.planes.is_null() || depth.plane_lengths.is_null() {
+                    return CASTOR_INVALID_ARGUMENT;
+                }
+                let raw_planes = unsafe { slice::from_raw_parts(depth.planes, depth.plane_count) };
+                let raw_lengths =
+                    unsafe { slice::from_raw_parts(depth.plane_lengths, depth.plane_count) };
+                for index in 0..depth.plane_count {
+                    if raw_planes[index].is_null() || raw_lengths[index] != frame_pixels {
+                        return CASTOR_INVALID_ARGUMENT;
+                    }
+                    refs.push(unsafe { slice::from_raw_parts(raw_planes[index], frame_pixels) });
+                }
+            }
+            frame = Some(candidate);
+            plane_refs = Some(refs);
+        }
+        let mut profile: Option<HeadProfile> = None;
+        if !ownership.is_null() {
+            let ownership = unsafe { &*ownership };
+            if ownership.has_ownership != 0 {
+                for value in [
+                    ownership.head.x,
+                    ownership.head.y,
+                    ownership.head.width,
+                    ownership.head.height,
+                    ownership.eye_left.x,
+                    ownership.eye_left.y,
+                    ownership.eye_left.width,
+                    ownership.eye_left.height,
+                    ownership.eye_right.x,
+                    ownership.eye_right.y,
+                    ownership.eye_right.width,
+                    ownership.eye_right.height,
+                    ownership.mouth.x,
+                    ownership.mouth.y,
+                    ownership.mouth.width,
+                    ownership.mouth.height,
+                ] {
+                    if !value.is_finite() {
+                        return CASTOR_INVALID_ARGUMENT;
+                    }
+                }
+                let rect = |r: CastorInferRect| Rect { x: r.x, y: r.y, w: r.width, h: r.height };
+                let plan = HeadPlan {
+                    head: rect(ownership.head),
+                    eye_left: rect(ownership.eye_left),
+                    eye_right: rect(ownership.eye_right),
+                    mouth: rect(ownership.mouth),
+                };
+                profile = Some(HeadProfile::new(&plan));
+            }
+        }
+        let depth_source = part_parallax::DepthSource {
+            tags: &depth_tags,
+            means,
+            frame,
+            planes: plane_refs.as_deref(),
+        };
+        match part_parallax::build_canvas(
+            width,
+            height,
+            &mapping,
+            &tags,
+            &layer_refs,
+            &draw_order,
+            &depth_source,
+        ) {
+            Ok(canvas) => {
+                work.state = WorkState::PartParallax(part_parallax::ParallaxSession::new(canvas, profile));
+                CASTOR_OK
+            }
+            Err(error) => parallax_status(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// Computes `CanvasPlanes.layer(group)` at full resolution from the
+    /// borrowed `source` bitmap and stores the optional result as the
+    /// session's pending output. `group`: 0 front hair, 1 back hair, 2
+    /// eyebrow, 3 none (nil). Returns 0 on success (nil is a success), 1 on
+    /// invalid arguments/limits, 2 in the wrong state, 3 on allocation
+    /// failure.
+    fn castor_infer_part_parallax_layer(
+        work: *mut CastorInferWork,
+        group: u32,
+        source: *const u8,
+        source_length: usize,
+        source_width: u32,
+        source_height: u32,
+    ) handle(work) -> i32 {
+        if work.is_null() || source.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let group = match part_parallax::Group::from_u32(group) {
+            Ok(group) => group,
+            Err(error) => return parallax_status(error),
+        };
+        let work = unsafe { &mut *work };
+        let Some(session) = work.state.parallax_mut() else {
+            return CASTOR_INVALID_STATE;
+        };
+        let source_slice = unsafe { slice::from_raw_parts(source, source_length) };
+        let source_view = match part_parallax::BitmapView::new(
+            source_slice,
+            source_width as usize,
+            source_height as usize,
+        ) {
+            Ok(view) => view,
+            Err(error) => return parallax_status(error),
+        };
+        let result = session.canvas.layer(group, &source_view);
+        match result {
+            Ok(output) => {
+                session.pending = output;
+                CASTOR_OK
+            }
+            Err(error) => parallax_status(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// Computes `CanvasPlanes.pulledLayer(tag, ...)` from borrowed source and
+    /// body bitmaps and stores the optional result as pending output.
+    /// `has_x_range` nonzero keeps picture columns in `[x_range_lower,
+    /// x_range_upper]`. Returns 0 on success (nil is a success), 1 on invalid
+    /// arguments/limits, 2 in the wrong state, 3 on allocation failure.
+    fn castor_infer_part_parallax_pulled_layer(
+        work: *mut CastorInferWork,
+        tag: *const c_char,
+        source: *const u8,
+        source_length: usize,
+        source_width: u32,
+        source_height: u32,
+        body: *const u8,
+        body_length: usize,
+        body_width: u32,
+        body_height: u32,
+        body_origin_x: i64,
+        body_origin_y: i64,
+        has_x_range: u8,
+        x_range_lower: f32,
+        x_range_upper: f32,
+        minimum_area_divisor: f32,
+    ) handle(work) -> i32 {
+        if work.is_null() || tag.is_null() || source.is_null() || body.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let tag = match c_string(tag) {
+            Ok(tag) => tag,
+            Err(error) => return status_for(error),
+        };
+        let work = unsafe { &mut *work };
+        let Some(session) = work.state.parallax_mut() else {
+            return CASTOR_INVALID_STATE;
+        };
+        let source_slice = unsafe { slice::from_raw_parts(source, source_length) };
+        let source_view = match part_parallax::BitmapView::new(
+            source_slice,
+            source_width as usize,
+            source_height as usize,
+        ) {
+            Ok(view) => view,
+            Err(error) => return parallax_status(error),
+        };
+        let body_slice = unsafe { slice::from_raw_parts(body, body_length) };
+        let body_view = match part_parallax::BitmapView::new(
+            body_slice,
+            body_width as usize,
+            body_height as usize,
+        ) {
+            Ok(view) => view,
+            Err(error) => return parallax_status(error),
+        };
+        let x_range = if has_x_range != 0 {
+            Some((x_range_lower, x_range_upper))
+        } else {
+            None
+        };
+        let result = session.canvas.pulled_layer(
+            &tag,
+            &source_view,
+            &body_view,
+            body_origin_x,
+            body_origin_y,
+            x_range,
+            minimum_area_divisor,
+        );
+        match result {
+            Ok(output) => {
+                session.pending = output;
+                CASTOR_OK
+            }
+            Err(error) => parallax_status(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// Reports the pending layer output: `out_has` becomes 1 and `out_rect`
+    /// receives `x, y, width, height` when there is one, otherwise `out_has`
+    /// becomes 0. Returns 0 on success, 1 on invalid arguments, 2 in the
+    /// wrong state.
+    fn castor_infer_part_parallax_output_info(
+        work: *const CastorInferWork,
+        out_has: *mut u32,
+        out_rect: *mut i64,
+    ) handle(work) -> i32 {
+        if work.is_null() || out_has.is_null() || out_rect.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let work = unsafe { &*work };
+        let Some(session) = work.state.parallax() else {
+            return CASTOR_INVALID_STATE;
+        };
+        match &session.pending {
+            Some(output) => {
+                unsafe {
+                    *out_has = 1;
+                    *out_rect = output.x;
+                    *out_rect.add(1) = output.y;
+                    *out_rect.add(2) = output.bitmap.width as i64;
+                    *out_rect.add(3) = output.bitmap.height as i64;
+                }
+            }
+            None => unsafe {
+                *out_has = 0;
+            },
+        }
+        CASTOR_OK
+    }
+}
+
+crate::castor_ffi! {
+    /// Copies the pending layer output's premultiplied RGBA8 pixels into
+    /// `out_pixels` and clears the pending output. Returns 0 on success, 1 on
+    /// wrong length/arguments, 2 when no output is pending or in the wrong
+    /// state.
+    fn castor_infer_part_parallax_take_output(
+        work: *mut CastorInferWork,
+        out_pixels: *mut u8,
+        out_pixels_length: usize,
+    ) handle(work) -> i32 {
+        if work.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let work = unsafe { &mut *work };
+        let Some(session) = work.state.parallax_mut() else {
+            return CASTOR_INVALID_STATE;
+        };
+        let Some(output) = &session.pending else {
+            return CASTOR_INVALID_STATE;
+        };
+        if out_pixels.is_null() || out_pixels_length != output.bitmap.pixels.len() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        unsafe {
+            ptr::copy_nonoverlapping(
+                output.bitmap.pixels.as_ptr(),
+                out_pixels,
+                out_pixels_length,
+            );
+        }
+        session.pending = None;
+        CASTOR_OK
+    }
+}
+
+crate::castor_ffi! {
+    /// `CanvasPlanes.removingHair` written directly into `out_pixels` (same
+    /// `texture_width * texture_height * 4` bytes as the borrowed premultiplied
+    /// texture). `kind`: 0 head, 1 body (uses the ownership profile from
+    /// `begin`), 2 all. Returns 0 on success, 1 on invalid
+    /// arguments/limits, 2 in the wrong state, 3 on allocation failure;
+    /// `out_pixels` is untouched when validation fails.
+    fn castor_infer_part_parallax_removing_hair(
+        work: *mut CastorInferWork,
+        texture: *const u8,
+        texture_length: usize,
+        texture_width: u32,
+        texture_height: u32,
+        origin_x: i64,
+        origin_y: i64,
+        source: *const u8,
+        source_length: usize,
+        source_width: u32,
+        source_height: u32,
+        kind: u32,
+        removing_front: u8,
+        removing_back: u8,
+        removing_eyebrow: u8,
+        out_pixels: *mut u8,
+        out_pixels_length: usize,
+    ) handle(work) -> i32 {
+        if work.is_null() || texture.is_null() || source.is_null() || out_pixels.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let kind = match part_parallax::Replacement::from_u32(kind) {
+            Ok(kind) => kind,
+            Err(error) => return parallax_status(error),
+        };
+        let work = unsafe { &mut *work };
+        let Some(session) = work.state.parallax_mut() else {
+            return CASTOR_INVALID_STATE;
+        };
+        let texture_slice = unsafe { slice::from_raw_parts(texture, texture_length) };
+        let texture_view = match part_parallax::BitmapView::new(
+            texture_slice,
+            texture_width as usize,
+            texture_height as usize,
+        ) {
+            Ok(view) => view,
+            Err(error) => return parallax_status(error),
+        };
+        let source_slice = unsafe { slice::from_raw_parts(source, source_length) };
+        let source_view = match part_parallax::BitmapView::new(
+            source_slice,
+            source_width as usize,
+            source_height as usize,
+        ) {
+            Ok(view) => view,
+            Err(error) => return parallax_status(error),
+        };
+        if out_pixels_length != texture_view.pixels.len() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let out = unsafe { slice::from_raw_parts_mut(out_pixels, out_pixels_length) };
+        match session.canvas.removing_hair_into(
+            &texture_view,
+            origin_x,
+            origin_y,
+            &source_view,
+            kind,
+            removing_front != 0,
+            removing_back != 0,
+            removing_eyebrow != 0,
+            session.ownership.as_ref(),
+            out,
+        ) {
+            Ok(()) => CASTOR_OK,
+            Err(error) => parallax_status(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// `CanvasPlanes.removingPulled` written directly into `out_pixels`
+    /// (same size as the borrowed premultiplied texture). `tags` is a
+    /// NUL-separated list of `tag_count` pulled tag names; Rust always
+    /// processes them in `PartParallax.pulledTags` order. Returns 0 on
+    /// success, 1 on invalid arguments/limits, 2 in the wrong state, 3 on
+    /// allocation failure; `out_pixels` is untouched when validation fails.
+    fn castor_infer_part_parallax_removing_pulled(
+        work: *mut CastorInferWork,
+        texture: *const u8,
+        texture_length: usize,
+        texture_width: u32,
+        texture_height: u32,
+        origin_x: i64,
+        origin_y: i64,
+        source: *const u8,
+        source_length: usize,
+        source_width: u32,
+        source_height: u32,
+        tags: *const u8,
+        tags_length: usize,
+        tag_count: u32,
+        out_pixels: *mut u8,
+        out_pixels_length: usize,
+    ) handle(work) -> i32 {
+        if work.is_null() || texture.is_null() || source.is_null() || out_pixels.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let tag_list = match tag_list(tags, tags_length, tag_count) {
+            Ok(tags) => tags,
+            Err(error) => return status_for(error),
+        };
+        let mask = match part_parallax::pulled_tag_mask(&tag_list) {
+            Ok(mask) => mask,
+            Err(error) => return parallax_status(error),
+        };
+        let work = unsafe { &mut *work };
+        let Some(session) = work.state.parallax_mut() else {
+            return CASTOR_INVALID_STATE;
+        };
+        let texture_slice = unsafe { slice::from_raw_parts(texture, texture_length) };
+        let texture_view = match part_parallax::BitmapView::new(
+            texture_slice,
+            texture_width as usize,
+            texture_height as usize,
+        ) {
+            Ok(view) => view,
+            Err(error) => return parallax_status(error),
+        };
+        let source_slice = unsafe { slice::from_raw_parts(source, source_length) };
+        let source_view = match part_parallax::BitmapView::new(
+            source_slice,
+            source_width as usize,
+            source_height as usize,
+        ) {
+            Ok(view) => view,
+            Err(error) => return parallax_status(error),
+        };
+        if out_pixels_length != texture_view.pixels.len() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let out = unsafe { slice::from_raw_parts_mut(out_pixels, out_pixels_length) };
+        match session.canvas.removing_pulled_into(
+            &texture_view,
+            mask,
+            origin_x,
+            origin_y,
+            &source_view,
+            out,
+        ) {
+            Ok(()) => CASTOR_OK,
+            Err(error) => parallax_status(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// `CanvasPlanes.limitingPulledVisibility(tag, toPictureXRanges:)`:
+    /// restricts the session's stored pulled visibility for `tag` to canvas
+    /// columns mapping into the `range_count` inclusive `[lower, upper]`
+    /// ranges (interleaved float pairs). Empty ranges or an absent tag is a
+    /// no-op. Returns 0 on success, 1 on invalid arguments/limits, 2 in the
+    /// wrong state, 3 on allocation failure.
+    fn castor_infer_part_parallax_limiting_pulled_visibility(
+        work: *mut CastorInferWork,
+        tag: *const c_char,
+        ranges: *const f32,
+        range_count: usize,
+    ) handle(work) -> i32 {
+        if work.is_null() || tag.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let tag = match c_string(tag) {
+            Ok(tag) => tag,
+            Err(error) => return status_for(error),
+        };
+        let work = unsafe { &mut *work };
+        let Some(session) = work.state.parallax_mut() else {
+            return CASTOR_INVALID_STATE;
+        };
+        if range_count > limits::MAX_PARALLAX_POINTS {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let value_count = match limits::checked_mul(range_count, 2) {
+            Ok(count) => count,
+            Err(error) => return status_for(error),
+        };
+        let values: Vec<f32> = if range_count == 0 {
+            Vec::new()
+        } else {
+            if ranges.is_null() {
+                return CASTOR_INVALID_ARGUMENT;
+            }
+            let slice = unsafe { slice::from_raw_parts(ranges, value_count) };
+            let mut copy = Vec::new();
+            if let Err(error) = limits::reserve_exact(&mut copy, value_count) {
+                return status_for(error);
+            }
+            copy.extend_from_slice(slice);
+            copy
+        };
+        let parsed = match part_parallax::parse_ranges(&values) {
+            Ok(ranges) => ranges,
+            Err(error) => return parallax_status(error),
+        };
+        match session.canvas.limiting_pulled_visibility(&tag, &parsed) {
+            Ok(()) => CASTOR_OK,
+            Err(error) => parallax_status(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// One batched `CanvasPlanes.depth` call for `point_count` picture points
+    /// (interleaved x, y floats). Writes the depth and motion weight of every
+    /// point into `out_z` and `out_weight`. Returns 0 on success, 1 on
+    /// invalid arguments/limits or non-finite input, 2 in the wrong state, 3
+    /// on allocation failure.
+    fn castor_infer_part_parallax_depth(
+        work: *const CastorInferWork,
+        group: u32,
+        points: *const f32,
+        point_count: usize,
+        reach: f32,
+        out_z: *mut f32,
+        out_weight: *mut f32,
+    ) handle(work) -> i32 {
+        if work.is_null() || !reach.is_finite() || point_count > limits::MAX_PARALLAX_POINTS {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let group = match part_parallax::Group::from_u32(group) {
+            Ok(group) => group,
+            Err(error) => return parallax_status(error),
+        };
+        let work = unsafe { &*work };
+        let Some(session) = work.state.parallax() else {
+            return CASTOR_INVALID_STATE;
+        };
+        if point_count == 0 {
+            return CASTOR_OK;
+        }
+        if points.is_null() || out_z.is_null() || out_weight.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let value_count = match limits::checked_mul(point_count, 2) {
+            Ok(count) => count,
+            Err(error) => return status_for(error),
+        };
+        let point_slice = unsafe { slice::from_raw_parts(points, value_count) };
+        let z_slice = unsafe { slice::from_raw_parts_mut(out_z, point_count) };
+        let weight_slice = unsafe { slice::from_raw_parts_mut(out_weight, point_count) };
+        match session.canvas.depth_batch(group, point_slice, reach, z_slice, weight_slice) {
+            Ok(()) => CASTOR_OK,
+            Err(error) => parallax_status(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// One batched `CanvasPlanes.exposedLegCover` call for `point_count`
+    /// picture points (interleaved x, y floats), writing one cover value per
+    /// point. Returns 0 on success, 1 on invalid arguments/limits or
+    /// non-finite input, 2 in the wrong state, 3 on allocation failure.
+    fn castor_infer_part_parallax_exposed_leg_cover(
+        work: *const CastorInferWork,
+        points: *const f32,
+        point_count: usize,
+        out_cover: *mut f32,
+    ) handle(work) -> i32 {
+        if work.is_null() || point_count > limits::MAX_PARALLAX_POINTS {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let work = unsafe { &*work };
+        let Some(session) = work.state.parallax() else {
+            return CASTOR_INVALID_STATE;
+        };
+        if point_count == 0 {
+            return CASTOR_OK;
+        }
+        if points.is_null() || out_cover.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let value_count = match limits::checked_mul(point_count, 2) {
+            Ok(count) => count,
+            Err(error) => return status_for(error),
+        };
+        let point_slice = unsafe { slice::from_raw_parts(points, value_count) };
+        let result = match session.canvas.exposed_leg_cover_batch(point_slice) {
+            Ok(values) => values,
+            Err(error) => return parallax_status(error),
+        };
+        unsafe { ptr::copy_nonoverlapping(result.as_ptr(), out_cover, point_count) };
+        CASTOR_OK
     }
 }

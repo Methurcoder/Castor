@@ -20,6 +20,19 @@ import simd
 ///   fringe moves with the turn, the back hair against it. The body keeps the
 ///   standard motion: in the app it turns after the head, on a spring of its
 ///   own, and a shift tied to the head would split it from that turn.
+protocol ParallaxCanvasOps {
+    func layer(_ group: PartParallax.Group, source: Bitmap) throws -> (CGRect, Bitmap)?
+    func pulledLayer(_ tag: String, source: Bitmap, body: Bitmap, bodyOrigin: (x: Int, y: Int),
+                     xRange: ClosedRange<Float>?, minimumAreaDivisor: Float) throws -> (CGRect, Bitmap)?
+    func removingHair(_ texture: Bitmap, origin: (x: Int, y: Int), source: Bitmap,
+                      kind: PartParallax.Replacement, ownership: HeadRegionProfile?,
+                      removingFront: Bool, removingBack: Bool, removingEyebrow: Bool) throws -> Bitmap
+    mutating func limitPulledVisibility(_ tag: String, to ranges: [ClosedRange<Float>]) throws
+    func removingPulled(_ texture: Bitmap, tags: Set<String>, origin: (x: Int, y: Int), source: Bitmap) throws -> Bitmap
+    func depthBatch(_ group: PartParallax.Group, sourcePoints: [SIMD2<Float>], reach: Float) throws -> (z: [Float], weight: [Float])
+    func exposedLegCoverBatch(at points: [SIMD2<Float>]) throws -> [Float]
+}
+
 public enum PartParallax {
     public static let hairFrontID = "hairFrontParts"
     public static let hairBackID = "hairBackParts"
@@ -85,20 +98,58 @@ public enum PartParallax {
     /// parts do not fit it (the standard build should then be kept).
     public static func apply(to build: RigLayerBuild, source: Bitmap, parts: PartLayers, depth: PartDepthMap,
                              drawOrder: [String], settings: Settings = Settings(),
+                             backend: CoreBackend = .automatic,
                              poseSweep: PoseSweepPlan = .seeThroughHead) -> (build: RigLayerBuild, summary: Summary)? {
+#if CASTOR_RUST_CORE
+        if backend.runsRust(.partParallax) {
+            do {
+                let result = try rustApply(to: build, source: source, parts: parts, depth: depth,
+                                           drawOrder: drawOrder, settings: settings, poseSweep: poseSweep)
+                RustCoreActivity.recordRust(.partParallax)
+                return result
+            } catch {
+                // RustInferFailure only; never let a Rust failure escape apply.
+                RustCoreActivity.recordFallback(.partParallax)
+            }
+        }
+#endif
+        return applyInSwift(to: build, source: source, parts: parts, depth: depth,
+                            drawOrder: drawOrder, settings: settings, poseSweep: poseSweep)
+    }
+
+    static func validInputs(to build: RigLayerBuild, source: Bitmap, parts: PartLayers)
+        -> (head: AvatarPart, bodyID: String)? {
         guard parts.mapping.sourceWidth == source.width, parts.mapping.sourceHeight == source.height,
               build.rig.imageWidth == source.width, build.rig.imageHeight == source.height,
               let head = build.rig.firstPart(ofKind: .head), let bodyID = head.parentID,
               build.rig.part(withID: bodyID) != nil, build.rig.part(withID: hairFrontID) == nil,
               build.rig.part(withID: hairBackID) == nil else { return nil }
-        let canvas = CanvasPlanes(parts: parts, drawOrder: drawOrder, depth: depth)
+        return (head, bodyID)
+    }
+
+    private static func applyInSwift(to build: RigLayerBuild, source: Bitmap, parts: PartLayers, depth: PartDepthMap,
+                                     drawOrder: [String], settings: Settings,
+                                     poseSweep: PoseSweepPlan) -> (build: RigLayerBuild, summary: Summary)? {
+        guard let inputs = validInputs(to: build, source: source, parts: parts) else { return nil }
+        var canvas = CanvasPlanes(parts: parts, drawOrder: drawOrder, depth: depth)
+        // CanvasPlanes operations do not throw; this cannot fail.
+        return try! applyBody(canvas: &canvas, to: build, source: source, parts: parts, depth: depth,
+                              drawOrder: drawOrder, settings: settings, poseSweep: poseSweep,
+                              head: inputs.head, bodyID: inputs.bodyID)
+    }
+
+    static func applyBody<C: ParallaxCanvasOps>(
+        canvas: inout C, to build: RigLayerBuild, source: Bitmap, parts: PartLayers, depth: PartDepthMap,
+        drawOrder: [String], settings: Settings, poseSweep: PoseSweepPlan,
+        head: AvatarPart, bodyID: String
+    ) throws -> (build: RigLayerBuild, summary: Summary)? {
         let pivot = depth.means["face"] ?? FixedPartDepth.defaults["face"] ?? 0.5
         // A hair group too small to become its own layer must stay on the
         // standard layers: removing it there without adding a layer would
         // erase the strands completely.
-        let eyebrowLayer = canvas.layer(.eyebrow, source: source)
-        let frontLayer = canvas.layer(.front, source: source)
-        let backLayer = canvas.layer(.back, source: source)
+        let eyebrowLayer = try canvas.layer(.eyebrow, source: source)
+        let frontLayer = try canvas.layer(.front, source: source)
+        let backLayer = try canvas.layer(.back, source: source)
 
         var layers = build.layers
         var rig = build.rig
@@ -109,10 +160,10 @@ public enum PartParallax {
         for part in rig.parts {
             guard let texture = layers[part.id], part.id != "mouthCavity" else { continue }
             let kind: Replacement = part.id == bodyID ? .body : part.id == head.id ? .head : .all
-            layers[part.id] = canvas.removingHair(texture, origin: origin(part.rect), source: source, kind: kind,
-                                                  ownership: kind == .body ? ownership : nil,
-                                                  removingFront: frontLayer != nil, removingBack: backLayer != nil,
-                                                  removingEyebrow: kind == .head && eyebrowLayer != nil)
+            layers[part.id] = try canvas.removingHair(texture, origin: origin(part.rect), source: source, kind: kind,
+                                                      ownership: kind == .body ? ownership : nil,
+                                                      removingFront: frontLayer != nil, removingBack: backLayer != nil,
+                                                      removingEyebrow: kind == .head && eyebrowLayer != nil)
         }
 
         // 2. The hair layers (and See-through eyebrow layer behind front hair).
@@ -174,8 +225,8 @@ public enum PartParallax {
         }
 
         // 3. Clothing & accessories the pointer can pull, cut from the body like the hair.
-        added += addPulledClothes(rig: &rig, layers: &layers, canvas: canvas, source: source,
-                                  bodyID: bodyID, head: head.rect)
+        added += try addPulledClothes(rig: &rig, layers: &layers, canvas: &canvas, source: source,
+                                      bodyID: bodyID, head: head.rect)
 
         // 4. The depth warp on the head turn: on the head and its layers, and on
         //    the back hair as far as it turns with the head.
@@ -205,8 +256,10 @@ public enum PartParallax {
             guard layers[part.id] != nil, isBack || onHead(part.id) else { continue }
             let group: Group = part.id == hairFrontID ? .front : isBack ? .back : part.id == eyebrowID ? .eyebrow : .rest
             let reach = cellReach(part)
-            let shifts = part.mesh.vertices.enumerated().map { i, vertex -> Float in
-                let (z, weight) = canvas.depth(group, sourcePoint: vertex, reach: reach)
+            let vertices = part.mesh.vertices
+            let sampled = try canvas.depthBatch(group, sourcePoints: vertices, reach: reach)
+            let shifts = vertices.indices.map { i -> Float in
+                let z = sampled.z[i], weight = sampled.weight[i]
                 let follow: Float = isBack ? (i < backFollow.count ? backFollow[i] : 0) : 1
                 return min(max(pivot - z, -settings.depthLimit), settings.depthLimit) * weight * follow * amplitude
             }
@@ -269,8 +322,10 @@ public enum PartParallax {
     /// The hem, arms, neckwear, wings, tail and dangling objects layers, their
     /// pull/sway/rotation bindings, and the body without them (backed by
     /// See-through's inpainted layers underneath).
-    static func addPulledClothes(rig: inout AvatarRig, layers: inout [String: Bitmap], canvas: CanvasPlanes,
-                                 source: Bitmap, bodyID: String, head: CGRect) -> [String] {
+    static func addPulledClothes<C: ParallaxCanvasOps>(
+        rig: inout AvatarRig, layers: inout [String: Bitmap], canvas: inout C,
+        source: Bitmap, bodyID: String, head: CGRect
+    ) throws -> [String] {
         guard let bodyIndex = rig.parts.firstIndex(where: { $0.id == bodyID }),
               let bodyTexture = layers[bodyID] else { return [] }
         let body = rig.parts[bodyIndex]
@@ -296,7 +351,7 @@ public enum PartParallax {
             added.append(part.id)
         }
 
-        if let (rect, texture) = canvas.pulledLayer("bottomwear", source: source, body: bodyTexture, bodyOrigin: origin(body.rect)) {
+        if let (rect, texture) = try canvas.pulledLayer("bottomwear", source: source, body: bodyTexture, bodyOrigin: origin(body.rect), xRange: nil, minimumAreaDivisor: 400) {
             let mesh = gridMesh(rect, columns: 24)
             let width = Float(rect.width), height = Float(max(1, rect.height))
             let spread = hemSpread * width
@@ -310,9 +365,10 @@ public enum PartParallax {
             // See-through paints the legs underneath on `body`, so opaque skirt
             // fabric over hidden thighs stays pullable. Only taper freedom where
             // legs actually show through a sheer skirt or leak past the hem.
-            let hang = mesh.vertices.map { vertex in
+            let exposedCover = try canvas.exposedLegCoverBatch(at: mesh.vertices)
+            let hang = mesh.vertices.enumerated().map { i, vertex in
                 let waistFree = Interpolation.smoothstep(waistRamp * 0.22, waistRamp, vertex.y - topY)
-                let exposedLegs = canvas.exposedLegCover(at: vertex)
+                let exposedLegs = exposedCover[i]
                 return waistFree * (1 - Interpolation.smoothstep(0.25, 0.65, exposedLegs))
             }
             ensureSway(SwayChannel(output: .hemSway, frequency: 0.85, dampingRatio: 0.24, headDrive: 0.85, breeze: 0.22))
@@ -335,7 +391,7 @@ public enum PartParallax {
         for (id, side, sway, angleParam) in [(armLeftID, Float(-1), ParameterID.armLeftSway, ParameterID.armLeftAngle),
                                              (armRightID, Float(1), ParameterID.armRightSway, ParameterID.armRightAngle)] {
             let range: ClosedRange<Float> = side < 0 ? -Float.infinity...centre : centre...Float.infinity
-            guard let (rect, texture) = canvas.pulledLayer("handwear", source: source, body: bodyTexture, bodyOrigin: origin(body.rect), xRange: range) else { continue }
+            guard let (rect, texture) = try canvas.pulledLayer("handwear", source: source, body: bodyTexture, bodyOrigin: origin(body.rect), xRange: range, minimumAreaDivisor: 400) else { continue }
             let mesh = gridMesh(rect, columns: 16)
             // Shoulder to hand using the actual opaque bounds inside the padded rect.
             let rows = max(2, texture.height / 12)
@@ -377,8 +433,8 @@ public enum PartParallax {
         }
 
         // Neckwear (collar ribbon, tie, scarf): hangs over See-through shirt/neck.
-        if let (rect, texture) = canvas.pulledLayer("neckwear", source: source, body: bodyTexture,
-                                                    bodyOrigin: origin(body.rect), minimumAreaDivisor: 1200) {
+        if let (rect, texture) = try canvas.pulledLayer("neckwear", source: source, body: bodyTexture,
+                                                    bodyOrigin: origin(body.rect), xRange: nil, minimumAreaDivisor: 1200) {
             let mesh = gridMesh(rect, columns: 12)
             let width = Float(rect.width), height = Float(max(1, rect.height))
             let free = mesh.vertices.map { Interpolation.smoothstep(0.05, 0.28, ($0.y - Float(rect.minY)) / height) }
@@ -397,8 +453,8 @@ public enum PartParallax {
         }
 
         // Wings behind back hair and body: gentle breathing motion + sway + pull.
-        if let (rect, texture) = canvas.pulledLayer("wings", source: source, body: bodyTexture,
-                                                    bodyOrigin: origin(body.rect), minimumAreaDivisor: 1000) {
+        if let (rect, texture) = try canvas.pulledLayer("wings", source: source, body: bodyTexture,
+                                                    bodyOrigin: origin(body.rect), xRange: nil, minimumAreaDivisor: 1000) {
             let mesh = gridMesh(rect, columns: 16)
             let width = Float(rect.width), height = Float(max(1, rect.height))
             let halfSpan = max(1, width * 0.5)
@@ -419,8 +475,8 @@ public enum PartParallax {
         }
 
         // Tail behind body: wag/sway + pull.
-        if let (rect, texture) = canvas.pulledLayer("tail", source: source, body: bodyTexture,
-                                                    bodyOrigin: origin(body.rect), minimumAreaDivisor: 1200) {
+        if let (rect, texture) = try canvas.pulledLayer("tail", source: source, body: bodyTexture,
+                                                    bodyOrigin: origin(body.rect), xRange: nil, minimumAreaDivisor: 1200) {
             let mesh = gridMesh(rect, columns: 12)
             let width = Float(rect.width), height = Float(max(1, rect.height))
             let base = SIMD2(Interpolation.clamp(centre, Float(rect.minX)...Float(rect.maxX)), Float(rect.minY))
@@ -441,8 +497,8 @@ public enum PartParallax {
         }
 
         // Dangling objects / charms / chains over the body: sway + pull.
-        if let (rect, texture) = canvas.pulledLayer("objects", source: source, body: bodyTexture,
-                                                    bodyOrigin: origin(body.rect), minimumAreaDivisor: 1200) {
+        if let (rect, texture) = try canvas.pulledLayer("objects", source: source, body: bodyTexture,
+                                                    bodyOrigin: origin(body.rect), xRange: nil, minimumAreaDivisor: 1200) {
             let mesh = gridMesh(rect, columns: 16)
             let width = Float(rect.width), height = Float(max(1, rect.height))
             let free = mesh.vertices.map { Interpolation.smoothstep(0.03, 0.20, ($0.y - Float(rect.minY)) / height) }
@@ -465,9 +521,9 @@ public enum PartParallax {
         // side was below the extraction threshold, its body pixels stay.
         var removalCanvas = canvas
         if cut.contains("handwear"), extractedArmRanges.count < 2 {
-            removalCanvas = canvas.limitingPulledVisibility("handwear", toPictureXRanges: extractedArmRanges)
+            try removalCanvas.limitPulledVisibility("handwear", to: extractedArmRanges)
         }
-        layers[bodyID] = removalCanvas.removingPulled(bodyTexture, tags: cut, origin: origin(body.rect), source: source)
+        layers[bodyID] = try removalCanvas.removingPulled(bodyTexture, tags: cut, origin: origin(body.rect), source: source)
         // An arm that moved to its own layer also leaves the body's arm strips.
         if cut.contains("handwear") {
             rig.parts[bodyIndex].deformations.removeAll {
@@ -522,7 +578,8 @@ public extension PartDecomposer {
                          height: source.height, keepsDepthInput: needsInput, isCancelled: isCancelled)
         let map = try (try? depth.estimate(parts)) ?? FixedPartDepth().estimate(parts)
         guard let result = PartParallax.apply(to: build, source: source, parts: parts, depth: map,
-                                              drawOrder: description.drawOrder, settings: settings) else { return nil }
+                                              drawOrder: description.drawOrder, settings: settings,
+                                              backend: backend) else { return nil }
         return (result.build, result.summary, map.source)
     }
 }
@@ -1264,6 +1321,29 @@ struct CanvasPlanes {
             }
         }
         return (CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0), texture)
+    }
+}
+
+extension CanvasPlanes: ParallaxCanvasOps {
+    mutating func limitPulledVisibility(_ tag: String, to ranges: [ClosedRange<Float>]) {
+        self = limitingPulledVisibility(tag, toPictureXRanges: ranges)
+    }
+
+    func depthBatch(_ group: PartParallax.Group, sourcePoints: [SIMD2<Float>], reach: Float) -> (z: [Float], weight: [Float]) {
+        var z: [Float] = []
+        var weight: [Float] = []
+        z.reserveCapacity(sourcePoints.count)
+        weight.reserveCapacity(sourcePoints.count)
+        for point in sourcePoints {
+            let sample = depth(group, sourcePoint: point, reach: reach)
+            z.append(sample.z)
+            weight.append(sample.weight)
+        }
+        return (z, weight)
+    }
+
+    func exposedLegCoverBatch(at points: [SIMD2<Float>]) -> [Float] {
+        points.map { exposedLegCover(at: $0) }
     }
 }
 
