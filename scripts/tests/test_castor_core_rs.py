@@ -554,6 +554,31 @@ class RustCoreContractTests(unittest.TestCase):
         header = (RUST_HEADERS / "castor_format.h").read_text(encoding="utf-8")
         self.assertIn("castor_format_json_validate", header)
 
+    def test_talk_compare_is_a_rust_only_developer_tool(self):
+        desktop = DESKTOP_MANIFEST.read_text(encoding="utf-8")
+        self.assertRegex(desktop, r'(?s)rustCoreEnabled \? \[.*?\.executable\(name: "talk-compare", targets: \["TalkCompare"\]\).*?\] : \[\]')
+        self.assertRegex(
+            desktop,
+            r'(?s)rustCoreEnabled \? \[.*?\.executableTarget\(name: "TalkCompare", '
+            r'dependencies: \["PetRuntime", \.product\(name: "ArilsPortable", package: "Arils"\), '
+            r'\.product\(name: "CastorCore", package: "CastorCore"\)\]\).*?\] : \[\]',
+        )
+        ungated = re.sub(r"rustCoreEnabled \? \[.*?\] : \[\]", "", desktop, flags=re.S)
+        for name in ("talk-compare", "TalkCompare"):
+            self.assertNotIn(name, ungated)
+        talk = ROOT / "CastorDesktop/Sources/TalkCompare"
+        self.assertEqual(sorted(p.name for p in talk.iterdir()), ["Common.swift", "Install.swift", "Local.swift", "Text.swift", "main.swift"])
+        shipping = [ROOT / "scripts" / name for name in (
+            "build-castor-app.py", "build-castor-setup.py", "build-castor-dmg.py", "prepare-castor-release.py")]
+        shipping.append(ROOT / "Castor/Castor.xcodeproj/project.pbxproj")
+        shipping += sorted((ROOT / ".github/workflows").glob("*.yml"))
+        for path in shipping:
+            text = path.read_text(errors="ignore")
+            for name in ("talk-compare", "TalkCompare"):
+                self.assertNotIn(name, text, str(path))
+        for relative in ("scripts/fake_local.py", "scripts/phase5_compare.py", "CastorDesktop/Sources/TalkCompare/fake_local.py"):
+            self.assertFalse((ROOT / relative).exists(), relative)
+
     def test_phase5_text_tables_are_generated(self):
         tables = RS / "castor-conversation" / "src" / "text_tables.rs"
         text = tables.read_text(encoding="utf-8")

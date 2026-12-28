@@ -44,6 +44,7 @@ let package = Package(
         .executable(name: "random-compare", targets: ["RandomCompare"]),
         .executable(name: "rig-compare", targets: ["RigCompare"]),
         .executable(name: "infer-compare", targets: ["InferCompare"]),
+        .executable(name: "talk-compare", targets: ["TalkCompare"]),
     ] : []),
     dependencies: [
         .package(path: "../Arils"),
@@ -111,6 +112,7 @@ let package = Package(
         .executableTarget(name: "RandomCompare", dependencies: ["PetRuntime"]),
         .executableTarget(name: "RigCompare", dependencies: ["PetRuntime", .product(name: "ArilsPortable", package: "Arils")]),
         .executableTarget(name: "InferCompare", dependencies: ["PetRuntime", .product(name: "ArilsPortable", package: "Arils")]),
+        .executableTarget(name: "TalkCompare", dependencies: ["PetRuntime", .product(name: "ArilsPortable", package: "Arils"), .product(name: "CastorCore", package: "CastorCore")]),
     ] : []) + [
         .testTarget(name: "PetRuntimeTests", dependencies: ["PetRuntime", .product(name: "ArilsPortable", package: "Arils")],
                     exclude: ["Fixtures"], swiftSettings: rustSwiftSettings),
