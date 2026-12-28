@@ -61,11 +61,11 @@ OS 固有の薄いアダプタを残して、段階的に Rust へ移す。11/11
 | C の窓口 | `CastorCoreRS/castor-ffi` だけが静的ライブラリ（`castor_core`）。全部の C 関数をここに置き、アプリに Rust の標準ライブラリが1つだけ入るようにする |
 | C の取り決め（ヘッダー） | `CastorCoreRS/include/*.h`（`castor_core.h` がまとめ）。`scripts/build-castor-core-rs.py` が `Arils/Sources/CCastorCore/` へ写す |
 | SwiftPM の C ターゲット | `Arils` パッケージの `CCastorCore`。`CASTOR_RUST_CORE=1` のとき（または静的ライブラリが置いてあり `CASTOR_RUST_CORE` 未設定のとき）存在し、`CASTOR_RUST_CORE=0` で外せる。`CastorDesktop` は Arils の product として使う。Xcode（Mac アプリ）は変数を設定しないので、置いてある静的ライブラリをリンクする |
-| 切り替え | `ArilsCore` の `CoreBackend`（`.automatic` / `.swift` / `.rust`）と `CoreModule`。`.automatic` は `CoreModule.rustByDefault` に入っているモジュールだけ Rust（フェーズ3終了時点で全34モジュール）。`.swift` は常に Swift、`.rust` は常に Rust。Debug と `-DCASTOR_RUST_COMPARE` の Release だけ `CASTOR_RUST_MODULES` で既定を置き換えられる（空文字なら全部オフ）。通常の Release とアプリは環境を読まない |
+| 切り替え | `ArilsCore` の `CoreBackend`（`.automatic` / `.swift` / `.rust`）と `CoreModule`。`.automatic` は `CoreModule.rustByDefault` に入っているモジュールだけ Rust（フェーズ4準備で6件足して40件、うち Rust 既定はフェーズ3までの34件）。`.swift` は常に Swift、`.rust` は常に Rust。Debug と `-DCASTOR_RUST_COMPARE` の Release だけ `CASTOR_RUST_MODULES` で既定を置き換えられる（空文字なら全部オフ）。通常の Release とアプリは環境を読まない |
 | Swift の包み | 今の Swift ファイルの中。Rust がエラーを返したら Swift 版へ切り替えて続け、状態を持つもの（モーション、描画）は切り替えをログに残す |
 | Rust 単体のテスト | 各 crate の `tests` と `castor-ffi` の `#[cfg(test)]`。Swift 版で作った正解データ（golden）と比べる |
 | 同じ出力のテスト | 各 Swift テストターゲットの中。`#if CASTOR_RUST_CORE` のときだけ動く。不一致は `withKnownIssue` で理由を付けて残す |
-| 取り決めの静的検査 | `scripts/tests/test_castor_core_rs.py`。ヘッダーと書き出し関数の一致、全 FFI 関数が `castor_ffi!` マクロを通ること、外部 crate の許可リスト、切り替えの既定が承認済みリスト（現在6モジュール）と一致すること、`CASTOR_RUST_COMPARE` が配布ビルドに入らないこと、CI の固定を検査する |
+| 取り決めの静的検査 | `scripts/tests/test_castor_core_rs.py`。ヘッダーと書き出し関数の一致、全 FFI 関数が `castor_ffi!` マクロを通ること、外部 crate の許可リスト、切り替えの既定が承認済みリストと一致すること、`CASTOR_RUST_COMPARE` が配布ビルドに入らないこと、CI の固定を検査する |
 
 境界の約束:
 - 呼び出しはまとめる。1フレームに何百回も Rust を呼ばず、「1フレーム分を1回」で渡す。
@@ -372,12 +372,15 @@ GIF writer をクラスで包んだフェーズ0の修正はそのまま。
 | deformation | ブレンド 256MiB、総頂点 1,048,576、件数 `2^22`、version 2 のみ | `CASTOR_INVALID_ARGUMENT` | `CASTOR_INTERNAL_ERROR` |
 | motion | パラメータ 4096、揺れ 256、名前表 1MiB、口パク標本 `2^26`、フレーム `2^24` | `CASTOR_INVALID_ARGUMENT` | `CASTOR_INTERNAL_ERROR` |
 | rig（フェーズ3準備） | 画像・マスク・深度の1辺 65,535、全体 `2^28` 画素、部品 65,536、点・頂点 1,048,576、インデックス・候補 4,194,304、厚み行 65,535、`fill_hole` 作業格子の1辺 65,535。入力の RGBA8 と float 平面は `bitmap()` / `plane()` が長さを照合（`plane()` も長さを受け取る） | `CASTOR_INVALID_ARGUMENT` | `CASTOR_INTERNAL_ERROR` |
+| infer（フェーズ4準備） | 画像・マスクは1辺 65,535、全体 `2^28` 画素。モデルの入力・出力は1つ `2^28` 値まで。部品 1024、検出候補 `2^20`、refiner タイル `2^18`。`PartModelDescription` は Swift の `validate()` と同じ範囲（format 1、canvas 256〜4096 / multiple 1〜256、student 16〜2048、tile 16〜1024 / overlap 1 以上かつ `2*overlap < tile`、factor 1 以上の有限、cull 有限、モデル名、body に `head`、重複なし、drawOrder） | `CASTOR_INVALID_ARGUMENT` | `CASTOR_INTERNAL_ERROR` |
 
 上限は呼び出し元の配列を読む前・出力を書く前に検査し、失敗しても既存ハンドルと出力ポインタは変えない。
 `try_reserve` は GIF の量子化・LZW・フレーム予約、raster の作成・縮小・描画、変形のブレンド読み込みと評価、
 モーションの作成・パラメータ追加、rig の入力コピー（`bitmap()` / `plane()`）・レイヤー点列・整合性の部品表と平面、
 `castor-rig` 内の画像サイズの確保（`alloc_filled` / `alloc_with_capacity` / `alloc_copy`、失敗は FFI の `catch_unwind` が
-`CASTOR_INTERNAL_ERROR` に変換）に使っている。rig のレイヤーハンドルは不正な取得のあとも再利用でき、`*_destroy` は常に解放する。
+`CASTOR_INTERNAL_ERROR` に変換）に使っている。`castor-infer` の画像・平面の確保も同じ `alloc_*` と `reserve_exact` を通し、
+掛け算・足し算は確保の前に checked 演算で調べる。C の窓口は `castor_infer_check_image` で同じ画像上限を検査する。
+rig のレイヤーハンドルは不正な取得のあとも再利用でき、`*_destroy` は常に解放する。
 
 ### テスト件数（フェーズ1）
 
@@ -668,6 +671,24 @@ Arils/CastorDesktop の Release 構成でも成功（Debug 専用 fallback テ�
 - Windows 実機・Windows CI、Mac 画面での目視、Intel Mac、本人の実設定/保存データは未確認（push なし）。
 - Xcode の素の Release バイナリはリンカーが静的アーカイブ member の絶対パスを含むため、配布時と同じ strip 後に個人パスなしを確認した。
 - `docs/RUST_MIGRATION.md` の旧フェーズ3注意（layers の失敗、`layers_get` の空層、HoleFiller 無言リターン）は本フェーズで解消済み。
+
+## フェーズ4（2026-12-28）の結果
+
+### 準備
+
+- Windows CI の修正（`9fb4ffc`）を取り込んだ状態で、Rust の静的ライブラリを作り直し、テストを通した。
+- `castor-infer` ワークスペース crate を追加した（直接の依存は `castor-rig` だけ、外部 crate なし）。準備では共通のサイズ上限 (`limits.rs`) と `PartModelDescription` の範囲検査 (`description.rs`)、C ABI の足場だけを置いた。カーネル（`segmentation` / `faceDetect` / `partDecompose` / `partRepair` / `partDepth` / `partParallax`）はまだ入っていない。
+- `castor_infer.h` を追加し、`castor_core.h` から読むようにした。C ABI は画像上限を調べる `castor_infer_check_image` と、panic 後に再利用を止めるための `CastorInferWork` のハンドル土台（`castor_ffi!` の `handle(...)`）だけ。ABI は 10 から 11 に上げ、ヘッダーと `castor_core_abi_version()`、Swift の `CoreABIVersion` の照合テストを合わせた。
+- Swift: `ArilsInference` と `ArilsPartInference` に `ArilsCore`・`rustDependency`・`rustSwiftSettings` を足した（既存の `-O` はそのまま）。`CoreModule` に `segmentation`・`faceDetect`・`partDecompose`・`partRepair`・`partDepth`・`partParallax` を足したが、`rustByDefault` には入れていない（40件中34件が既定オンのまま）。`AnimeFacePipeline`・`AnimeSegmentationPipeline`・`PartDecomposer`・`PartDepthModel` の init に `backend: CoreBackend = .automatic` を足した。Debug 専用のスレッドローカル失敗フック `RustInferTestHooks`（`failNext(_:after:)` で何回目の受け渡しで失敗させるかを指定）を追加し、Release では無効にした。`PartParallax.apply` とその C 窓口は C の段階で足す。
+- 比較の道具: `InferCompare`（`infer-compare`）を RigCompare と同じく `CASTOR_RUST_CORE` 有効時だけの開発用実行ファイルとして追加した（依存 `PetRuntime`・`ArilsPortable`、配布物・CI には入れないことを静的検査）。Python の `infer_compare.py`・`infer_real.py`、`parts.json`・`depth.json` はリポジトリに入れていない。
+- サイズ上限: 画像は1辺 65,535・全体 `2^28` 画素、モデル入力・出力は1つ `2^28` 値、部品 1024、候補 `2^20`、タイル `2^18`。`PartModelDescription.validate` と同じ範囲を Rust でも検査する。画像サイズの確保は `try_reserve` と checked 演算を通す。
+- 確認:
+  - `cargo test --offline --workspace`: 115 passed（ffi 28、format 37、gif 3、infer 6、motion 7、player 17、raster 7、rig 10）
+  - `swift test --package-path Arils`: `=1` 429 passed、`=0` 352 passed。Release（`-c release -Xswiftc -enable-testing --filter "rust|Rust"`）55 passed。
+  - `swift test --package-path CastorDesktop`: `=1` 145 passed、`=0` 111 passed。Release の同フィルター 30 passed。
+  - Python 4本: 82 run / 77 passed / 5 skipped（core 26、distribution 40 中5 skipped、bridge 6、windows neural 10）
+  - `CASTOR_RUST_CORE=1` の Release ビルド（Arils、CastorDesktop 全 product）成功。`-Xswiftc -DCASTOR_RUST_COMPARE` の Release で `infer-compare` をビルドし、2シードの Swift だけの実行（`infer_compare.py BUILD PICTURES 0 2 ""`）で12段階すべて `0 different` を確認した。ただしモジュール名が空のためツールは `NEVER RAN:` を出して終了コード 1（まだ Rust のカーネルがないため）。
+- 未確認: Windows 実機・Windows CI（push していない）、A/B/C のカーネルと比較（次の段階）、本物のモデルでの比較。
 
 ## 11/29 の計測結果とわかったこと
 
