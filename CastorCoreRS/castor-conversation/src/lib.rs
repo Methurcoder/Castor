@@ -7,6 +7,11 @@
 //! their comparisons pass.
 
 pub mod limits;
+pub mod text;
+mod text_tables;
+
+#[cfg(test)]
+mod text_tests;
 
 #[cfg(test)]
 mod tests;

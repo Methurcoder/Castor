@@ -31,6 +31,24 @@ private func id(_ piece: String) -> Int32 {
     #expect(tokenizer.encode("") == [1, 2])
 }
 
+@Test func feelingTokenizerUnknownScoreIncludesThePenalty() throws {
+    // "あ" has a positive score and "あX" is the vocabulary minimum (-10).
+    // A single unknown scalar X must cost minimum - 10 (tokenizers' K_UNK_PENALTY),
+    // so "あ" + X scores -15 and loses to the whole piece "あX" (-10).
+    // If the unknown score were the minimum itself, "あ" + X would score -5
+    // and win, yielding [id("あ"), unk_id] instead of [id("あX")].
+    let vocab: [[Any]] = [
+        ["<unk>", 0.0], ["<s>", 0.0], ["</s>", 0.0],
+        ["あ", 5.0], ["あX", -10.0],
+    ]
+    let json: [String: Any] = [
+        "added_tokens": [["id": 1, "content": "<s>"], ["id": 2, "content": "</s>"]],
+        "model": ["type": "Unigram", "unk_id": 0, "vocab": vocab],
+    ]
+    let tokenizer = try FeelingTokenizer(tokenizerJSON: JSONSerialization.data(withJSONObject: json))
+    #expect(tokenizer.pieceIDs("あX") == [4])
+}
+
 @Test func feelingTokenizerFallsBackToBytesForUnknownCharacters() throws {
     let tokenizer = try tinyTokenizer()
     // "猫" is not in the vocabulary: its three UTF-8 bytes E7 8C AB.
