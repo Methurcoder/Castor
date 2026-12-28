@@ -6,19 +6,25 @@
 //! texture entry is an offset and length into the original input buffer.
 //!
 //! The binary plist reader has no external dependencies. The saved-pet JSON
-//! reader uses only `serde` and `serde_json` (with `float_roundtrip`), as
-//! approved for phase 2. Both readers are deliberately stricter than Swift's
-//! decoders: whenever they refuse input Swift would read, the Swift wrapper
-//! falls back to `PropertyListDecoder` / `JSONDecoder`, so rejecting more is
-//! always safe, while accepting anything Swift rejects is not.
+//! reader keeps using `serde` and `serde_json` (with `float_roundtrip`), as
+//! approved for phase 2. Phase 5 conversation, settings and install modules
+//! use the unified `json` reader/writer here, which mirrors Apple's
+//! `JSONDecoder` / `JSONEncoder` quirks. Both readers are deliberately
+//! stricter than Swift's decoders in places: whenever they refuse input Swift
+//! would read, the Swift wrapper falls back to `PropertyListDecoder` /
+//! `JSONDecoder`, so rejecting more is always safe, while accepting anything
+//! Swift rejects is not.
 
 mod bp;
 mod decode;
 mod encode;
 mod error;
+pub mod json;
 pub mod model;
 mod saved_pet;
 
+#[cfg(test)]
+mod json_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

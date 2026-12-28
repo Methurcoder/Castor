@@ -543,6 +543,17 @@ class RustCoreContractTests(unittest.TestCase):
         ):
             self.assertIn(needle, notices)
 
+    def test_phase5_crates_use_unified_json_reader(self):
+        self.assertTrue((RS / "castor-format" / "src" / "json.rs").is_file())
+        for crate in ("castor-conversation", "castor-install"):
+            manifest = (RS / crate / "Cargo.toml").read_text(encoding="utf-8")
+            self.assertIn('castor-format = { path = "../castor-format" }', manifest)
+            for source in (RS / crate / "src").glob("*.rs"):
+                text = source.read_text(encoding="utf-8")
+                self.assertNotIn("serde_json", text, source)
+        header = (RUST_HEADERS / "castor_format.h").read_text(encoding="utf-8")
+        self.assertIn("castor_format_json_validate", header)
+
     def test_phase5_crate_notices_present(self):
         notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
         for needle in (

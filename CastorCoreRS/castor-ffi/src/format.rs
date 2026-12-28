@@ -9,6 +9,7 @@
 use std::ptr;
 use std::slice;
 
+use castor_format::json::parse_json;
 use castor_format::{read_archive_to_blob, read_saved_pet_to_blob, FormatError, MAX_INPUT_BYTES};
 
 use crate::{CASTOR_INTERNAL_ERROR, CASTOR_INVALID_ARGUMENT, CASTOR_OK};
@@ -113,5 +114,30 @@ crate::castor_ffi! {
         }
         let slice = ptr::slice_from_raw_parts_mut(blob, blob_length);
         drop(Box::from_raw(slice));
+    }
+}
+
+crate::castor_ffi! {
+    /// Validates one JSON document with Castor's unified reader
+    /// (`castor_format::json`), matching the accepted Apple `JSONDecoder`
+    /// syntax for the phase 5 conversation, settings and install kernels.
+    /// Returns `CASTOR_FORMAT_OK` (0) when accepted, `CASTOR_FORMAT_MALFORMED`
+    /// (4) for malformed or over-limit input, `CASTOR_FORMAT_INVALID_ARGUMENT`
+    /// (1) for a null data pointer and `CASTOR_FORMAT_INTERNAL_ERROR` (3) on
+    /// allocation failure or a caught panic. Phase 5 Rust modules call the
+    /// same reader directly.
+    fn castor_format_json_validate(data: *const u8, data_length: usize) -> i32 {
+        if data.is_null() {
+            return CASTOR_FORMAT_INVALID_ARGUMENT;
+        }
+        if data_length > MAX_INPUT_BYTES {
+            return CASTOR_FORMAT_MALFORMED;
+        }
+        let input = slice::from_raw_parts(data, data_length);
+        match parse_json(input) {
+            Ok(_) => CASTOR_FORMAT_OK,
+            Err(FormatError::Allocation) => CASTOR_FORMAT_INTERNAL_ERROR,
+            Err(FormatError::Malformed(_) | FormatError::Limit(_)) => CASTOR_FORMAT_MALFORMED,
+        }
     }
 }

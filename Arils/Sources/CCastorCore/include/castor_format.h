@@ -65,6 +65,19 @@ int32_t castor_format_read_saved_pet(const uint8_t *data, size_t data_length,
                                      uint32_t flags, uint8_t **out_blob,
                                      size_t *out_length);
 
+/// Validates one JSON document with the unified reader used by phase 5
+/// conversation, settings and install kernels (`castor_format::json`). It
+/// accepts the Apple `JSONDecoder` syntax: duplicate keys keep the first
+/// value, trailing commas and a leading UTF-8 BOM are accepted, strings reject
+/// raw control characters and unpaired surrogates, numbers reject leading
+/// zeros/NaN/infinity/overflow/underflow, trailing text and comments are
+/// rejected, and container nesting is limited to 512 levels. Returns
+/// `CASTOR_FORMAT_OK` on success, `CASTOR_FORMAT_MALFORMED` for malformed or
+/// over-limit input (including numbers that would overflow an f64, even under
+/// an unknown key), `CASTOR_FORMAT_INVALID_ARGUMENT` for null `data`, and
+/// `CASTOR_FORMAT_INTERNAL_ERROR` on allocation failure or a caught panic.
+int32_t castor_format_json_validate(const uint8_t *data, size_t data_length);
+
 /// Releases a blob returned by `castor_format_read_archive` or
 /// `castor_format_read_saved_pet`. `blob_length` must be the length written
 /// by that call.

@@ -5091,3 +5091,26 @@ fn phase5_handle_scaffolds_poison_and_keep_destroy_usable() {
     let rejected = unsafe { crate::ffi_guard_handle_or(&work, 9i32, || 0) };
     assert_eq!(rejected, 9);
 }
+
+#[test]
+fn phase5_json_validate_statuses() {
+    let valid = br#"{"a":1,"a":2,}"#;
+    assert_eq!(
+        unsafe { format::castor_format_json_validate(valid.as_ptr(), valid.len()) },
+        format::CASTOR_FORMAT_OK
+    );
+    let invalid = br#"{"a":1e999}"#;
+    assert_eq!(
+        unsafe { format::castor_format_json_validate(invalid.as_ptr(), invalid.len()) },
+        format::CASTOR_FORMAT_MALFORMED
+    );
+    assert_eq!(
+        unsafe { format::castor_format_json_validate(std::ptr::null(), 0) },
+        format::CASTOR_FORMAT_INVALID_ARGUMENT
+    );
+    let empty = b"";
+    assert_eq!(
+        unsafe { format::castor_format_json_validate(empty.as_ptr(), 0) },
+        format::CASTOR_FORMAT_MALFORMED
+    );
+}
