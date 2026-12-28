@@ -770,3 +770,130 @@ fn face_preprocess_rejects_bad_lengths_and_keeps_outputs() {
     );
     assert!(crop_untouched.iter().all(|&v| v == 9.0));
 }
+
+// ------------------------------------------------------ PartResampler ---
+
+mod resampler_goldens {
+    // Generated from the Swift `PartResampler` (14d2755) with deterministic
+    // inputs. Values are FNV-1a 64-bit hashes over little-endian bit patterns
+    // (Float32 for weights/outputs, Int64 for starts/counts).
+    pub const COEFF_6_4_LANCZOS: (usize, u64, u64, u64) =
+        (11, 0xed87_496f_429b_ab84, 0x9aa5_e9da_5365_1285, 0xdb94_edce_094c_832d);
+    pub const COEFF_3_5_BILINEAR: (usize, u64, u64, u64) =
+        (3, 0xa722_98ab_5c80_1e67, 0x1c93_9b31_7a55_e887, 0x6306_a7e1_1146_7334);
+    pub const COEFF_7_2_BOX: (usize, u64, u64, u64) =
+        (5, 0xc350_3953_5423_be1, 0x6b22_8fa2_1f9a_4d82, 0x349b_a659_d63f_8068);
+    pub const COEFF_5_3_LANCZOS: (usize, u64, u64, u64) =
+        (11, 0x81d2_3fd7_003c_2305, 0xb09c_7b67_75e7_95c0, 0xd270_f288_6d40_e314);
+    pub const RESAMPLE_BILINEAR_1X4_1X2: [u32; 2] = [0x3fb6_db6e, 0x4092_4924];
+    pub const RESAMPLE_LANCZOS_1X5_1X3: [u32; 3] = [0x404d_d2b8, 0x41a0_0000, 0x4213_22d4];
+    pub const RESAMPLE_BILINEAR_1X3_1X5: [u32; 5] = [0, 0x4080_0000, 0x4120_0000, 0x4180_0000, 0x41a0_0000];
+    pub const RESAMPLE_BOX_1X4_1X2: [u32; 2] = [0x3f80_0000, 0x40a0_0000];
+    pub const RESAMPLE_EIGHTBIT_6X12_4X3: [u32; 12] = [
+        0x435a_0000, 0x42ea_0000, 0x42fe_0000, 0x4302_0000, 0x42e0_0000, 0x4278_0000,
+        0x4288_0000, 0x4286_0000, 0x434a_0000, 0x42ea_0000, 0x4301_0000, 0x42f4_0000,
+    ];
+    pub const HASH_8BIT_4CH_5X17_4X5: u64 = 0xc3d9_353d_e34c_a992;
+    pub const HASH_8BIT_4CH_19X7_6X5: u64 = 0x77bb_4b22_8ec0_0137;
+    pub const HASH_4CH_5X4_11X9: u64 = 0x4592_7326_cf0b_f503;
+    pub const HASH_1CH_13X11_5X4_BOX: u64 = 0xd9ab_2f50_9e42_218f;
+    pub const HASH_SAME_4X6: u64 = 0x25f1_f7ad_df2e_c2bb;
+}
+
+fn fnv_f32(values: &[f32]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for value in values {
+        for byte in value.to_bits().to_le_bytes() {
+            hash ^= byte as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    hash
+}
+
+fn fnv_i64(values: &[usize]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &value in values {
+        for byte in (value as i64 as u64).to_le_bytes() {
+            hash ^= byte as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    hash
+}
+
+#[test]
+fn resampler_coefficients_match_swift() {
+    use crate::resampler::{coefficients, Filter};
+    let cases = [
+        (6, 4, Filter::Lanczos, resampler_goldens::COEFF_6_4_LANCZOS),
+        (3, 5, Filter::Bilinear, resampler_goldens::COEFF_3_5_BILINEAR),
+        (7, 2, Filter::Box, resampler_goldens::COEFF_7_2_BOX),
+        (5, 3, Filter::Lanczos, resampler_goldens::COEFF_5_3_LANCZOS),
+    ];
+    for (in_size, out_size, filter, (kernel, starts, counts, weights)) in cases {
+        let c = coefficients(in_size, out_size, filter).unwrap();
+        assert_eq!(c.kernel, kernel, "{in_size}->{out_size} kernel");
+        assert_eq!(fnv_i64(&c.starts), starts, "{in_size}->{out_size} starts");
+        assert_eq!(fnv_i64(&c.counts), counts, "{in_size}->{out_size} counts");
+        assert_eq!(fnv_f32(&c.weights), weights, "{in_size}->{out_size} weights");
+    }
+    assert_eq!(coefficients(0, 4, Filter::Box).map(|_| ()), Err(LimitError::InvalidArgument));
+    assert_eq!(coefficients(4, 0, Filter::Box).map(|_| ()), Err(LimitError::InvalidArgument));
+}
+
+#[test]
+fn resampler_matches_swift_and_pillow_goldens() {
+    use crate::resampler::{resample, Filter};
+    let bits = |values: Vec<f32>| -> Vec<u32> { values.iter().map(|v| v.to_bits()).collect() };
+    let bilinear = resample(vec![0.0, 2.0, 4.0, 6.0], 1, 4, 1, 2, 1, Filter::Bilinear, false).unwrap();
+    assert_eq!(bits(bilinear), resampler_goldens::RESAMPLE_BILINEAR_1X4_1X2);
+    let lanczos = resample(vec![0.0, 10.0, 20.0, 30.0, 40.0], 1, 5, 1, 3, 1, Filter::Lanczos, false).unwrap();
+    assert_eq!(bits(lanczos), resampler_goldens::RESAMPLE_LANCZOS_1X5_1X3);
+    let up = resample(vec![0.0, 10.0, 20.0], 1, 3, 1, 5, 1, Filter::Bilinear, false).unwrap();
+    assert_eq!(bits(up), resampler_goldens::RESAMPLE_BILINEAR_1X3_1X5);
+    let boxed = resample(vec![0.0, 2.0, 4.0, 6.0], 1, 4, 1, 2, 1, Filter::Box, false).unwrap();
+    assert_eq!(bits(boxed), resampler_goldens::RESAMPLE_BOX_1X4_1X2);
+
+    let eight_source: [f32; 72] = [
+        255.0, 255.0, 0.0, 255.0, 0.0, 255.0, 255.0, 0.0, 255.0, 0.0, 255.0, 0.0,
+        255.0, 255.0, 0.0, 255.0, 0.0, 255.0, 255.0, 0.0, 255.0, 0.0, 255.0, 0.0,
+        255.0, 255.0, 0.0, 255.0, 0.0, 255.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 255.0, 0.0, 255.0, 0.0, 255.0, 0.0,
+        255.0, 255.0, 0.0, 255.0, 0.0, 255.0, 255.0, 0.0, 255.0, 0.0, 255.0, 0.0,
+        255.0, 255.0, 0.0, 255.0, 0.0, 255.0, 255.0, 0.0, 255.0, 0.0, 255.0, 0.0,
+    ];
+    let eight = resample(eight_source.to_vec(), 1, 6, 12, 4, 3, Filter::Lanczos, true).unwrap();
+    assert_eq!(bits(eight), resampler_goldens::RESAMPLE_EIGHTBIT_6X12_4X3);
+
+    let src4a: Vec<f32> = (0..(4 * 5 * 17)).map(|i| ((i * 73 + 19) % 256) as f32).collect();
+    let out4a = resample(src4a, 4, 5, 17, 4, 5, Filter::Lanczos, true).unwrap();
+    assert_eq!(fnv_f32(&out4a), resampler_goldens::HASH_8BIT_4CH_5X17_4X5);
+    let src4b: Vec<f32> = (0..(4 * 19 * 7)).map(|i| ((i * 41 + 7) % 251) as f32).collect();
+    let out4b = resample(src4b, 4, 19, 7, 6, 5, Filter::Bilinear, true).unwrap();
+    assert_eq!(fnv_f32(&out4b), resampler_goldens::HASH_8BIT_4CH_19X7_6X5);
+    let src4c: Vec<f32> = (0..(4 * 5 * 4)).map(|i| ((i * 17 + 3) % 97) as f32 / 7.0).collect();
+    let out4c = resample(src4c, 4, 5, 4, 11, 9, Filter::Lanczos, false).unwrap();
+    assert_eq!(fnv_f32(&out4c), resampler_goldens::HASH_4CH_5X4_11X9);
+    let src1d: Vec<f32> = (0..(13 * 11)).map(|i| ((i * 29 + 5) % 131) as f32 / 9.0).collect();
+    let out1d = resample(src1d, 1, 13, 11, 5, 4, Filter::Box, false).unwrap();
+    assert_eq!(fnv_f32(&out1d), resampler_goldens::HASH_1CH_13X11_5X4_BOX);
+    let same: Vec<f32> = (0..24).map(|i| i as f32 * 0.125).collect();
+    let out_same = resample(same.clone(), 1, 4, 6, 4, 6, Filter::Lanczos, true).unwrap();
+    assert_eq!(fnv_f32(&out_same), resampler_goldens::HASH_SAME_4X6);
+    assert_eq!(out_same, same);
+}
+
+#[test]
+fn resampler_limits_and_lengths_are_checked() {
+    use crate::resampler::{coefficients, resample, Filter};
+    assert_eq!(
+        resample(vec![0.0; 7], 1, 4, 1, 2, 1, Filter::Box, false).map(|_| ()),
+        Err(LimitError::InvalidArgument)
+    );
+    assert_eq!(
+        resample(vec![], 1, 4, 0, 2, 1, Filter::Box, false).map(|_| ()),
+        Err(LimitError::InvalidArgument)
+    );
+    assert_eq!(coefficients(65_536, 2, Filter::Box).map(|_| ()), Err(LimitError::InvalidArgument));
+}

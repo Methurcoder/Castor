@@ -23,6 +23,11 @@ extern "C" {
    back to Swift. */
 #define CASTOR_INFER_FACE_NONE 4
 
+/* Success status returned by `castor_infer_part_decompose_begin` when the
+   picture has no pixel with alpha > 0. It matches Swift's
+   `PartDecompositionError.emptyImage` and is not a Rust failure. */
+#define CASTOR_INFER_PART_EMPTY 5
+
 /* One lent model-answer tensor for the face kernel: `values` points to
    `length` contiguous Float32 values with the given shape (rank 1..4, dims
    padded with zeros). The pointer is only read during the call it is passed
@@ -36,6 +41,91 @@ typedef struct CastorInferTensorView {
     uint32_t dim2;
     uint32_t dim3;
 } CastorInferTensorView;
+
+/* One student model description (`PartModelDescription.Student`). Strings
+   are NUL-terminated UTF-8 owned by the caller for the duration of
+   `castor_infer_part_decompose_begin`; `onnx` may be NULL. `tags` points to
+   `tags_length` bytes holding `tag_count` NUL-terminated UTF-8 names. */
+typedef struct CastorInferStudentDescription {
+    const char *model;
+    const char *onnx;
+    const char *input;
+    const char *output;
+    const uint8_t *tags;
+    size_t tags_length;
+    uint32_t height;
+    uint32_t width;
+    uint32_t tag_count;
+    uint32_t has_crop_threshold;
+    float crop_threshold;
+} CastorInferStudentDescription;
+
+/* One refiner description (`PartModelDescription.Refiner`). */
+typedef struct CastorInferRefinerDescription {
+    const char *model;
+    const char *onnx;
+    const char *input;
+    const char *output;
+    uint32_t tile;
+    uint32_t overlap;
+    float factor;
+    float cull;
+} CastorInferRefinerDescription;
+
+/* `PartModelDescription` (`parts.json`) as passed to the part decomposer.
+   `precision` and `onnx` may be NULL. `draw_order` points to
+   `draw_order_length` bytes holding `draw_order_count` NUL-terminated UTF-8
+   part names. */
+typedef struct CastorInferPartDescription {
+    int64_t format;
+    const char *name;
+    const char *version;
+    const char *precision;
+    CastorInferStudentDescription body;
+    CastorInferStudentDescription head;
+    CastorInferRefinerDescription refiner;
+    const uint8_t *draw_order;
+    size_t draw_order_length;
+    uint32_t canvas_long_side;
+    uint32_t canvas_multiple;
+    uint32_t draw_order_count;
+} CastorInferPartDescription;
+
+/* Canvas mapping of a finished decomposition (`PartCanvasMapping`). */
+typedef struct CastorInferPartMapping {
+    int64_t source_width;
+    int64_t source_height;
+    int64_t crop_x;
+    int64_t crop_y;
+    int64_t pad_x;
+    int64_t pad_y;
+    int64_t padded_width;
+    int64_t padded_height;
+    int64_t canvas_width;
+    int64_t canvas_height;
+} CastorInferPartMapping;
+
+/* Metadata of a finished decomposition. `head_box` is valid when
+   `has_head_box` is 1; the depth frame and `has_depth_input` are valid when
+   `has_depth_input` is 1. */
+typedef struct CastorInferPartInfo {
+    uint32_t canvas_width;
+    uint32_t canvas_height;
+    uint32_t part_count;
+    uint32_t has_head_box;
+    int64_t head_box[4];
+    CastorInferPartMapping mapping;
+    uint32_t refiner_tiles;
+    uint32_t has_depth_input;
+    uint32_t depth_frame_width;
+    uint32_t depth_frame_height;
+    int64_t depth_offset_x;
+    int64_t depth_offset_y;
+    uint32_t depth_fitted_width;
+    uint32_t depth_fitted_height;
+    uint32_t depth_canvas_width;
+    uint32_t depth_canvas_height;
+} CastorInferPartInfo;
 
 /* Reusable per-picture state for the inference kernels. One handle walks the
    model hand-off: Rust asks for a named/shaped model input, Swift allocates
@@ -66,6 +156,11 @@ const char *castor_infer_work_request_output(const CastorInferWork *work);
 
 /// Number of output names in the active model request (0 when none).
 uint32_t castor_infer_work_request_output_count(const CastorInferWork *work);
+
+/// Number of tensors in the active model request: 1 for the single-tensor
+/// requests and the number of tiles for a refiner batch request; 0 when no
+/// request is pending. Each batched tensor has the request's input shape.
+uint32_t castor_infer_work_request_batch_count(const CastorInferWork *work);
 
 /// Static NUL-terminated output name at `index` for the active model request,
 /// or NULL when out of range or no request is pending.
@@ -176,6 +271,98 @@ int32_t castor_infer_face_write_landmark_input(CastorInferWork *work, const uint
 int32_t castor_infer_face_landmark_finish(CastorInferWork *work,
                                           const CastorInferTensorView *tensors, size_t count,
                                           float *out_values, size_t out_values_length);
+
+/// `PartDecomposer.decompose`: starts the part decomposition for RGBA8 pixels
+/// (`width * height * 4` bytes), validating the description and canvas sizes.
+/// `keeps_depth_input` nonzero keeps the depth model's input; `refiner_batch`
+/// is the maximum number of tiles per refiner call (0 is treated as 1). On
+/// success the handle holds the body student request. Returns 0 on success,
+/// 1 on invalid arguments/limits, 2 in the wrong state, 3 on allocation
+/// failure, and `CASTOR_INFER_PART_EMPTY` when no pixel has alpha > 0 (Swift's
+/// `emptyImage`, not a Rust failure).
+int32_t castor_infer_part_decompose_begin(CastorInferWork *work,
+                                          const CastorInferPartDescription *description,
+                                          const uint8_t *rgba, size_t rgba_length,
+                                          uint32_t width, uint32_t height,
+                                          uint8_t keeps_depth_input, uint32_t refiner_batch);
+
+/// Writes the `[1, 4, bodyH, bodyW]` body student input directly into
+/// `out_values` from the letterboxed canvas. Returns 0 on success, 1 on a
+/// wrong length or invalid arguments, 2 in the wrong state.
+int32_t castor_infer_part_decompose_write_body_input(CastorInferWork *work, float *out_values,
+                                                     size_t out_values_length);
+
+/// Consumes the lent body student answer (`4 * bodyTags * bodyH * bodyW`
+/// finite floats; non-finite values or wrong lengths are rejected without
+/// changing the result). Finds the head, prepares head or refiner work and
+/// exposes the next request. Returns 0 on success, 1 on invalid answer or
+/// limits, 2 in the wrong state.
+int32_t castor_infer_part_decompose_body_finish(CastorInferWork *work, const float *answer,
+                                                size_t answer_length);
+
+/// Writes the `[1, 4, headH, headW]` head student input directly into
+/// `out_values` (head crop, premultiplied Lanczos resize, straight, planar).
+/// Returns 0 on success, 1 on bad lengths/limits, 2 in the wrong state.
+int32_t castor_infer_part_decompose_write_head_input(CastorInferWork *work, float *out_values,
+                                                     size_t out_values_length);
+
+/// Consumes the lent head student answer (`4 * headTags * headH * headW`
+/// finite floats) and prepares the refiner requests. Returns 0 on success,
+/// 1 on invalid answer or limits, 2 in the wrong state.
+int32_t castor_infer_part_decompose_head_finish(CastorInferWork *work, const float *answer,
+                                                size_t answer_length);
+
+/// Writes item `item` (0-based, in order) of the pending refiner batch input
+/// (`[1, 12, tile, tile]` floats) directly into `out_values`. A request's
+/// batch size is `castor_infer_work_request_batch_count`. Returns 0 on
+/// success, 1 on bad item/length/arguments, 2 in the wrong state.
+int32_t castor_infer_part_decompose_write_refiner_input(CastorInferWork *work, uint32_t item,
+                                                        float *out_values,
+                                                        size_t out_values_length);
+
+/// Consumes the lent refiner batch answers. `answers[i]` points to `lengths[i]`
+/// finite floats, each expected to be `4 * tile * tile` values (shape
+/// `[1, 4, tile, tile]`); `count` may be smaller than the requested batch
+/// size (matching Swift's `zip`) but not larger. Non-finite values or wrong
+/// lengths are rejected before any tile is accumulated. Advances to the next
+/// batch request or finishes the part. Returns 0 on success, 1 on invalid
+/// answers/limits, 2 in the wrong state.
+int32_t castor_infer_part_decompose_refiner_finish(CastorInferWork *work,
+                                                   const float *const *answers,
+                                                   const size_t *lengths, size_t count);
+
+/// Writes the finished decomposition metadata (canvas size, part count,
+/// head box, mapping, refiner tiles and depth frame) to `out_info`. Returns 0
+/// on success, 1 on invalid arguments, 2 while the decomposition is unfinished.
+int32_t castor_infer_part_decompose_info(const CastorInferWork *work,
+                                         CastorInferPartInfo *out_info);
+
+/// Copies layer `index` (straight RGBA8, `canvas_width * canvas_height * 4`
+/// bytes) into `out_bytes` and releases Rust's buffer for that layer. Layers
+/// are in `PartDecomposer.tags` order. Returns 0 on success, 1 on bad
+/// index/length/arguments, 2 in the wrong state.
+int32_t castor_infer_part_decompose_take_layer(CastorInferWork *work, uint32_t index,
+                                               uint8_t *out_bytes, size_t out_bytes_length);
+
+/// Copies the straight RGBA8 canvas into `out_bytes` and releases Rust's
+/// canvas buffer. Returns 0 on success, 1 on bad length/arguments, 2 in the
+/// wrong state.
+int32_t castor_infer_part_decompose_take_canvas(CastorInferWork *work, uint8_t *out_bytes,
+                                                size_t out_bytes_length);
+
+/// Copies the depth model picture (`[1, 4, bodyH, bodyW]` floats) into
+/// `out_values` and releases Rust's copy. Returns 0 on success, 1 on bad
+/// length/arguments, 2 when depth input was not kept or the state is wrong.
+int32_t castor_infer_part_decompose_take_depth_picture(CastorInferWork *work, float *out_values,
+                                                       size_t out_values_length);
+
+/// Copies depth alpha `index` (`bodyH * bodyW` bytes, zero when the head was
+/// not found) into `out_bytes` and releases Rust's copy. Returns 0 on success,
+/// 1 on bad index/length/arguments, 2 when depth input was not kept or the
+/// state is wrong.
+int32_t castor_infer_part_decompose_take_depth_alpha(CastorInferWork *work, uint32_t index,
+                                                     uint8_t *out_bytes,
+                                                     size_t out_bytes_length);
 
 #ifdef __cplusplus
 }

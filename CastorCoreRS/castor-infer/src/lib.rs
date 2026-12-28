@@ -9,6 +9,8 @@
 pub mod description;
 pub mod face;
 pub mod limits;
+pub mod part;
+pub mod resampler;
 pub mod segmentation;
 
 #[cfg(test)]

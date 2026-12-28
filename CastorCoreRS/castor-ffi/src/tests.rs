@@ -186,8 +186,8 @@ fn minimal_rig_blob() -> Vec<u8> {
 // --------------------------------------------------------------- tests ---
 
 #[test]
-fn abi_version_is_thirteen() {
-    assert_eq!(unsafe { castor_core_abi_version() }, 13);
+fn abi_version_is_fourteen() {
+    assert_eq!(unsafe { castor_core_abi_version() }, 14);
 }
 
 #[test]
@@ -3188,5 +3188,490 @@ fn infer_face_poisoned_work_rejects_and_destroy_frees() {
         assert_eq!(infer::castor_infer_work_create(&mut fresh), CASTOR_OK);
         assert_eq!(infer::castor_infer_face_begin(fresh, 10, 10), CASTOR_OK);
         infer::castor_infer_work_destroy(fresh);
+    }
+}
+
+// ---------------------------------------------------- partDecompose ---
+
+struct PartTestDescription {
+    name: std::ffi::CString,
+    version: std::ffi::CString,
+    body_model: std::ffi::CString,
+    body_input: std::ffi::CString,
+    body_output: std::ffi::CString,
+    body_tags: Vec<u8>,
+    head_model: std::ffi::CString,
+    head_input: std::ffi::CString,
+    head_output: std::ffi::CString,
+    head_tags: Vec<u8>,
+    refiner_model: std::ffi::CString,
+    refiner_input: std::ffi::CString,
+    refiner_output: std::ffi::CString,
+    draw_order: Vec<u8>,
+}
+
+const PART_BODY_TAGS: [&str; 13] = [
+    "front hair", "back hair", "head", "neck", "neckwear", "topwear", "handwear", "bottomwear",
+    "legwear", "footwear", "tail", "wings", "objects",
+];
+const PART_HEAD_TAGS: [&str; 11] = [
+    "headwear", "face", "irides", "eyebrow", "eyewhite", "eyelash", "eyewear", "ears", "earwear",
+    "nose", "mouth",
+];
+const PART_DRAW_ORDER: [&str; 24] = [
+    "wings", "back hair", "tail", "legwear", "footwear", "bottomwear", "topwear", "neck",
+    "neckwear", "handwear", "head", "ears", "earwear", "face", "nose", "mouth", "eyewhite",
+    "irides", "eyelash", "eyebrow", "eyewear", "front hair", "headwear", "objects",
+];
+
+fn part_tags(names: &[&str]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for name in names {
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.push(0);
+    }
+    bytes
+}
+
+impl PartTestDescription {
+    fn new() -> Self {
+        let c = |text: &str| std::ffi::CString::new(text).unwrap();
+        Self {
+            name: c("test"),
+            version: c("0"),
+            body_model: c("body.mlmodelc"),
+            body_input: c("src"),
+            body_output: c("layers"),
+            body_tags: part_tags(&PART_BODY_TAGS),
+            head_model: c("head.mlmodelc"),
+            head_input: c("src"),
+            head_output: c("layers"),
+            head_tags: part_tags(&PART_HEAD_TAGS),
+            refiner_model: c("refiner.mlmodelc"),
+            refiner_input: c("tile_in"),
+            refiner_output: c("rgba_out"),
+            draw_order: part_tags(&PART_DRAW_ORDER),
+        }
+    }
+
+    fn student(&self, model: &std::ffi::CString, input: &std::ffi::CString,
+               output: &std::ffi::CString, tags: &Vec<u8>, tag_count: usize) -> infer::CastorInferStudentDescription {
+        infer::CastorInferStudentDescription {
+            model: model.as_ptr(),
+            onnx: std::ptr::null(),
+            input: input.as_ptr(),
+            output: output.as_ptr(),
+            tags: tags.as_ptr(),
+            tags_length: tags.len(),
+            height: 16,
+            width: 16,
+            tag_count: tag_count as u32,
+            has_crop_threshold: 0,
+            crop_threshold: 0.0,
+        }
+    }
+
+    fn c(&self) -> infer::CastorInferPartDescription {
+        infer::CastorInferPartDescription {
+            format: 1,
+            name: self.name.as_ptr(),
+            version: self.version.as_ptr(),
+            precision: std::ptr::null(),
+            body: self.student(&self.body_model, &self.body_input, &self.body_output,
+                               &self.body_tags, PART_BODY_TAGS.len()),
+            head: self.student(&self.head_model, &self.head_input, &self.head_output,
+                               &self.head_tags, PART_HEAD_TAGS.len()),
+            refiner: infer::CastorInferRefinerDescription {
+                model: self.refiner_model.as_ptr(),
+                onnx: std::ptr::null(),
+                input: self.refiner_input.as_ptr(),
+                output: self.refiner_output.as_ptr(),
+                tile: 64,
+                overlap: 8,
+                factor: 4.0,
+                cull: 0.005,
+            },
+            draw_order: self.draw_order.as_ptr(),
+            draw_order_length: self.draw_order.len(),
+            canvas_long_side: 256,
+            canvas_multiple: 64,
+            draw_order_count: PART_DRAW_ORDER.len() as u32,
+        }
+    }
+}
+
+unsafe fn part_request_shape(work: *const infer::CastorInferWork) -> [u32; 4] {
+    let mut dims = [0u32; 4];
+    let mut rank = 0u32;
+    assert_eq!(infer::castor_infer_work_request_shape(work, dims.as_mut_ptr(), 4, &mut rank), CASTOR_OK);
+    assert_eq!(rank, 4);
+    dims
+}
+
+unsafe fn part_request_name(pointer: *const u8) -> String {
+    assert!(!pointer.is_null());
+    std::ffi::CStr::from_ptr(pointer as *const std::ffi::c_char)
+        .to_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn part_picture(width: usize, height: usize) -> Vec<u8> {
+    let mut rgba = vec![0u8; width * height * 4];
+    for y in 0..height {
+        for x in 0..width {
+            let i = (y * width + x) * 4;
+            rgba[i] = (x * 23 + y * 7) as u8;
+            rgba[i + 1] = (x * 5 + y * 31) as u8;
+            rgba[i + 2] = (x * 11 + y * 13) as u8;
+            rgba[i + 3] = 255;
+        }
+    }
+    rgba
+}
+
+fn part_body_answer(head_found: bool) -> Vec<f32> {
+    let parts = PART_BODY_TAGS.len();
+    let plane = 16 * 16;
+    let mut values = vec![0.0f32; parts * 4 * plane];
+    for k in 0..parts {
+        for i in 0..plane {
+            for c in 0..3 {
+                values[(k * 4 + c) * plane + i] = 0.25 + 0.01 * c as f32;
+            }
+        }
+    }
+    if head_found {
+        // Body part index 2 is "head"; a 4x4 centre patch marks the head.
+        for y in 4..8 {
+            for x in 6..10 {
+                values[(2 * 4 + 3) * plane + y * 16 + x] = 1.0;
+            }
+        }
+    }
+    values
+}
+
+fn part_head_answer() -> Vec<f32> {
+    let parts = PART_HEAD_TAGS.len();
+    let plane = 16 * 16;
+    let mut values = vec![0.0f32; parts * 4 * plane];
+    for k in 0..parts {
+        for i in 0..plane {
+            for c in 0..3 {
+                values[(k * 4 + c) * plane + i] = 0.5;
+            }
+            if k == 1 {
+                values[(k * 4 + 3) * plane + i] = 0.75;
+            }
+        }
+    }
+    values
+}
+
+#[test]
+fn part_decompose_ffi_full_handoff_checks_answers_and_returns_results() {
+    unsafe {
+        let description = PartTestDescription::new();
+        let c_description = description.c();
+        let rgba = part_picture(8, 16);
+        let mut work: *mut infer::CastorInferWork = std::ptr::null_mut();
+        assert_eq!(infer::castor_infer_work_create(&mut work), CASTOR_OK);
+        assert_eq!(
+            infer::castor_infer_part_decompose_begin(
+                work, std::ptr::null(), rgba.as_ptr(), rgba.len(), 8, 16, 1, 2),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_part_decompose_begin(
+                work, &c_description, rgba.as_ptr(), rgba.len() - 1, 8, 16, 1, 2),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_part_decompose_begin(
+                work, &c_description, rgba.as_ptr(), rgba.len(), 8, 16, 1, 2),
+            CASTOR_OK
+        );
+        // Body request.
+        assert_eq!(part_request_name(infer::castor_infer_work_request_model(work)), "body.mlmodelc");
+        assert_eq!(part_request_name(infer::castor_infer_work_request_input(work)), "src");
+        assert_eq!(part_request_name(infer::castor_infer_work_request_output(work)), "layers");
+        assert_eq!(infer::castor_infer_work_request_output_count(work), 1);
+        assert_eq!(part_request_name(infer::castor_infer_work_request_output_at(work, 0)), "layers");
+        assert!(infer::castor_infer_work_request_output_at(work, 1).is_null());
+        assert_eq!(infer::castor_infer_work_request_batch_count(work), 1);
+        assert_eq!(part_request_shape(work), [1, 4, 16, 16]);
+
+        // Answer before input is rejected.
+        let body = part_body_answer(true);
+        assert_eq!(
+            infer::castor_infer_part_decompose_body_finish(work, body.as_ptr(), body.len()),
+            CASTOR_INVALID_STATE
+        );
+        let mut body_input = vec![7.0f32; 4 * 16 * 16];
+        assert_eq!(
+            infer::castor_infer_part_decompose_write_body_input(work, body_input.as_mut_ptr(), body_input.len() - 1),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_part_decompose_write_body_input(work, body_input.as_mut_ptr(), body_input.len()),
+            CASTOR_OK
+        );
+        assert!(infer::castor_infer_work_request_model(work).is_null());
+        assert_eq!(
+            infer::castor_infer_part_decompose_write_body_input(work, body_input.as_mut_ptr(), body_input.len()),
+            CASTOR_INVALID_STATE
+        );
+        // Wrong length and NaN answers are rejected and leave the state usable.
+        assert_eq!(
+            infer::castor_infer_part_decompose_body_finish(work, body.as_ptr(), body.len() - 1),
+            CASTOR_INVALID_ARGUMENT
+        );
+        let mut nan_body = body.clone();
+        nan_body[17] = f32::NAN;
+        assert_eq!(
+            infer::castor_infer_part_decompose_body_finish(work, nan_body.as_ptr(), nan_body.len()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_part_decompose_body_finish(work, body.as_ptr(), body.len()),
+            CASTOR_OK
+        );
+        // Head request (head marked in the body answer).
+        assert_eq!(part_request_name(infer::castor_infer_work_request_model(work)), "head.mlmodelc");
+        assert_eq!(part_request_shape(work), [1, 4, 16, 16]);
+        assert_eq!(infer::castor_infer_work_request_batch_count(work), 1);
+        let mut head_input = vec![3.0f32; 4 * 16 * 16];
+        assert_eq!(
+            infer::castor_infer_part_decompose_write_head_input(work, head_input.as_mut_ptr(), head_input.len()),
+            CASTOR_OK
+        );
+        let head = part_head_answer();
+        assert_eq!(
+            infer::castor_infer_part_decompose_head_finish(work, head.as_ptr(), head.len() - 1),
+            CASTOR_INVALID_ARGUMENT
+        );
+        let mut nan_head = head.clone();
+        nan_head[5] = f32::NAN;
+        assert_eq!(
+            infer::castor_infer_part_decompose_head_finish(work, nan_head.as_ptr(), nan_head.len()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_part_decompose_head_finish(work, head.as_ptr(), head.len()),
+            CASTOR_OK
+        );
+        // Refiner batches: batch size at most 2, items written in order.
+        let tile_values = 12 * 64 * 64;
+        let answer_len = 4 * 64 * 64;
+        let mut batches = 0usize;
+        let mut tiles_seen = 0usize;
+        for _ in 0..1000 {
+            if infer::castor_infer_work_request_model(work).is_null() {
+                break;
+            }
+            assert_eq!(part_request_name(infer::castor_infer_work_request_model(work)), "refiner.mlmodelc");
+            assert_eq!(part_request_name(infer::castor_infer_work_request_input(work)), "tile_in");
+            assert_eq!(part_request_name(infer::castor_infer_work_request_output(work)), "rgba_out");
+            assert_eq!(part_request_shape(work), [1, 12, 64, 64]);
+            let batch = infer::castor_infer_work_request_batch_count(work) as usize;
+            assert!(batch >= 1 && batch <= 2, "batch {batch}");
+            batches += 1;
+            tiles_seen += batch;
+            let mut inputs = Vec::new();
+            for item in 0..batch {
+                let mut values = vec![0.0f32; tile_values];
+                assert_eq!(
+                    infer::castor_infer_part_decompose_write_refiner_input(
+                        work, (item + 1) as u32, values.as_mut_ptr(), values.len()),
+                    CASTOR_INVALID_ARGUMENT
+                );
+                assert_eq!(
+                    infer::castor_infer_part_decompose_write_refiner_input(
+                        work, item as u32, values.as_mut_ptr(), values.len() - 1),
+                    CASTOR_INVALID_ARGUMENT
+                );
+                assert_eq!(
+                    infer::castor_infer_part_decompose_write_refiner_input(
+                        work, item as u32, values.as_mut_ptr(), values.len()),
+                    CASTOR_OK
+                );
+                inputs.push(values);
+            }
+            assert!(infer::castor_infer_work_request_model(work).is_null());
+            let answers: Vec<Vec<f32>> = (0..batch)
+                .map(|_| vec![0.4f32; answer_len])
+                .collect();
+            let pointers: Vec<*const f32> = answers.iter().map(|answer| answer.as_ptr()).collect();
+            let lengths: Vec<usize> = answers.iter().map(|answer| answer.len()).collect();
+            // Too many answers and NaN answers are rejected without advancing.
+            let mut too_many = pointers.clone();
+            too_many.push(answers[0].as_ptr());
+            let mut too_many_lengths = lengths.clone();
+            too_many_lengths.push(answer_len);
+            assert_eq!(
+                infer::castor_infer_part_decompose_refiner_finish(
+                    work, too_many.as_ptr(), too_many_lengths.as_ptr(), batch + 1),
+                CASTOR_INVALID_ARGUMENT
+            );
+            let mut nan_answers = answers.clone();
+            nan_answers[0][11] = f32::NAN;
+            let nan_pointers: Vec<*const f32> = nan_answers.iter().map(|answer| answer.as_ptr()).collect();
+            assert_eq!(
+                infer::castor_infer_part_decompose_refiner_finish(
+                    work, nan_pointers.as_ptr(), lengths.as_ptr(), batch),
+                CASTOR_INVALID_ARGUMENT
+            );
+            assert_eq!(
+                infer::castor_infer_part_decompose_refiner_finish(
+                    work, pointers.as_ptr(), lengths.as_ptr(), batch),
+                CASTOR_OK
+            );
+        }
+        assert!(batches >= 1 && tiles_seen >= 1, "batches {batches} tiles {tiles_seen}");
+
+        let mut info = infer::CastorInferPartInfo::default();
+        assert_eq!(infer::castor_infer_part_decompose_info(work, &mut info), CASTOR_OK);
+        assert_eq!(info.part_count, 24);
+        assert_eq!((info.canvas_width, info.canvas_height), (128, 256));
+        assert_eq!(info.has_head_box, 1);
+        assert!(info.head_box[2] > info.head_box[0] && info.head_box[3] > info.head_box[1]);
+        assert_eq!(info.mapping.source_width, 8);
+        assert_eq!(info.mapping.source_height, 16);
+        assert_eq!(info.mapping.canvas_width, 128);
+        assert_eq!(info.mapping.canvas_height, 256);
+        assert_eq!(info.refiner_tiles as usize, tiles_seen);
+        assert_eq!(info.has_depth_input, 1);
+        assert_eq!((info.depth_frame_width, info.depth_frame_height), (16, 16));
+        assert_eq!((info.depth_fitted_width, info.depth_fitted_height), (8, 16));
+        assert_eq!(info.depth_offset_x, 4);
+
+        let canvas_bytes = 128 * 256 * 4;
+        for index in 0..24u32 {
+            let mut layer = vec![0u8; canvas_bytes];
+            assert_eq!(
+                infer::castor_infer_part_decompose_take_layer(
+                    work, index, layer.as_mut_ptr(), layer.len() - 1),
+                CASTOR_INVALID_ARGUMENT
+            );
+            assert_eq!(
+                infer::castor_infer_part_decompose_take_layer(
+                    work, index, layer.as_mut_ptr(), layer.len()),
+                CASTOR_OK
+            );
+            assert!(layer.iter().any(|&byte| byte != 0), "layer {index} empty");
+            assert_eq!(
+                infer::castor_infer_part_decompose_take_layer(
+                    work, index, layer.as_mut_ptr(), layer.len()),
+                CASTOR_INVALID_STATE
+            );
+        }
+        assert_eq!(
+            infer::castor_infer_part_decompose_take_layer(
+                work, 24, vec![0u8; canvas_bytes].as_mut_ptr(), canvas_bytes),
+            CASTOR_INVALID_ARGUMENT
+        );
+        let mut canvas = vec![0u8; canvas_bytes];
+        assert_eq!(
+            infer::castor_infer_part_decompose_take_canvas(work, canvas.as_mut_ptr(), canvas.len()),
+            CASTOR_OK
+        );
+        assert_eq!(
+            infer::castor_infer_part_decompose_take_canvas(work, canvas.as_mut_ptr(), canvas.len()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        let mut picture = vec![0.0f32; 4 * 16 * 16];
+        assert_eq!(
+            infer::castor_infer_part_decompose_take_depth_picture(work, picture.as_mut_ptr(), picture.len()),
+            CASTOR_OK
+        );
+        for index in 0..24u32 {
+            let mut alpha = vec![0u8; 16 * 16];
+            assert_eq!(
+                infer::castor_infer_part_decompose_take_depth_alpha(
+                    work, index, alpha.as_mut_ptr(), alpha.len()),
+                CASTOR_OK
+            );
+            if index == 14 {
+                assert!(alpha.iter().any(|&value| value != 0), "face depth alpha");
+            }
+        }
+        assert_eq!(
+            infer::castor_infer_part_decompose_take_depth_alpha(
+                work, 0, vec![0u8; 16 * 16].as_mut_ptr(), 16 * 16),
+            CASTOR_INVALID_STATE
+        );
+        assert_eq!(infer::castor_infer_work_destroy(work), ());
+    }
+}
+
+#[test]
+fn part_decompose_ffi_empty_and_no_head_states() {
+    unsafe {
+        let description = PartTestDescription::new();
+        let c_description = description.c();
+        let empty = vec![0u8; 8 * 16 * 4];
+        let mut work: *mut infer::CastorInferWork = std::ptr::null_mut();
+        assert_eq!(infer::castor_infer_work_create(&mut work), CASTOR_OK);
+        assert_eq!(
+            infer::castor_infer_part_decompose_begin(
+                work, &c_description, empty.as_ptr(), empty.len(), 8, 16, 0, 2),
+            infer::CASTOR_INFER_PART_EMPTY
+        );
+        // The failed begin leaves the handle empty and reusable.
+        let rgba = part_picture(8, 16);
+        assert_eq!(
+            infer::castor_infer_part_decompose_begin(
+                work, &c_description, rgba.as_ptr(), rgba.len(), 8, 16, 0, 0),
+            CASTOR_OK
+        );
+        assert_eq!(infer::castor_infer_work_request_batch_count(work), 1);
+        let mut info = infer::CastorInferPartInfo::default();
+        assert_eq!(infer::castor_infer_part_decompose_info(work, &mut info), CASTOR_INVALID_STATE);
+        assert_eq!(
+            infer::castor_infer_part_decompose_take_canvas(
+                work, vec![0u8; 4].as_mut_ptr(), 4),
+            CASTOR_INVALID_STATE
+        );
+        let plain = part_body_answer(false);
+        assert_eq!(
+            infer::castor_infer_part_decompose_body_finish(work, plain.as_ptr(), plain.len()),
+            CASTOR_INVALID_STATE
+        );
+        let mut body_input = vec![0.0f32; 4 * 16 * 16];
+        assert_eq!(
+            infer::castor_infer_part_decompose_write_body_input(work, body_input.as_mut_ptr(), body_input.len()),
+            CASTOR_OK
+        );
+        assert_eq!(
+            infer::castor_infer_part_decompose_body_finish(work, plain.as_ptr(), plain.len()),
+            CASTOR_OK
+        );
+        // No head: no head request, no refiner request (all alphas culled).
+        assert!(infer::castor_infer_work_request_model(work).is_null());
+        assert_eq!(infer::castor_infer_part_decompose_info(work, &mut info), CASTOR_OK);
+        assert_eq!(info.part_count, 24);
+        assert_eq!(info.has_head_box, 0);
+        assert_eq!(info.refiner_tiles, 0);
+        assert_eq!(info.has_depth_input, 0);
+        for index in 0..24u32 {
+            let mut layer = vec![0u8; 128 * 256 * 4];
+            assert_eq!(
+                infer::castor_infer_part_decompose_take_layer(
+                    work, index, layer.as_mut_ptr(), layer.len()),
+                CASTOR_OK
+            );
+        }
+        // Poisoned handles reject part calls until destroyed.
+        let mut poisoned: *mut infer::CastorInferWork = std::ptr::null_mut();
+        assert_eq!(infer::castor_infer_work_create(&mut poisoned), CASTOR_OK);
+        assert_eq!(castor_test_panic_on_infer_work(poisoned), CASTOR_INTERNAL_ERROR);
+        assert_eq!(
+            infer::castor_infer_part_decompose_begin(
+                poisoned, &c_description, rgba.as_ptr(), rgba.len(), 8, 16, 0, 2),
+            CASTOR_INTERNAL_ERROR
+        );
+        assert_eq!(infer::castor_infer_work_destroy(poisoned), ());
+        assert_eq!(infer::castor_infer_work_destroy(work), ());
     }
 }

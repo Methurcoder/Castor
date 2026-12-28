@@ -7,12 +7,14 @@
 //! in the same call. Every handle entry point uses `handle(...)` so a panic
 //! leaves the handle usable only for destruction.
 
+use std::ffi::{c_char, CStr};
 use std::ptr;
 use std::slice;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use castor_infer::face::{self, FaceError};
 use castor_infer::limits::{self, LimitError};
+use castor_infer::part::{self, PartError, PartMapping};
 use castor_infer::segmentation::{self, Letterbox};
 
 use crate::{
@@ -23,6 +25,10 @@ use crate::{
 /// with no face. It is not an error: the caller returns nil without falling
 /// back to Swift.
 pub const CASTOR_INFER_FACE_NONE: i32 = 4;
+
+/// Status returned by `castor_infer_part_decompose_begin` when no pixel has
+/// alpha > 0 (Swift `PartDecompositionError.emptyImage`).
+pub const CASTOR_INFER_PART_EMPTY: i32 = 5;
 
 /// One lent model-answer tensor (mirrors `CastorInferTensorView` in
 /// `castor_infer.h`).
@@ -35,6 +41,102 @@ pub struct CastorInferTensorView {
     pub dim1: u32,
     pub dim2: u32,
     pub dim3: u32,
+}
+
+#[repr(C)]
+pub struct CastorInferStudentDescription {
+    pub model: *const c_char,
+    pub onnx: *const c_char,
+    pub input: *const c_char,
+    pub output: *const c_char,
+    pub tags: *const u8,
+    pub tags_length: usize,
+    pub height: u32,
+    pub width: u32,
+    pub tag_count: u32,
+    pub has_crop_threshold: u32,
+    pub crop_threshold: f32,
+}
+
+#[repr(C)]
+pub struct CastorInferRefinerDescription {
+    pub model: *const c_char,
+    pub onnx: *const c_char,
+    pub input: *const c_char,
+    pub output: *const c_char,
+    pub tile: u32,
+    pub overlap: u32,
+    pub factor: f32,
+    pub cull: f32,
+}
+
+#[repr(C)]
+pub struct CastorInferPartDescription {
+    pub format: i64,
+    pub name: *const c_char,
+    pub version: *const c_char,
+    pub precision: *const c_char,
+    pub body: CastorInferStudentDescription,
+    pub head: CastorInferStudentDescription,
+    pub refiner: CastorInferRefinerDescription,
+    pub draw_order: *const u8,
+    pub draw_order_length: usize,
+    pub canvas_long_side: u32,
+    pub canvas_multiple: u32,
+    pub draw_order_count: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct CastorInferPartMapping {
+    pub source_width: i64,
+    pub source_height: i64,
+    pub crop_x: i64,
+    pub crop_y: i64,
+    pub pad_x: i64,
+    pub pad_y: i64,
+    pub padded_width: i64,
+    pub padded_height: i64,
+    pub canvas_width: i64,
+    pub canvas_height: i64,
+}
+
+impl From<PartMapping> for CastorInferPartMapping {
+    fn from(mapping: PartMapping) -> Self {
+        Self {
+            source_width: mapping.source_width,
+            source_height: mapping.source_height,
+            crop_x: mapping.crop_x,
+            crop_y: mapping.crop_y,
+            pad_x: mapping.pad_x,
+            pad_y: mapping.pad_y,
+            padded_width: mapping.padded_width,
+            padded_height: mapping.padded_height,
+            canvas_width: mapping.canvas_width,
+            canvas_height: mapping.canvas_height,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct CastorInferPartInfo {
+    pub canvas_width: u32,
+    pub canvas_height: u32,
+    pub part_count: u32,
+    pub has_head_box: u32,
+    pub head_box: [i64; 4],
+    pub mapping: CastorInferPartMapping,
+    pub refiner_tiles: u32,
+    pub has_depth_input: u32,
+    pub depth_frame_width: u32,
+    pub depth_frame_height: u32,
+    pub depth_offset_x: i64,
+    pub depth_offset_y: i64,
+    pub depth_fitted_width: u32,
+    pub depth_fitted_height: u32,
+    pub depth_canvas_width: u32,
+    pub depth_canvas_height: u32,
 }
 
 enum WorkState {
@@ -50,6 +152,7 @@ enum WorkState {
         source_height: usize,
     },
     Face(face::FaceSession),
+    Part(part::PartSession),
     Finished,
 }
 
@@ -74,6 +177,20 @@ impl WorkState {
     fn face(&mut self) -> Option<&mut face::FaceSession> {
         match self {
             WorkState::Face(session) => Some(session),
+            _ => None,
+        }
+    }
+
+    fn part_request(&self) -> Option<part::PartRequest<'_>> {
+        match self {
+            WorkState::Part(session) => session.request(),
+            _ => None,
+        }
+    }
+
+    fn part(&mut self) -> Option<&mut part::PartSession> {
+        match self {
+            WorkState::Part(session) => Some(session),
             _ => None,
         }
     }
@@ -116,6 +233,134 @@ fn face_status(error: FaceError) -> i32 {
         FaceError::InvalidState => CASTOR_INVALID_STATE,
         FaceError::Allocation => CASTOR_INTERNAL_ERROR,
     }
+}
+
+fn part_status(error: PartError) -> i32 {
+    match error {
+        PartError::InvalidArgument => CASTOR_INVALID_ARGUMENT,
+        PartError::InvalidState => CASTOR_INVALID_STATE,
+        PartError::Allocation => CASTOR_INTERNAL_ERROR,
+        PartError::EmptyImage => CASTOR_INFER_PART_EMPTY,
+    }
+}
+
+fn c_string(pointer: *const c_char) -> Result<String, LimitError> {
+    if pointer.is_null() {
+        return Err(LimitError::InvalidArgument);
+    }
+    let bytes = unsafe { CStr::from_ptr(pointer) }.to_bytes();
+    std::str::from_utf8(bytes)
+        .map(str::to_owned)
+        .map_err(|_| LimitError::InvalidArgument)
+}
+
+fn optional_c_string(pointer: *const c_char) -> Result<Option<String>, LimitError> {
+    if pointer.is_null() {
+        Ok(None)
+    } else {
+        c_string(pointer).map(Some)
+    }
+}
+
+fn tag_list(pointer: *const u8, length: usize, count: u32) -> Result<Vec<String>, LimitError> {
+    let count = count as usize;
+    if count > limits::MAX_PARTS {
+        return Err(LimitError::InvalidArgument);
+    }
+    let mut tags: Vec<String> = Vec::new();
+    limits::reserve_exact(&mut tags, count)?;
+    if count == 0 {
+        if length != 0 {
+            return Err(LimitError::InvalidArgument);
+        }
+        return Ok(tags);
+    }
+    if pointer.is_null() || length == 0 {
+        return Err(LimitError::InvalidArgument);
+    }
+    let bytes = unsafe { slice::from_raw_parts(pointer, length) };
+    let mut start = 0usize;
+    for _ in 0..count {
+        if start >= bytes.len() {
+            return Err(LimitError::InvalidArgument);
+        }
+        let end = bytes[start..]
+            .iter()
+            .position(|&byte| byte == 0)
+            .map(|offset| start + offset)
+            .ok_or(LimitError::InvalidArgument)?;
+        let text = std::str::from_utf8(&bytes[start..end]).map_err(|_| LimitError::InvalidArgument)?;
+        let mut owned = String::new();
+        owned.try_reserve_exact(text.len()).map_err(|_| LimitError::Allocation)?;
+        owned.push_str(text);
+        tags.push(owned);
+        start = end + 1;
+    }
+    if start != bytes.len() {
+        return Err(LimitError::InvalidArgument);
+    }
+    Ok(tags)
+}
+
+unsafe fn parse_student(description: &CastorInferStudentDescription) -> Result<part::StudentSpec, LimitError> {
+    let tags = tag_list(description.tags, description.tags_length, description.tag_count)?;
+    Ok(part::StudentSpec {
+        model: c_string(description.model)?,
+        onnx: optional_c_string(description.onnx)?,
+        input: c_string(description.input)?,
+        output: c_string(description.output)?,
+        height: description.height as usize,
+        width: description.width as usize,
+        tags,
+        crop_threshold: if description.has_crop_threshold != 0 {
+            Some(description.crop_threshold)
+        } else {
+            None
+        },
+    })
+}
+
+unsafe fn parse_description(
+    description: *const CastorInferPartDescription,
+) -> Result<part::OwnedDescription, LimitError> {
+    if description.is_null() {
+        return Err(LimitError::InvalidArgument);
+    }
+    let description = &*description;
+    let body = parse_student(&description.body)?;
+    let head = parse_student(&description.head)?;
+    let refiner = part::RefinerSpec {
+        model: c_string(description.refiner.model)?,
+        onnx: optional_c_string(description.refiner.onnx)?,
+        input: c_string(description.refiner.input)?,
+        output: c_string(description.refiner.output)?,
+        tile: description.refiner.tile as usize,
+        overlap: description.refiner.overlap as usize,
+        factor: description.refiner.factor,
+        cull: description.refiner.cull,
+    };
+    let draw_order = tag_list(
+        description.draw_order,
+        description.draw_order_length,
+        description.draw_order_count,
+    )?;
+    let spec = part::PartSpec {
+        format: description.format,
+        name: c_string(description.name)?,
+        version: c_string(description.version)?,
+        precision: optional_c_string(description.precision)?,
+        canvas_long_side: description.canvas_long_side as usize,
+        canvas_multiple: description.canvas_multiple as usize,
+        body,
+        head,
+        refiner,
+        draw_order,
+    };
+    part::OwnedDescription::new(spec).map_err(|error| match error {
+        PartError::InvalidArgument => LimitError::InvalidArgument,
+        PartError::Allocation => LimitError::Allocation,
+        _ => LimitError::InvalidArgument,
+    })
 }
 
 /// Borrows the lent answer tensors for the duration of `body`. Every pointer
@@ -215,6 +460,8 @@ crate::castor_ffi! {
             segmentation::MODEL_NAME_C.as_ptr()
         } else if let Some(request) = work.state.face_request() {
             request.model.as_ptr()
+        } else if let Some(request) = work.state.part_request() {
+            request.model.as_ptr() as *const u8
         } else {
             ptr::null()
         }
@@ -232,6 +479,8 @@ crate::castor_ffi! {
             segmentation::INPUT_NAME_C.as_ptr()
         } else if let Some(request) = work.state.face_request() {
             request.input.as_ptr()
+        } else if let Some(request) = work.state.part_request() {
+            request.input.as_ptr() as *const u8
         } else {
             ptr::null()
         }
@@ -251,6 +500,8 @@ crate::castor_ffi! {
             segmentation::OUTPUT_NAME_C.as_ptr()
         } else if let Some(request) = work.state.face_request() {
             request.outputs.first().map(|name| name.as_ptr()).unwrap_or(ptr::null())
+        } else if let Some(request) = work.state.part_request() {
+            request.output.as_ptr() as *const u8
         } else {
             ptr::null()
         }
@@ -269,6 +520,29 @@ crate::castor_ffi! {
             1
         } else if let Some(request) = work.state.face_request() {
             request.outputs.len() as u32
+        } else if work.state.part_request().is_some() {
+            1
+        } else {
+            0
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// Number of tensors in the active model request: 1 for the
+    /// single-tensor requests and the tile count for a refiner batch; 0 when
+    /// no request is pending.
+    fn castor_infer_work_request_batch_count(work: *const CastorInferWork) handle(work) -> u32 {
+        if work.is_null() {
+            return 0;
+        }
+        let work = unsafe { &*work };
+        if work.state.segmentation().is_some() {
+            1
+        } else if work.state.face_request().is_some() {
+            1
+        } else if let Some(request) = work.state.part_request() {
+            request.batch_count
         } else {
             0
         }
@@ -295,6 +569,12 @@ crate::castor_ffi! {
             }
         } else if let Some(request) = work.state.face_request() {
             request.outputs.get(index).map(|name| name.as_ptr()).unwrap_or(ptr::null())
+        } else if let Some(request) = work.state.part_request() {
+            if index == 0 {
+                request.output.as_ptr() as *const u8
+            } else {
+                ptr::null()
+            }
         } else {
             ptr::null()
         }
@@ -327,6 +607,16 @@ crate::castor_ffi! {
             return CASTOR_OK;
         }
         if let Some(request) = work.state.face_request() {
+            if capacity < request.rank as u32 {
+                return CASTOR_INVALID_ARGUMENT;
+            }
+            unsafe {
+                ptr::copy_nonoverlapping(request.shape.as_ptr(), out_dims, request.rank);
+                *out_rank = request.rank as u32;
+            }
+            return CASTOR_OK;
+        }
+        if let Some(request) = work.state.part_request() {
             if capacity < request.rank as u32 {
                 return CASTOR_INVALID_ARGUMENT;
             }
@@ -678,6 +968,335 @@ crate::castor_ffi! {
             Ok(Ok(())) => CASTOR_OK,
             Ok(Err(error)) => face_status(error),
             Err(error) => status_for(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// Starts the part decomposition: validates the description, builds the
+    /// canvas and body letterbox, and leaves the body student request active.
+    fn castor_infer_part_decompose_begin(
+        work: *mut CastorInferWork,
+        description: *const CastorInferPartDescription,
+        rgba: *const u8,
+        rgba_length: usize,
+        width: u32,
+        height: u32,
+        keeps_depth_input: u8,
+        refiner_batch: u32,
+    ) handle(work) -> i32 {
+        if work.is_null() || description.is_null() || rgba.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let work = unsafe { &mut *work };
+        if !matches!(work.state, WorkState::Empty) {
+            return CASTOR_INVALID_STATE;
+        }
+        let width = width as usize;
+        let height = height as usize;
+        if let Err(error) = part::check_part_description_inputs(width, height, rgba_length) {
+            return status_for(error);
+        }
+        let owned = match unsafe { parse_description(description) } {
+            Ok(owned) => owned,
+            Err(error) => return status_for(error),
+        };
+        let pixels = unsafe { slice::from_raw_parts(rgba, rgba_length) };
+        match part::PartSession::begin(
+            owned,
+            pixels,
+            width,
+            height,
+            keeps_depth_input != 0,
+            refiner_batch as usize,
+        ) {
+            Ok(session) => {
+                work.state = WorkState::Part(session);
+                CASTOR_OK
+            }
+            Err(error) => part_status(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// Writes the `[1, 4, bodyH, bodyW]` body student input from the stored
+    /// letterboxed canvas.
+    fn castor_infer_part_decompose_write_body_input(
+        work: *mut CastorInferWork,
+        out_values: *mut f32,
+        out_values_length: usize,
+    ) handle(work) -> i32 {
+        if work.is_null() || out_values.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let work = unsafe { &mut *work };
+        let Some(session) = work.state.part() else {
+            return CASTOR_INVALID_STATE;
+        };
+        let out = unsafe { slice::from_raw_parts_mut(out_values, out_values_length) };
+        match session.write_body_input(out) {
+            Ok(()) => CASTOR_OK,
+            Err(error) => part_status(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// Consumes the lent body student answer.
+    fn castor_infer_part_decompose_body_finish(
+        work: *mut CastorInferWork,
+        answer: *const f32,
+        answer_length: usize,
+    ) handle(work) -> i32 {
+        if work.is_null() || answer.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let work = unsafe { &mut *work };
+        let Some(session) = work.state.part() else {
+            return CASTOR_INVALID_STATE;
+        };
+        let answer = unsafe { slice::from_raw_parts(answer, answer_length) };
+        match session.body_finish(answer) {
+            Ok(()) => CASTOR_OK,
+            Err(error) => part_status(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// Writes the `[1, 4, headH, headW]` head student input.
+    fn castor_infer_part_decompose_write_head_input(
+        work: *mut CastorInferWork,
+        out_values: *mut f32,
+        out_values_length: usize,
+    ) handle(work) -> i32 {
+        if work.is_null() || out_values.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let work = unsafe { &mut *work };
+        let Some(session) = work.state.part() else {
+            return CASTOR_INVALID_STATE;
+        };
+        let out = unsafe { slice::from_raw_parts_mut(out_values, out_values_length) };
+        match session.write_head_input(out) {
+            Ok(()) => CASTOR_OK,
+            Err(error) => part_status(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// Consumes the lent head student answer.
+    fn castor_infer_part_decompose_head_finish(
+        work: *mut CastorInferWork,
+        answer: *const f32,
+        answer_length: usize,
+    ) handle(work) -> i32 {
+        if work.is_null() || answer.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let work = unsafe { &mut *work };
+        let Some(session) = work.state.part() else {
+            return CASTOR_INVALID_STATE;
+        };
+        let answer = unsafe { slice::from_raw_parts(answer, answer_length) };
+        match session.head_finish(answer) {
+            Ok(()) => CASTOR_OK,
+            Err(error) => part_status(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// Writes item `item` of the pending refiner batch input.
+    fn castor_infer_part_decompose_write_refiner_input(
+        work: *mut CastorInferWork,
+        item: u32,
+        out_values: *mut f32,
+        out_values_length: usize,
+    ) handle(work) -> i32 {
+        if work.is_null() || out_values.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let work = unsafe { &mut *work };
+        let Some(session) = work.state.part() else {
+            return CASTOR_INVALID_STATE;
+        };
+        let out = unsafe { slice::from_raw_parts_mut(out_values, out_values_length) };
+        match session.write_refiner_input(item, out) {
+            Ok(()) => CASTOR_OK,
+            Err(error) => part_status(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// Consumes the lent refiner batch answers.
+    fn castor_infer_part_decompose_refiner_finish(
+        work: *mut CastorInferWork,
+        answers: *const *const f32,
+        lengths: *const usize,
+        count: usize,
+    ) handle(work) -> i32 {
+        if work.is_null() || count > limits::MAX_TILES {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        if count > 0 && (answers.is_null() || lengths.is_null()) {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let work = unsafe { &mut *work };
+        let Some(session) = work.state.part() else {
+            return CASTOR_INVALID_STATE;
+        };
+        let mut refs: Vec<&[f32]> = Vec::new();
+        if let Err(error) = limits::reserve_exact(&mut refs, count) {
+            return status_for(error);
+        }
+        if count > 0 {
+            let raw_answers = unsafe { slice::from_raw_parts(answers, count) };
+            let raw_lengths = unsafe { slice::from_raw_parts(lengths, count) };
+            for index in 0..count {
+                let length = raw_lengths[index];
+                if raw_answers[index].is_null() || length == 0 || length > limits::MAX_MODEL_VALUES {
+                    return CASTOR_INVALID_ARGUMENT;
+                }
+                refs.push(unsafe { slice::from_raw_parts(raw_answers[index], length) });
+            }
+        }
+        match session.refiner_finish(&refs) {
+            Ok(()) => CASTOR_OK,
+            Err(error) => part_status(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// Writes the finished decomposition metadata.
+    fn castor_infer_part_decompose_info(
+        work: *const CastorInferWork,
+        out_info: *mut CastorInferPartInfo,
+    ) handle(work) -> i32 {
+        if work.is_null() || out_info.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let work = unsafe { &*work };
+        let WorkState::Part(session) = &work.state else {
+            return CASTOR_INVALID_STATE;
+        };
+        let info = match session.info() {
+            Ok(info) => info,
+            Err(error) => return part_status(error),
+        };
+        let target = unsafe { &mut *out_info };
+        *target = CastorInferPartInfo {
+            canvas_width: info.canvas_width,
+            canvas_height: info.canvas_height,
+            part_count: info.part_count,
+            has_head_box: if info.has_head_box { 1 } else { 0 },
+            head_box: info.head_box,
+            mapping: info.mapping.into(),
+            refiner_tiles: info.refiner_tiles,
+            has_depth_input: if info.has_depth_input { 1 } else { 0 },
+            depth_frame_width: info.depth_frame_width,
+            depth_frame_height: info.depth_frame_height,
+            depth_offset_x: info.depth_offset_x,
+            depth_offset_y: info.depth_offset_y,
+            depth_fitted_width: info.depth_fitted_width,
+            depth_fitted_height: info.depth_fitted_height,
+            depth_canvas_width: info.depth_canvas_width,
+            depth_canvas_height: info.depth_canvas_height,
+        };
+        CASTOR_OK
+    }
+}
+
+crate::castor_ffi! {
+    /// Copies layer `index` into caller storage and releases Rust's buffer.
+    fn castor_infer_part_decompose_take_layer(
+        work: *mut CastorInferWork,
+        index: u32,
+        out_bytes: *mut u8,
+        out_bytes_length: usize,
+    ) handle(work) -> i32 {
+        if work.is_null() || out_bytes.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let work = unsafe { &mut *work };
+        let Some(session) = work.state.part() else {
+            return CASTOR_INVALID_STATE;
+        };
+        let out = unsafe { slice::from_raw_parts_mut(out_bytes, out_bytes_length) };
+        match session.take_layer(index as usize, out) {
+            Ok(()) => CASTOR_OK,
+            Err(error) => part_status(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// Copies the canvas into caller storage and releases Rust's buffer.
+    fn castor_infer_part_decompose_take_canvas(
+        work: *mut CastorInferWork,
+        out_bytes: *mut u8,
+        out_bytes_length: usize,
+    ) handle(work) -> i32 {
+        if work.is_null() || out_bytes.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let work = unsafe { &mut *work };
+        let Some(session) = work.state.part() else {
+            return CASTOR_INVALID_STATE;
+        };
+        let out = unsafe { slice::from_raw_parts_mut(out_bytes, out_bytes_length) };
+        match session.take_canvas(out) {
+            Ok(()) => CASTOR_OK,
+            Err(error) => part_status(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// Copies the depth input picture into caller storage and releases it.
+    fn castor_infer_part_decompose_take_depth_picture(
+        work: *mut CastorInferWork,
+        out_values: *mut f32,
+        out_values_length: usize,
+    ) handle(work) -> i32 {
+        if work.is_null() || out_values.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let work = unsafe { &mut *work };
+        let Some(session) = work.state.part() else {
+            return CASTOR_INVALID_STATE;
+        };
+        let out = unsafe { slice::from_raw_parts_mut(out_values, out_values_length) };
+        match session.take_depth_picture(out) {
+            Ok(()) => CASTOR_OK,
+            Err(error) => part_status(error),
+        }
+    }
+}
+
+crate::castor_ffi! {
+    /// Copies depth alpha `index` into caller storage and releases it.
+    fn castor_infer_part_decompose_take_depth_alpha(
+        work: *mut CastorInferWork,
+        index: u32,
+        out_bytes: *mut u8,
+        out_bytes_length: usize,
+    ) handle(work) -> i32 {
+        if work.is_null() || out_bytes.is_null() {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        let work = unsafe { &mut *work };
+        let Some(session) = work.state.part() else {
+            return CASTOR_INVALID_STATE;
+        };
+        let out = unsafe { slice::from_raw_parts_mut(out_bytes, out_bytes_length) };
+        match session.take_depth_alpha(index as usize, out) {
+            Ok(()) => CASTOR_OK,
+            Err(error) => part_status(error),
         }
     }
 }

@@ -159,7 +159,8 @@ let package = Package(
                     swiftSettings: rustSwiftSettings),
         .testTarget(name: "ArilsSubjectInferenceTests", dependencies: ["ArilsSubjectInference", "ArilsInference", "ArilsCore"],
                     swiftSettings: rustSwiftSettings),
-        .testTarget(name: "ArilsPartInferenceTests", dependencies: ["ArilsPartInference", "ArilsInference", "ArilsRigPortable"]),
+        .testTarget(name: "ArilsPartInferenceTests", dependencies: ["ArilsPartInference", "ArilsInference", "ArilsRigPortable", "ArilsCore"],
+                    swiftSettings: rustSwiftSettings),
         .testTarget(name: "ArilsMotionTests", dependencies: ["ArilsMotion"], swiftSettings: rustSwiftSettings),
         .testTarget(name: "ArilsTests", dependencies: ["Arils"]),
     ] + (rustCoreEnabled ? [

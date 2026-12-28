@@ -95,6 +95,28 @@ public final class PartDecomposer: @unchecked Sendable {
     /// `keepsDepthInput` also keeps what the depth model reads (`PartLayers.depthInput`).
     public func decompose(rgba: [UInt8], width: Int, height: Int, keepsDepthInput: Bool = false,
                           isCancelled: @Sendable () -> Bool = { false }) throws -> PartLayers {
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.partDecompose) {
+            do {
+                let result = try Self.rustDecompose(
+                    description: description, body: body, head: head, refiner: refiner,
+                    rgba: rgba, width: width, height: height, keepsDepthInput: keepsDepthInput,
+                    refinerBatch: max(1, refinerBatch), isCancelled: isCancelled)
+                RustCoreActivity.recordRust(.partDecompose)
+                return result
+            } catch PartRustFailure.failed {
+                RustCoreActivity.recordFallback(.partDecompose)
+            }
+            // Rust failed part-way: restart the whole public entry in Swift.
+        }
+        #endif
+        return try decomposeInSwift(rgba: rgba, width: width, height: height,
+                                    keepsDepthInput: keepsDepthInput, isCancelled: isCancelled)
+    }
+
+    /// The original Swift implementation, unchanged.
+    private func decomposeInSwift(rgba: [UInt8], width: Int, height: Int, keepsDepthInput: Bool = false,
+                                  isCancelled: @Sendable () -> Bool = { false }) throws -> PartLayers {
         guard width > 0, height > 0, rgba.count == width * height * 4 else { throw PartDecompositionError.invalidImage }
         func checkCancellation() throws { if isCancelled() { throw CancellationError() } }
         let started = Date()
