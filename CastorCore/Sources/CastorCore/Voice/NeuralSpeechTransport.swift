@@ -32,13 +32,44 @@ public nonisolated struct NeuralSpeechTransport: Sendable {
     }
     public let endpoint:URL
     private let session:URLSession
+    /// True when the original session was the shared session, plain http was
+    /// validated, and the neuralSpeech module chose Rust. Custom URLSessions
+    /// (including fake test sessions) and https stay entirely in Swift.
+    private let usesRustTransport: Bool
+
     public init(endpoint:URL=defaultEndpoint,session:URLSession = .shared) throws {
         guard let c=URLComponents(url:endpoint,resolvingAgainstBaseURL:false),
               ["http","https"].contains(c.scheme?.lowercased() ?? ""),
               ["localhost","127.0.0.1","::1","[::1]"].contains(c.host?.lowercased() ?? ""),
               c.user==nil,c.password==nil,c.query==nil,c.fragment==nil,c.path=="/v1/audio/speech" else {throw TransportError.invalidEndpoint}
         self.endpoint=endpoint;self.session=session
+        #if CASTOR_RUST_CORE
+        self.usesRustTransport = session === URLSession.shared
+            && LocalTransport.shouldUseRust(.neuralSpeech, request: URLRequest(url: endpoint), session: session)
+        #else
+        self.usesRustTransport = false
+        #endif
     }
+
+    #if CASTOR_RUST_CORE
+    private func cancelRequestURL() -> URL {
+        var components=URLComponents(url:endpoint,resolvingAgainstBaseURL:false)!
+        components.path="/v1/audio/cancel"
+        return components.url!
+    }
+
+    /// Sends /v1/audio/cancel with the same request id without waiting and
+    /// without counting module activity for this side request.
+    private func scheduleRustCancel(requestID:String) {
+        guard let body=try? JSONEncoder().encode(["request_id":requestID]) else { return }
+        var request=URLRequest(url:cancelRequestURL())
+        request.httpMethod="POST";request.timeoutInterval=3
+        request.setValue("application/json",forHTTPHeaderField:"Content-Type")
+        request.httpBody=body
+        LocalTransport.fireAndForget(request:request,session:.shared)
+    }
+    #endif
+
     public func audio(for payload:NeuralSpeechPayload) async throws -> Data {
         try await response(for:payload).0
     }
@@ -49,9 +80,25 @@ public nonisolated struct NeuralSpeechTransport: Sendable {
               payload.responseFormat=="wav",payload.stream==false else {throw TransportError.invalidRequest}
         var request=URLRequest(url:endpoint);request.httpMethod="POST";request.timeoutInterval=min(max(timeout,1),120)
         request.setValue("application/json",forHTTPHeaderField:"Content-Type");request.httpBody=try JSONEncoder().encode(payload)
-        let local=localSession();defer {local.finishTasksAndInvalidate()}
         let requestID=UUID().uuidString
         request.setValue(requestID,forHTTPHeaderField:"X-Castor-Request-ID")
+        #if CASTOR_RUST_CORE
+        if usesRustTransport {
+            let sending=request
+            let (data,response)=try await withTaskCancellationHandler(operation:{
+                try await LocalTransport.request(module:.neuralSpeech,request:sending,session:.shared,maxBody:64*1024*1024) {
+                    let local=self.localSession();defer {local.finishTasksAndInvalidate()}
+                    return try await local.data(for:sending)
+                }
+            },onCancel:{
+                self.scheduleRustCancel(requestID:requestID)
+            })
+            guard let http=response as? HTTPURLResponse,(200..<300).contains(http.statusCode),!data.isEmpty,data.count<=64*1024*1024 else {throw TransportError.invalidResponse}
+            _ = try WavePCM(data:data)
+            try Task.checkCancellation();return (data,http)
+        }
+        #endif
+        let local=localSession();defer {local.finishTasksAndInvalidate()}
         let sending=request
         let (data,response)=try await withTaskCancellationHandler(operation:{try await local.data(for:sending)},onCancel:{
             Task.detached {try? await cancel(requestID:requestID)}
@@ -65,6 +112,17 @@ public nonisolated struct NeuralSpeechTransport: Sendable {
         var components=URLComponents(url:endpoint,resolvingAgainstBaseURL:false)!
         components.path="/v1/audio/status"
         var request=URLRequest(url:components.url!);request.timeoutInterval=1
+        #if CASTOR_RUST_CORE
+        if usesRustTransport {
+            let (data,response)=try await LocalTransport.request(module:.neuralSpeech,request:request,session:.shared,maxBody:128*1024) {
+                let local=self.localSession();defer {local.finishTasksAndInvalidate()}
+                return try await local.data(for:request)
+            }
+            guard let http=response as? HTTPURLResponse,http.statusCode==200,data.count<=131072,
+                  let object=try JSONSerialization.jsonObject(with:data) as? [String:Any] else {return nil}
+            return object
+        }
+        #endif
         let local=localSession();defer {local.finishTasksAndInvalidate()}
         let(data,response)=try await local.data(for:request)
         guard let http=response as? HTTPURLResponse,http.statusCode==200,data.count<=131072,
@@ -93,9 +151,25 @@ public nonisolated struct NeuralSpeechTransport: Sendable {
         var c=URLComponents(url:endpoint,resolvingAgainstBaseURL:false)!;c.path="/v1/audio/preload"
         var request=URLRequest(url:c.url!);request.httpMethod="POST";request.timeoutInterval=600
         request.setValue("application/json",forHTTPHeaderField:"Content-Type");request.httpBody=try JSONEncoder().encode(["model":model])
-        let local=localSession();defer {local.finishTasksAndInvalidate()}
         let requestID=UUID().uuidString
         request.setValue(requestID,forHTTPHeaderField:"X-Castor-Request-ID")
+        #if CASTOR_RUST_CORE
+        if usesRustTransport {
+            let sending=request
+            let (_,response)=try await withTaskCancellationHandler(operation:{
+                try await LocalTransport.request(module:.neuralSpeech,request:sending,session:.shared,maxBody:64*1024*1024) {
+                    let local=self.localSession();defer {local.finishTasksAndInvalidate()}
+                    return try await local.data(for:sending)
+                }
+            },onCancel:{
+                self.scheduleRustCancel(requestID:requestID)
+            })
+            guard let http=response as? HTTPURLResponse,(200..<300).contains(http.statusCode) else {throw TransportError.invalidResponse}
+            try Task.checkCancellation()
+            return
+        }
+        #endif
+        let local=localSession();defer {local.finishTasksAndInvalidate()}
         let sending=request
         let (_,response)=try await withTaskCancellationHandler(operation:{try await local.data(for:sending)},onCancel:{
             Task.detached {try? await cancel(requestID:requestID)}

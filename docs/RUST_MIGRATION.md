@@ -4,7 +4,7 @@ Castor の共通部分・計算部分・パイプライン・保存形式を、�
 OS 固有の薄いアダプタを残して、段階的に Rust へ移す。11/11 の「最初から Tauri に移る」計画
 （`Castor-3D-lab/runs/seethrough/RUST_PLAN.md`）は使わない。
 
-この文書は計画と、フェーズ5の B 終了までの実測結果。「未計測」「見込み」と書いたものは実測ではない。
+この文書は計画と、フェーズ5の C-2 までの実測結果。「未計測」「見込み」と書いたものは実測ではない。
 
 ## 1. 方針
 
@@ -1053,9 +1053,10 @@ SAME
 | B-5 `installLayout` | 実装済み・`rustByDefault` 有効。TalkCompare `install` seeds 0..<400 が `SAME`（installLayout rust 2284、fallback 0）。一時コピーで既存リンクを常に置き換え可にした間違いは 15/3,022 件の違いとして検出 |
 | B-6 `modelFiles` | 実装済み・`rustByDefault` 有効。道具はこの部品を呼ばないため比較対象外。専用テストが parts/depth/feelings の 20 種類超の壊れた形と locate を確認し、一時コピーの `overlap*2 < tile` を `overlap*2 > tile` に緩めた間違いは専用 Rust テストで検出 |
 | C-1 `localChat` | 実装済み・`rustByDefault` 有効。TalkCompare `local` seeds 0..<120 が `SAME`（rust 4550、fallback 0）。一時コピーで chunked の大きさを16進から10進に変えた間違いは 142/342 件の違いとして検出。HTTP/WebSocket 土台は Rust 単体テストで確認 |
-| C-2 `neuralSpeech`、C-3 `claudeBridge`、C-4 `codexServer` | 未実装（同上） |
+| C-2 `neuralSpeech` | 実装済み・`rustByDefault` 有効。TalkCompare `local` seeds 0..<120 が `SAME`（rust 451、fallback 0）。一時コピーで HTTP の status を1つ下げる間違いは 29/342 件の違いとして検出（speech 8、speech status 10、speech preload 11） |
+| C-3 `claudeBridge`、C-4 `codexServer` | 未実装（同上） |
 
-`rustByDefault` は **56件**（フェーズ4の40件＋A-1〜A-9＋B-1〜B-6＋C-1、C-2〜C-4 の3件は既定オフ）。
+`rustByDefault` は **57件**（フェーズ4の40件＋A-1〜A-9＋B-1〜B-6＋C-1〜C-2、C-3〜C-4 の2件は既定オフ）。
 
 ### フェーズ5 A-1〜A-4（2026-12-29）
 
@@ -1616,6 +1617,28 @@ SHA-256 は 289,496,539 バイトのファイル、展開は 153 ファイル・
   一時コピーで 142/342 件の違いとして検出された（例: `lm vision models` が Swift `""`、Rust `! URLError -1017`）。
 - 未確認: 本物の LM Studio / Ollama / 音声 helper / Claude / Codex、Windows でのビルド・テスト（CI は push 後）、
   Mac アプリの画面。
+
+### フェーズ5 C-2 `neuralSpeech`（2026-12-29）
+
+- Swift: `NeuralSpeechTransport` は、作るときに `.shared` を受け取り、平文 `http` の loopback で
+  `neuralSpeech` が Rust のときだけ Rust の通信を使う。外から渡された `URLSession`（偽のテスト用を含む）と
+  `https` は最初から Swift のまま。音声要求・preload・状態確認は Rust の HTTP 基盤を通り、取り消しは
+  同じ `X-Castor-Request-ID` で `/v1/audio/cancel` を待たずに送る（専用 `Thread` で実行し、モジュールの回数や
+  Debug フックは消費しない）。モデルの取得（preload）は本人が頼んだときだけで、状態確認は
+  `/v1/audio/status` だけを呼ぶ。Rust の失敗は送信前なら `recordFallback` 1回で Swift の通信をやり直し、
+  送信後なら `recordFallback` 1回で URLError -1005 を返して再送しない。取り消しは URLError -999 で数えない。
+- 上限: 音声 64 MiB、状態確認 128 KiB は従来の値のまま Rust でも検査する。状態確認の本文が上限を超えた場合は
+  Rust の上限失敗として fallback 1回・接続断になる（従来は nil 扱いだったが、新しい上限の失敗規則に合わせた）。
+- テスト: Swift `CastorCoreTests/Phase5C2NeuralSpeechTests` 7件（Rust 経路の音声・状態・preload、取り消しの
+  同一 request id と1秒以内、状態確認で preload を起こさない、状態上限、非共有セッション、Debug の送信前後の
+  フックと fallback 回数）。Rust 側は C-1 の HTTP/WebSocket 土台のテストを共用する。C-2 終了時点の
+  Rust workspace は Debug/Release とも 308件成功（`castor-conversation` 86、`castor-ffi` 65、ほか）。
+  Swift は `CastorCore` が Debug 221件・Release 209件、`CastorDesktop` が Debug 201件・Release 183件で成功
+  （すべて Rust あり）。
+- 比較: Release TalkCompare（`-DCASTOR_RUST_COMPARE`）で `local --modules neuralSpeech`（seeds 0..<120、3,410結果）が
+  `SAME`、`neuralSpeech: rust 451, fallback 0`。わざと入れた間違い（`http_exchange` の status を1つ下げる）は
+  一時コピーで 29/342 件の違いとして検出された（speech 8、speech status 10、speech preload 11）。
+- 未確認: 本物の音声 helper、Windows でのビルド・テスト（CI は push 後）、Mac アプリの画面。
 
 ## 11/29 の計測結果とわかったこと
 

@@ -29,28 +29,33 @@ public nonisolated enum LocalChatSessionPolicy {
 nonisolated enum LocalTransport {
     enum Module: Sendable {
         case localChat
+        case neuralSpeech
 
         var runsRust: Bool {
             switch self {
             case .localChat: return CoreBackend.automatic.runsRust(.localChat)
+            case .neuralSpeech: return CoreBackend.automatic.runsRust(.neuralSpeech)
             }
         }
 
         var hookModule: CoreModule {
             switch self {
             case .localChat: return .localChat
+            case .neuralSpeech: return .neuralSpeech
             }
         }
 
         func recordRust() {
             switch self {
             case .localChat: RustCoreActivity.recordRust(.localChat)
+            case .neuralSpeech: RustCoreActivity.recordRust(.neuralSpeech)
             }
         }
 
         func recordFallback() {
             switch self {
             case .localChat: RustCoreActivity.recordFallback(.localChat)
+            case .neuralSpeech: RustCoreActivity.recordFallback(.neuralSpeech)
             }
         }
     }
@@ -128,6 +133,22 @@ nonisolated enum LocalTransport {
         return path
     }
     #endif
+
+    /// Sends a best-effort request (used for /v1/audio/cancel) without waiting:
+    /// a dedicated Thread performs the Rust call and the result is ignored.
+    /// No module activity or debug hook is consumed for this side request.
+    nonisolated static func fireAndForget(request: URLRequest, session: URLSession) {
+        #if CASTOR_RUST_CORE
+        guard eligible(request: request, session: session),
+              let prepared = prepare(request: request, maxBody: 64 * 1024 * 1024) else { return }
+        let cancel = RustCancelHandle()
+        let thread = Thread {
+            _ = rawRequest(prepared: prepared, cancel: cancel)
+            cancel.close()
+        }
+        thread.start()
+        #endif
+    }
 
     /// Runs one non-streaming request. Returns the body and an HTTPURLResponse
     /// with the final status (3xx is returned, never followed). Rust failures

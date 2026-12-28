@@ -12,7 +12,7 @@ import Glibc
 import Testing
 @testable import CastorCore
 
-private func localChatCounts() -> (rust: Int, fallback: Int) {
+func localChatCounts() -> (rust: Int, fallback: Int) {
     var rust = 0
     var fallback = 0
     for line in RustCoreActivity.lines() where line.hasPrefix("rust-core: localChat ") {
@@ -65,7 +65,7 @@ private func localChatCounts() -> (rust: Int, fallback: Int) {
 }
 
 #if !os(Windows)
-private struct LocalHTTPReply: @unchecked Sendable {
+struct LocalHTTPReply: @unchecked Sendable {
     let data: Data
     let hold: TimeInterval
 
@@ -76,14 +76,16 @@ private struct LocalHTTPReply: @unchecked Sendable {
 }
 
 /// Tiny fake HTTP server on an ephemeral 127.0.0.1 port used only by tests.
-private final class LocalHTTPTestServer: @unchecked Sendable {
+final class LocalHTTPTestServer: @unchecked Sendable {
     let port: UInt16
     private let lock = NSLock()
     private var storedRequests: [String] = []
     private var stopped = false
+    private var acceptFinished = false
+    private var activeHandlers = 0
+    private var finishedFlag = false
     private let finished = DispatchSemaphore(value: 0)
     private var descriptor: Int32 = -1
-    private var finishedFlag = false
 
     init(replies: [LocalHTTPReply], expected: Int, timeout: TimeInterval = 5) {
         #if canImport(Darwin)
@@ -117,12 +119,6 @@ private final class LocalHTTPTestServer: @unchecked Sendable {
         port = UInt16(bigEndian: actual.sin_port)
         descriptor = fd
         let thread = Thread { [self] in
-            defer {
-                lock.lock()
-                finishedFlag = true
-                lock.unlock()
-                finished.signal()
-            }
             let deadline = Date().addingTimeInterval(timeout)
             var served = 0
             while served < expected && Date() < deadline && !isStopped {
@@ -137,27 +133,50 @@ private final class LocalHTTPTestServer: @unchecked Sendable {
                     }
                 }
                 if client < 0 { continue }
-                let request = readRequest(client)
-                lock.lock()
-                storedRequests.append(request)
-                lock.unlock()
-                let reply = replies[min(served, replies.count - 1)]
+                let index = served
                 served += 1
-                if reply.hold > 0 {
-                    let until = Date().addingTimeInterval(reply.hold)
-                    while Date() < until && !isStopped {
-                        Thread.sleep(forTimeInterval: 0.01)
+                lock.lock()
+                activeHandlers += 1
+                lock.unlock()
+                let worker = Thread { [self] in
+                    let request = readRequest(client)
+                    lock.lock()
+                    storedRequests.append(request)
+                    lock.unlock()
+                    let reply = replies.isEmpty ? LocalHTTPReply(Data()) : replies[min(index, replies.count - 1)]
+                    if reply.hold > 0 {
+                        let until = Date().addingTimeInterval(reply.hold)
+                        while Date() < until && !isStopped {
+                            Thread.sleep(forTimeInterval: 0.01)
+                        }
                     }
-                }
-                if !reply.data.isEmpty {
-                    _ = reply.data.withUnsafeBytes { raw in
-                        send(client, raw.baseAddress, raw.count, 0)
+                    if !reply.data.isEmpty {
+                        _ = reply.data.withUnsafeBytes { raw in
+                            send(client, raw.baseAddress, raw.count, 0)
+                        }
                     }
+                    close(client)
+                    handlerFinished()
                 }
-                close(client)
+                worker.start()
             }
+            lock.lock()
+            acceptFinished = true
+            let done = activeHandlers == 0 && !finishedFlag
+            if done { finishedFlag = true }
+            lock.unlock()
+            if done { finished.signal() }
         }
         thread.start()
+    }
+
+    private func handlerFinished() {
+        lock.lock()
+        activeHandlers -= 1
+        let done = acceptFinished && activeHandlers == 0 && !finishedFlag
+        if done { finishedFlag = true }
+        lock.unlock()
+        if done { finished.signal() }
     }
 
     private var isStopped: Bool {
@@ -201,7 +220,9 @@ private final class LocalHTTPTestServer: @unchecked Sendable {
         var headerEnd: Int?
         var contentLength = 0
         while true {
-            let count = recv(client, &buffer, buffer.count, 0)
+            let count = buffer.withUnsafeMutableBytes { raw in
+                recv(client, raw.baseAddress, raw.count, 0)
+            }
             if count <= 0 { break }
             data.append(contentsOf: buffer[0..<count])
             if headerEnd == nil {
@@ -221,7 +242,7 @@ private final class LocalHTTPTestServer: @unchecked Sendable {
     }
 }
 
-private func localReply(
+func localReply(
     _ status: Int,
     reason: String = "OK",
     headers: [String: String] = [:],
@@ -236,6 +257,40 @@ private func localReply(
     }
     text += "\r\n" + body
     return Data(text.utf8)
+}
+
+final class LocalChatStubURLProtocol: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var requestCount = 0
+
+    static func reset() {
+        lock.lock()
+        requestCount = 0
+        lock.unlock()
+    }
+
+    static var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return requestCount
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        Self.lock.lock()
+        Self.requestCount += 1
+        Self.lock.unlock()
+        let body = Data(#"{"models":[{"name":"stub-model"}]}"#.utf8)
+        let response = HTTPURLResponse(
+            url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "application/json", "Content-Length": "\(body.count)"]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
 }
 
 @Suite(.serialized)
@@ -373,40 +428,6 @@ struct Phase5C1LocalChatNetworkTests {
     server.stop()
     server.wait()
     #expect(server.requests.count == 1)
-}
-
-private final class LocalChatStubURLProtocol: URLProtocol, @unchecked Sendable {
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var requestCount = 0
-
-    static func reset() {
-        lock.lock()
-        requestCount = 0
-        lock.unlock()
-    }
-
-    static var count: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return requestCount
-    }
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        Self.lock.lock()
-        Self.requestCount += 1
-        Self.lock.unlock()
-        let body = Data(#"{"models":[{"name":"stub-model"}]}"#.utf8)
-        let response = HTTPURLResponse(
-            url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "application/json", "Content-Length": "\(body.count)"]
-        )!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: body)
-        client?.urlProtocolDidFinishLoading(self)
-    }
-    override func stopLoading() {}
 }
 
 @Test func localChatNonSharedSessionStaysSwiftWithoutFallbackCount() async throws {
