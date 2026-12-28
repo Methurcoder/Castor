@@ -61,7 +61,7 @@ OS 固有の薄いアダプタを残して、段階的に Rust へ移す。11/11
 | C の窓口 | `CastorCoreRS/castor-ffi` だけが静的ライブラリ（`castor_core`）。全部の C 関数をここに置き、アプリに Rust の標準ライブラリが1つだけ入るようにする |
 | C の取り決め（ヘッダー） | `CastorCoreRS/include/*.h`（`castor_core.h` がまとめ）。`scripts/build-castor-core-rs.py` が `Arils/Sources/CCastorCore/` へ写す |
 | SwiftPM の C ターゲット | `Arils` パッケージの `CCastorCore`。`CASTOR_RUST_CORE=1` のとき（または静的ライブラリが置いてあり `CASTOR_RUST_CORE` 未設定のとき）存在し、`CASTOR_RUST_CORE=0` で外せる。`CastorDesktop` は Arils の product として使う。Xcode（Mac アプリ）は変数を設定しないので、置いてある静的ライブラリをリンクする |
-| 切り替え | `ArilsCore` の `CoreBackend`（`.automatic` / `.swift` / `.rust`）と `CoreModule`。`.automatic` は `CoreModule.rustByDefault` に入っているモジュールだけ Rust（フェーズ4準備で6件足して40件、うち Rust 既定は39件: フェーズ3までの34件と A-1 の `segmentation`、A-2 の `faceDetect`、B-1 の `partDecompose`、B-2 の `partRepair`、B-3 の `partDepth`）。`.swift` は常に Swift、`.rust` は常に Rust。Debug と `-DCASTOR_RUST_COMPARE` の Release だけ `CASTOR_RUST_MODULES` で既定を置き換えられる（空文字なら全部オフ）。通常の Release とアプリは環境を読まない |
+| 切り替え | `ArilsCore` の `CoreBackend`（`.automatic` / `.swift` / `.rust`）と `CoreModule`。`.automatic` は `CoreModule.rustByDefault` に入っているモジュールだけ Rust（フェーズ4で6件足して40件、うち Rust 既定は全40件: フェーズ3までの34件と A-1 の `segmentation`、A-2 の `faceDetect`、B-1 の `partDecompose`、B-2 の `partRepair`、B-3 の `partDepth`、C の `partParallax`）。`.swift` は常に Swift、`.rust` は常に Rust。Debug と `-DCASTOR_RUST_COMPARE` の Release だけ `CASTOR_RUST_MODULES` で既定を置き換えられる（空文字なら全部オフ）。通常の Release とアプリは環境を読まない |
 | Swift の包み | 今の Swift ファイルの中。Rust がエラーを返したら Swift 版へ切り替えて続け、状態を持つもの（モーション、描画）は切り替えをログに残す |
 | Rust 単体のテスト | 各 crate の `tests` と `castor-ffi` の `#[cfg(test)]`。Swift 版で作った正解データ（golden）と比べる |
 | 同じ出力のテスト | 各 Swift テストターゲットの中。`#if CASTOR_RUST_CORE` のときだけ動く。不一致は `withKnownIssue` で理由を付けて残す |
@@ -372,14 +372,14 @@ GIF writer をクラスで包んだフェーズ0の修正はそのまま。
 | deformation | ブレンド 256MiB、総頂点 1,048,576、件数 `2^22`、version 2 のみ | `CASTOR_INVALID_ARGUMENT` | `CASTOR_INTERNAL_ERROR` |
 | motion | パラメータ 4096、揺れ 256、名前表 1MiB、口パク標本 `2^26`、フレーム `2^24` | `CASTOR_INVALID_ARGUMENT` | `CASTOR_INTERNAL_ERROR` |
 | rig（フェーズ3準備） | 画像・マスク・深度の1辺 65,535、全体 `2^28` 画素、部品 65,536、点・頂点 1,048,576、インデックス・候補 4,194,304、厚み行 65,535、`fill_hole` 作業格子の1辺 65,535。入力の RGBA8 と float 平面は `bitmap()` / `plane()` が長さを照合（`plane()` も長さを受け取る） | `CASTOR_INVALID_ARGUMENT` | `CASTOR_INTERNAL_ERROR` |
-| infer（フェーズ4） | 画像・マスクは1辺 65,535、全体 `2^28` 画素。モデルの入力・出力は1つ `2^28` 値まで。部品 1024、検出候補 `2^20`、refiner タイル `2^18`。`PartModelDescription` は Swift の `validate()` と同じ範囲（format 1、canvas 256〜4096 / multiple 1〜256、student 16〜2048、tile 16〜1024 / overlap 1 以上かつ `2*overlap < tile`、factor 1 以上の有限、cull 有限、モデル名、body に `head`、重複なし、drawOrder）。A-1 の `segmentation`: letterbox は `0 <= top/left` かつ `top+height <= 1024`・`left+width <= 1024`、幅・高さ 1 以上。入力は `3*1024*1024` 値、letterboxed RGBA8 は `box.width*box.height*4` バイト、答えは `1024*1024` 値で全部有限（NaN・無限大は `CASTOR_INVALID_ARGUMENT` で出力を書かない）。A-2 の `faceDetect`: 元画像は幅・高さ 1 以上で画像上限内、RGB8 は `width*height*3` バイト、keep-ratio resize 後と 32 倍数 pad 後が 1 以上・画像上限内・入力 `3*padH*padW` 値（極端な縦横比で短辺が 0 に丸まる入力は拒否）。答えは shape を厳密に確認: p2..p5 は `[1,256,ceil(pad/stride)]`、rpn_score0..4 は `[1,3,...]`、rpn_delta0..4 は `[1,12,...]`（stride 4/8/16/32/64）、各レベル候補 `2^20` 以下・提案はレベルごと 1000 以下・RoI 1000 以下、box head は `[N,2]` と `[N,4]`（N は RoI 数）、landmark 入力は `[1,3,256,256]`、heatmaps は `[1,28,64,64]`。答えの値は全部有限（NaN・無限大は `CASTOR_INVALID_ARGUMENT` で出力を書かず、panic や範囲外読み取りもしない）。RoIAlign の格子・タップと出力は checked 演算と `try_reserve`、結果は 89 値（box 4・score 1・keypoints 28×3）。顔なしは成功の別 status（`CASTOR_INFER_FACE_NONE=4`）で出力を書かず box head / landmarks を動かさない。ハンドルは正しい順序の呼び出しだけを受け付け、パニック後は destroy のみ。B-1 の `partDecompose`: 入力 RGBA8 は幅・高さ 1 以上・画像上限内で `width*height*4` バイト。説明は `PartModelDescription.validate` と同じ範囲に加え、タグと drawOrder は合計 1024 以下、drawOrder はタグと同じ上限、モデル入力・出力は `2^28` 値以下。canvas は `4*幅*高さ` が `2^28` 値以下、letterbox と head crop の各段も画像上限内。答えは body `4*bodyTags*bodyH*bodyW` 値、head `4*headTags*headH*headW` 値、refiner は 1 枚 `4*tile*tile` 値で要求したバッチ数以下の枚数（すべて有限、NaN・無限大は `CASTOR_INVALID_ARGUMENT`、検証してから状態を変える）。refiner の要求は 1 バッチ `refiner_batch` 枚（0 は 1、`2^18` 以下）、総タイル数 `2^18` 以下、1 パートの候補タイル `2^18` 以下。空画像は `CASTOR_INFER_PART_EMPTY=5`（Swift の `emptyImage`、失敗ではない）。結果は info・レイヤー `tags` 枚（`canvas_w*canvas_h*4` バイト）・canvas・必要なら深度入力の絵 `4*bodyH*bodyW` 値とアルファ `tags` 枚（`bodyH*bodyW` バイト）を copy/take で受け取り、Rust 側のバッファを解放する。B-2 の `partRepair`: straight は入力画像が幅・高さ 1 以上・画像上限内で `width*height*4` バイト、被写体マスクは同じ大きさのときだけ使い値は全部有限、出力も同じバイト数。repaired は入力画像・repair mask・出力がそれぞれ `width*height*4` バイト、canvas が 1 以上・画像上限内で各レイヤーが `canvas_w*canvas_h*4` バイト、レイヤー数 `1024` 以下、`padded_width`/`padded_height` は 1 以上で座標計算は checked（書き込み前に検査）。どちらも失敗時は出力を書かない。B-3 の `partDepth`: 説明は format 1、高さ・幅 16〜2048、入力タグ・深度タグは空でなく各 1024 以下・重複なし・深度タグは入力タグの部分集合、`model`/`onnx` はファイル名のみ、`input`/`output` は空でない、`fallback` は深度タグと同じ数で有限かつ 0〜1、入力テンソル `(4+inputTags)*H*W` と出力 `depthTags*H*W` はそれぞれ `2^28` 値以下。入力の絵は `4*H*W` 値で全部有限、アルファは `inputTags` 枚で各 `H*W` バイト、答えは `depthTags*H*W` 値で全部有限（NaN・無限大は `CASTOR_INVALID_ARGUMENT` で出力を書かない）。`begin` は説明・枚数・長さ・ポインタを調べ、`write_input` はモデル入力を直接書き、`finish` は答えを検証してから深度面と平均を直接書く。ハンドルは正しい順序（begin → write_input → finish）だけを受け付け、パニック後は destroy のみ | `CASTOR_INVALID_ARGUMENT` / `INVALID_STATE` | `CASTOR_INTERNAL_ERROR` |
+| infer（フェーズ4） | 画像・マスクは1辺 65,535、全体 `2^28` 画素。モデルの入力・出力は1つ `2^28` 値まで。部品 1024、検出候補 `2^20`、refiner タイル `2^18`。`PartModelDescription` は Swift の `validate()` と同じ範囲（format 1、canvas 256〜4096 / multiple 1〜256、student 16〜2048、tile 16〜1024 / overlap 1 以上かつ `2*overlap < tile`、factor 1 以上の有限、cull 有限、モデル名、body に `head`、重複なし、drawOrder）。A-1 の `segmentation`: letterbox は `0 <= top/left` かつ `top+height <= 1024`・`left+width <= 1024`、幅・高さ 1 以上。入力は `3*1024*1024` 値、letterboxed RGBA8 は `box.width*box.height*4` バイト、答えは `1024*1024` 値で全部有限（NaN・無限大は `CASTOR_INVALID_ARGUMENT` で出力を書かない）。A-2 の `faceDetect`: 元画像は幅・高さ 1 以上で画像上限内、RGB8 は `width*height*3` バイト、keep-ratio resize 後と 32 倍数 pad 後が 1 以上・画像上限内・入力 `3*padH*padW` 値（極端な縦横比で短辺が 0 に丸まる入力は拒否）。答えは shape を厳密に確認: p2..p5 は `[1,256,ceil(pad/stride)]`、rpn_score0..4 は `[1,3,...]`、rpn_delta0..4 は `[1,12,...]`（stride 4/8/16/32/64）、各レベル候補 `2^20` 以下・提案はレベルごと 1000 以下・RoI 1000 以下、box head は `[N,2]` と `[N,4]`（N は RoI 数）、landmark 入力は `[1,3,256,256]`、heatmaps は `[1,28,64,64]`。答えの値は全部有限（NaN・無限大は `CASTOR_INVALID_ARGUMENT` で出力を書かず、panic や範囲外読み取りもしない）。RoIAlign の格子・タップと出力は checked 演算と `try_reserve`、結果は 89 値（box 4・score 1・keypoints 28×3）。顔なしは成功の別 status（`CASTOR_INFER_FACE_NONE=4`）で出力を書かず box head / landmarks を動かさない。ハンドルは正しい順序の呼び出しだけを受け付け、パニック後は destroy のみ。B-1 の `partDecompose`: 入力 RGBA8 は幅・高さ 1 以上・画像上限内で `width*height*4` バイト。説明は `PartModelDescription.validate` と同じ範囲に加え、タグと drawOrder は合計 1024 以下、drawOrder はタグと同じ上限、モデル入力・出力は `2^28` 値以下。canvas は `4*幅*高さ` が `2^28` 値以下、letterbox と head crop の各段も画像上限内。答えは body `4*bodyTags*bodyH*bodyW` 値、head `4*headTags*headH*headW` 値、refiner は 1 枚 `4*tile*tile` 値で要求したバッチ数以下の枚数（すべて有限、NaN・無限大は `CASTOR_INVALID_ARGUMENT`、検証してから状態を変える）。refiner の要求は 1 バッチ `refiner_batch` 枚（0 は 1、`2^18` 以下）、総タイル数 `2^18` 以下、1 パートの候補タイル `2^18` 以下。空画像は `CASTOR_INFER_PART_EMPTY=5`（Swift の `emptyImage`、失敗ではない）。結果は info・レイヤー `tags` 枚（`canvas_w*canvas_h*4` バイト）・canvas・必要なら深度入力の絵 `4*bodyH*bodyW` 値とアルファ `tags` 枚（`bodyH*bodyW` バイト）を copy/take で受け取り、Rust 側のバッファを解放する。B-2 の `partRepair`: straight は入力画像が幅・高さ 1 以上・画像上限内で `width*height*4` バイト、被写体マスクは同じ大きさのときだけ使い値は全部有限、出力も同じバイト数。repaired は入力画像・repair mask・出力がそれぞれ `width*height*4` バイト、canvas が 1 以上・画像上限内で各レイヤーが `canvas_w*canvas_h*4` バイト、レイヤー数 `1024` 以下、`padded_width`/`padded_height` は 1 以上で座標計算は checked（書き込み前に検査）。どちらも失敗時は出力を書かない。B-3 の `partDepth`: 説明は format 1、高さ・幅 16〜2048、入力タグ・深度タグは空でなく各 1024 以下・重複なし・深度タグは入力タグの部分集合、`model`/`onnx` はファイル名のみ、`input`/`output` は空でない、`fallback` は深度タグと同じ数で有限かつ 0〜1、入力テンソル `(4+inputTags)*H*W` と出力 `depthTags*H*W` はそれぞれ `2^28` 値以下。入力の絵は `4*H*W` 値で全部有限、アルファは `inputTags` 枚で各 `H*W` バイト、答えは `depthTags*H*W` 値で全部有限（NaN・無限大は `CASTOR_INVALID_ARGUMENT` で出力を書かない）。`begin` は説明・枚数・長さ・ポインタを調べ、`write_input` はモデル入力を直接書き、`finish` は答えを検証してから深度面と平均を直接書く。ハンドルは正しい順序（begin → write_input → finish）だけを受け付け、パニック後は destroy のみ。C の `partParallax`: canvas は幅・高さ 1 以上・画像上限内、タグ・drawOrder は各 1024 以下、レイヤーはタグと同数（1024 以下）で各 `width*height*4` バイト（呼び出しの間だけ借り、写さない）、mapping は `padded_width`/`padded_height`/`canvas_width`/`canvas_height` が 1 以上。深度はタグ・平均が各 1024 以下・同数・全部有限、平面付きならフレーム必須で `frame.width*height` が画像上限内、`fitted` は正で `offset+fitted <= frame`、平面はタグと同数で各 `frame.width*height` 値・全部有限。ownership の 4 矩形は全部有限。出力レイヤーは pending に1つだけ持ち、`output_info` で `has` と矩形を調べ、`take_output` が同じ長さのときだけ写して解放する。removingHair/removingPulled はテクスチャと同じサイズの出力へ直接書き、入出力長・レイヤー長・タグ名・範囲・有限性を書き込み前に検査する。点の一括呼び出し（depth / exposedLegCover）は 1 回 `2^20` 点以下（`CASTOR_INFER_MAX_PARALLAX_POINTS`）、点はインターリーブした有限の x,y、出力長は点数と一致。depth は一時配列に計算してから書き、途中の点で失敗しても呼び出し元の出力を変えない。 | `CASTOR_INVALID_ARGUMENT` / `INVALID_STATE` | `CASTOR_INTERNAL_ERROR` |
 
 上限は呼び出し元の配列を読む前・出力を書く前に検査し、失敗しても既存ハンドルと出力ポインタは変えない。
 `try_reserve` は GIF の量子化・LZW・フレーム予約、raster の作成・縮小・描画、変形のブレンド読み込みと評価、
 モーションの作成・パラメータ追加、rig の入力コピー（`bitmap()` / `plane()`）・レイヤー点列・整合性の部品表と平面、
 `castor-rig` 内の画像サイズの確保（`alloc_filled` / `alloc_with_capacity` / `alloc_copy`、失敗は FFI の `catch_unwind` が
 `CASTOR_INTERNAL_ERROR` に変換）に使っている。`castor-infer` の画像・平面の確保も同じ `alloc_*` と `reserve_exact` を通し、
-掛け算・足し算は確保の前に checked 演算で調べる。A-2 の `faceDetect` も resize 画像・RPN 候補・NMS 作業配列・RoIAlign のタップ・最終結果の確保を `reserve_exact` と checked 演算で行う。B-1 の `partDecompose` も canvas・letterbox・head crop・refiner の各平面、ジョブ・feather・累積・出力レイヤー、FFI のタグ表と refiner 回答表を `reserve_exact` / `alloc_values` と checked 演算で確保し、画像・モデル値・part・候補・タイルの上限を確保前に調べる。B-2 の `partRepair` は出力を呼び出し元の配列へ直接書き、Rust 側ではレイヤーの参照表だけを `reserve_exact` で確保する（画像・レイヤーは写さない）。B-3 の `partDepth` もモデル入力・深度面・平均を呼び出し元の配列へ直接書き、説明のタグ表と `begin`/`write_input`/`finish` のアルファ参照表だけを `reserve_exact` / `alloc_values` で確保する（絵とアルファは写さない）。C の窓口は `castor_infer_check_image` で同じ画像上限を検査する。
+掛け算・足し算は確保の前に checked 演算で調べる。A-2 の `faceDetect` も resize 画像・RPN 候補・NMS 作業配列・RoIAlign のタップ・最終結果の確保を `reserve_exact` と checked 演算で行う。B-1 の `partDecompose` も canvas・letterbox・head crop・refiner の各平面、ジョブ・feather・累積・出力レイヤー、FFI のタグ表と refiner 回答表を `reserve_exact` / `alloc_values` と checked 演算で確保し、画像・モデル値・part・候補・タイルの上限を確保前に調べる。B-2 の `partRepair` は出力を呼び出し元の配列へ直接書き、Rust 側ではレイヤーの参照表だけを `reserve_exact` で確保する（画像・レイヤーは写さない）。B-3 の `partDepth` もモデル入力・深度面・平均を呼び出し元の配列へ直接書き、説明のタグ表と `begin`/`write_input`/`finish` のアルファ参照表だけを `reserve_exact` / `alloc_values` で確保する（絵とアルファは写さない）。C の `partParallax` は canvas の各面・隠れた色・pulled 面・露出脚面・深度格子を `alloc_filled` / `alloc_values`（`try_reserve`）で確保し、ref 表・タグ表・キャッシュは `reserve_exact`、寸法と掛け算はすべて checked。部品レイヤーと深度フレームは `begin` の呼び出しの間だけ借りて写さない（隠れた色の計算で必要な面だけ内部に作る）。C の窓口は `castor_infer_check_image` で同じ画像上限を検査する。
 rig のレイヤーハンドルは不正な取得のあとも再利用でき、`*_destroy` は常に解放する。
 
 ### テスト件数（フェーズ1）
@@ -836,6 +836,106 @@ SAME
 
 6. 後片付け: 作業場所は clean。ステージ済みヘッダーと `libcastor_core.a` は ABI 16 の最終版。一時フォルダー・ビルド用フォルダー・`infer_real.py` の作業フォルダーとモデルへのリンクは削除済み。
 - 未確認: C（`partParallax`）は未実装。Windows 実機・Windows CI（push なし）、Mac 画面での目視、Intel Mac は今回確認していない。
+
+### C: `partParallax`
+
+- Swift の順序修正（別コミット `cab08ea`）: `CanvasPlanes.removingPulled` が `tags: Set<String>` をそのまま回していたため、3つ以上の pulled 部品が重なる画素では起動ごとに足す順序が変わりうる状態だった。`PartParallax.pulledTags` の順に `filter` してから `compactMap` する形に直し、同じく `pulledTags` 順に処理する Rust と揃えた。これがフェーズ4で許された唯一の Swift の動きの変更で、79/51 出力・品質・テストが変わらないことは最終ゲートで確認する。
+- Rust: `castor-infer/src/part_parallax.rs` に `PartParallax.swift` の `CanvasPlanes`（14d2755 + 上の順序修正）を移植した。`CanvasPlanes` の初期化（`hiddenColoursFromShown`、`boxBlur`（1/4 チャンネル）、`keepingMainRegions`、`maxFiltered`、`dilated`、`exposedLegs`、`nearShown`、`pulledVisible`/`pulledBehind`、深度の `canvasPlane`（`resampler::resample` bilinear）、4 グループの格子統計と fallback）、層の切り出し（`layer`、`pulledLayer`）、除去（`removingHair`、`limitingPulledVisibility`、`removingPulled`）、`depth`・`exposedLegCover` と、1 部品分の点をまとめて計算する `depthBatch`・`exposedLegCoverBatch` を持つ。`HeadRegionProfile` の所有権計算は `castor-rig` の `HeadProfile::ownership` をそのまま使い、写しを作っていない。`pulledTags` は `bottomwear, handwear, neckwear, wings, tail, objects` の固定順。`smin`/`smax`・標準の `sqrt`・FMA なし・同じ加算順を守り、画像・タグ・平面・点の寸法は checked 演算、canvas の面は `alloc_filled`/`alloc_values`（`try_reserve`）、参照表とタグ表は `reserve_exact`。新しい crate・外部 crate は足していない。
+- canvas の作り方: `begin` で部品レイヤーのポインタ列（Swift の `parts.layers`）と深度データを借りて `CanvasPlanes` を1回だけ作り、`CastorInferWork` の `PartParallax` 状態に `apply` が終わるまで保持する。部品レイヤー（最大約100MB）は Swift から写さず、Rust が必要な隠れた色の面だけを内部で作る。`layer`/`pulledLayer` は結果を pending に1つだけ持ち、`output_info` で有無と矩形を調べ、`take_output` が同じ長さのときだけ写して解放する。`removingHair`/`removingPulled` はテクスチャと同じ大きさの呼び出し元配列へ直接書く。点の一括呼び出しは `depth` が一時配列に計算してから書くので途中の点で失敗しても出力を変えず、`exposedLegCover` も全点を計算してから写す。
+- C ABI: `castor_infer.h`（正本と写し）に `CastorInferParallaxParts`・`CastorInferParallaxDepth`・`CastorInferParallaxFrame`・`CastorInferRect`・`CastorInferParallaxOwnership` と、`castor_infer_part_parallax_begin` / `layer` / `pulled_layer` / `output_info` / `take_output` / `removing_hair` / `removing_pulled` / `limiting_pulled_visibility` / `depth` / `exposed_leg_cover` を足した。全部 `castor_ffi!` と `handle(work)` の poison gate 付きで、パニック後は destroy だけが動く。`CASTOR_INFER_MAX_PARALLAX_POINTS=2^20` を追加。説明・層・深度・矩形・範囲・点・長さ・有限性は Rust でもう一度調べ、失敗時は出力を書かず状態も壊さない。C ABI の形が変わったので ABI を 16 から 17 に上げ、ヘッダー・`castor_core_abi_version()`・Swift の照合テストを合わせた。
+- Swift: `PartParallax.swift` の `apply` は `applyInSwift`（元の `CanvasPlanes` をそのまま使うフォールバック）と Rust 経路に分かれ、`ParallaxCanvasOps` を挟んでリグ・レイヤー・揺れ・ピンの組み立て（`applyBody`、`addPulledClothes`、`gridMesh`、`pinch`、`swayGain`、`cellReach`、`opaqueRowBounds`、`centroidX`、最後の `PoseSweepValidator`）を共有する。`PartDecomposer.parallax` は自分の `backend` を渡す。`PartParallax+Rust.swift` の `RustParallaxCanvas` は `parts.layers` を借用して `begin` を1回呼び、ヘア層・除去・pulled 層・深度・露出脚・可視域制限を FFI で行う。`depth` は部品ごとに頂点列を1回、`exposedLegCover` は裾の頂点列を1回でまとめて呼ぶ。Rust の失敗（panic・上限・確保・NaN・shape 違い・フック）は `PartParallax.apply` の中だけで捕まえて `recordFallback(.partParallax)` を1回記録し、`apply` 全体を Swift で最初からやり直す（途中の結果を混ぜず、Rust のエラーを外へ出さない）。層が無い・小さすぎる髪/服（`nil`）やガードによる `nil` は失敗ではなく、`recordRust(.partParallax)` を1回記録する。既存の `CanvasPlanes` の Swift 実装はフォールバックとして残した。
+- テスト: Rust `castor-infer` に 6 本（`hiddenColoursFromShown` の 0.95 境界の両側を専用テストで確認し Swift goldens の FNV ハッシュと画素 `[5,250,0,255]` を照合、`boxBlur` 1/4 チャンネルの Swift ビット goldens、`keepingMainRegions`/`maxFiltered`/`dilated`、上限・NaN・形状・pulled 順序）、`castor-ffi` に 2 本（begin → layer/pulledLayer → output_info/take_output、removingHair、タグ順を逆にした removingPulled の同一出力、limitingPulledVisibility、depth/exposedLegCover の有限出力と出力不変、深度フレーム付き canvasPlane、状態・上限・NaN・shape・poison）。Swift は Arils に 7 本（Debug では 8 本、`PartParallaxTests.hiddenColoursSkipBoundaryAt095IsExact` を含む）: `.swift`/`.rust` の Drawn パリティ（fixed/model 深度）、0.95 境界の両側パリティ、不正 shape・NaN・無限大・0 mapping の `rustApply` 失敗、NaN 深度での fallback 回数と一致、層なし・ガード nil の成功回数、Debug フックの最初・途中・最後（`after: 0, N/2, N-1`）と回数。CastorDesktop に 3 本（Debug では 3、Release では 2）: 固定種 20 回のパリティ（固定/モデル深度、リグ・スコア・全レイヤー・カバレッジ、20 回中 hair/hem/左右の腕/eyebrow が実際に追加されることを確認）、Debug と Release で動く NaN 深度の fallback 回数と一致、Debug フックと回数。固定種 20 回は約 16 秒（Debug）。
+- 有効化前 300 シード（`0 300 segmentation,faceDetect,partDecompose,partRepair,partDepth,partParallax`、Release `-DCASTOR_RUST_COMPARE`）: 全12段階 300 compared / 0 different、`segmentation: rust=1800 fallback=0`、`faceDetect: rust=100 fallback=0`、`partDecompose: rust=300 fallback=0`、`partRepair: rust=300 fallback=0`、`partDepth: rust=454 fallback=0`、`partParallax: rust=300 fallback=0`、`SAME`（終了コード 0）。
+- わざと入れた小さな間違い: 一時複製の `part_parallax.rs` の `removing_hair_into` の被写体アルファしきい値 `0.02` を `0.03` に変えてビルドすると、50 シードで `partParallax.layers` が 50 compared 中 41 different（`seeds [0, 1, 2, 3, 4, 5, 6, 7]`）、`DIFFERENT`（終了コード 1）で見つかった。別に `hiddenColoursFromShown` の `f < 0.95` を `f < 0.94` に変えると、専用 Rust テスト `hidden_colours_boundary_095_both_sides_match_swift` が FNV ハッシュ不一致で落ちた（infer_compare が見逃した境界を専用テストが捕まえることを確認）。複製は削除済み。
+- `partParallax` を `rustByDefault` に追加した（40 件中 40 件が既定オン）。承認済み一覧の 3 か所と静的検査の一覧を同じ順に更新し、静的検査 26 本が通った。
+
+### フェーズ4終了ゲート（2026-12-28）
+
+最終コード（`3dc7951`、Swift の `removingPulled` 順序修正 `cab08ea` を含む）で実行した。一時フォルダー・ビルド用フォルダーはすべてリポジトリ外に置き、終了後に削除した。
+
+1. 3,000 シード（`0 3000 segmentation,faceDetect,partDecompose,partRepair,partDepth,partParallax`、Release `-DCASTOR_RUST_COMPARE`、`nice`、最大2並列）: 終了コード 0、`SAME`。
+
+```text
+3000 seeds; armLeftParts 2558, armRightParts 2041, eyebrowParts 2496, face found 956, hairBackParts 2764, hairFrontParts 2833, head found 2741, hemParts 2751, neckwearParts 1471, no face 44, no head 259, objectsParts 1450, tailParts 1475, wingsParts 1511
+faceDetect.face               1000 compared     0 different
+faceDetect.networkInputs      1000 compared     0 different
+partDecompose.depthInput      3000 compared     0 different
+partDecompose.layers          3000 compared     0 different
+partDecompose.studentInputs   3000 compared     0 different
+partDecompose.tiles           3000 compared     0 different
+partDepth                     3000 compared     0 different
+partParallax.layers           3000 compared     0 different
+partParallax.rig              3000 compared     0 different
+partRepair                    3000 compared     0 different
+segmentation.downsample       3000 compared     0 different
+segmentation.probability      3000 compared     0 different
+  segmentation: rust=18000 fallback=0
+  faceDetect: rust=1000 fallback=0
+  partDecompose: rust=3000 fallback=0
+  partRepair: rust=3000 fallback=0
+  partDepth: rust=4474 fallback=0
+  partParallax: rust=3000 fallback=0
+SAME
+```
+
+2. `time segmentation,faceDetect,partDecompose,partRepair,partDepth,partParallax`（6 枚、本番サイズ、3 回交互の最小値、ネットワーク時間を除く、負荷平均 4.2）:
+
+| 段階 | Swift ms | Rust ms | 差 |
+|---|---:|---:|---:|
+| `faceDetect` | 215.0 | 179.0 | -16.7% |
+| `partDecompose` | 3365.0 | 2047.0 | -39.2% |
+| `partDepth` | 11.0 | 10.0 | -9.1% |
+| `partParallax` | 2372.0 | 2100.0 | -11.5% |
+| `segmentation` | 81.0 | 77.0 | -4.9% |
+| ピークメモリ | 974.8 MB | 983.9 MB | +0.9% |
+
+全段階 +3% 以内（最大 -4.9%、`partParallax` は -11.5%）、ピークメモリ +5% 以内。
+
+3. `infer_real.py`（本物のモデル、Windows と同じ ONNX Runtime の道すじ、40 枚、作業フォルダーとモデルへのリンクは削除済み）: 終了コード 0、`SAME`。
+
+```text
+40 pictures, 38 with See-through layers, 2 refused by Swift, 0 different
+  segmentation: rust=16 fallback=0
+  faceDetect: rust=38 fallback=0
+  partDecompose: rust=38 fallback=0
+  partRepair: rust=38 fallback=0
+  partDepth: rust=38 fallback=0
+  partParallax: rust=38 fallback=0
+SAME
+```
+
+4. フェーズ3までの出力:
+- 89 出力: 通常 Release（`CASTOR_RUST_CORE=1`、`-DCASTOR_RUST_COMPARE` なし、今回の全40モジュール既定オン）の `pet-rig`・`pet-snapshot`・`arils-motion-eval` を保存済み `baseline-bin` の全オフと `rust-module-compare.py --jobs 5 --modules default --baseline-bin-dir <baseline-bin>` で比べ、`default: same; activity={}`、`report.json` の `default.status = "same"`・differences 0。
+- 51 出力: 同ビルドで `rust-migration-baseline.py --repeat 1 --label phase4c --bin-dir <通常 Release>` を実行し、保存済み `14d2755` の summary と比べ、`checked=51 mismatches=0 stable=True`。Swift の `removingPulled` 順序修正後の出力も一致した。
+
+5. テスト:
+
+| 対象 | 結果 |
+|---|---|
+| Rust `cargo test --offline --workspace` | 153 passed（ffi 41、format 37、gif 3、infer 31、motion 7、player 17、raster 7、rig 10） |
+| Arils Debug | `CASTOR_RUST_CORE=1` 462 passed（37+5+241+58+86+9+26）、`=0` 353 passed（37+3+177+31+75+6+24） |
+| Arils Release（`-c release -Xswiftc -enable-testing`） | `=1` 425 passed（37+4+222+47+83+7+25）、`=0` 352 passed（37+3+177+31+75+6+23） |
+| CastorDesktop Debug | `=1` 161 passed、`=0` 111 passed |
+| CastorDesktop Release（`-Xswiftc -enable-testing`） | `=1` 150 passed、`=0` 111 passed |
+| CastorCore Debug / Release | `=1` / `=0` とも 168 passed（Debug・Release 各） |
+| Python 4 本 | 82 run / 77 passed / 5 skipped（core 26、distribution 40 中 5 skipped、bridge 6、windows neural 10） |
+| Mac アプリ | Xcode Release（arm64、`CODE_SIGNING_ALLOWED=NO`）ビルド成功。`Castor.app/Contents/MacOS/Castor` は 21,036,952 bytes、`nm -gU` の `_castor_*` は 153 個（`_castor_infer_*` 48 個、新しい `_castor_infer_part_parallax_*` 10 個を含む）。配布時と同じ `strip -S -x` 後のコピーに `/Users/` のパスなし。`xcodebuild test -only-testing:CastorTests` 成功（48 テストケース passed、0 failed。ソースの `@Test` は 49 件で、引き渡し表の 53 件とは数え方が違う。B 終了ゲートと同じく `CastorTests` だけを実行し、UI テストは未実行） |
+
+6. モジュール別の動作と zero-use:
+
+| モジュール | 3,000 シード | 実画像 40 枚 | fallback | 実画像経路での zero-use |
+|---|---:|---:|---:|---|
+| `segmentation` | 18000 | 16 | 0 | なし |
+| `faceDetect` | 1000 | 38 | 0 | なし |
+| `partDecompose` | 3000 | 38 | 0 | なし |
+| `partRepair` | 3000 | 38 | 0 | なし |
+| `partDepth` | 4474 | 38 | 0 | なし |
+| `partParallax` | 3000 | 38 | 0 | なし |
+
+今回の 40 枚の `--see-through` 経路ではフェーズ4の6部品とも Rust が動き、zero-use は無い。2枚は Swift でもキャラクターを作れず同じように拒否された。モデル未導入時や See-through を使わない経路では `partDecompose` 以降は従来どおり動かない（機能の選択であり、fallback ではない）。既存の zero-use（`maskRefinement`、`silhouetteDepth`、`ribbonDepth`、`bindingDepth`、`pairColor`、`followingHair`）は変わらない。
+
+7. 後片付け: 作業場所は clean。ステージ済みヘッダーと `libcastor_core.a` は ABI 17 の最終版。一時フォルダー・ビルド用フォルダー・`infer_real.py` の作業フォルダーとモデルへのリンク・派生データは削除済み。
+- 未確認: Windows 実機・Windows CI（push なし）、Mac 画面での目視、Intel Mac は今回確認していない。Xcode アプリの UI テストは未実行。
 
 ## 11/29 の計測結果とわかったこと
 
