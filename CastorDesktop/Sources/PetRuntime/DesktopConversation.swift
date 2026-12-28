@@ -35,8 +35,10 @@ public enum DesktopConversation {
             "通常会話だけを行ってください。ファイルやコマンド、アプリ操作を実行したと主張しないでください。" +
             "応答はresponseとmotion_state(idle/thinking/listening/surprised)を持つJSONを優先し、本文は短く自然にしてください。")]
         messages += Array(history.suffix(20)); messages.append(OllamaChatMessage(role: .user, content: prompt))
-        let session = URLSession(configuration: .ephemeral, delegate: LocalRedirectPolicy(), delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
+        let session = LocalChatSessionPolicy.usesRust
+            ? URLSession.shared
+            : URLSession(configuration: .ephemeral, delegate: LocalRedirectPolicy(), delegateQueue: nil)
+        defer { if session !== URLSession.shared { session.invalidateAndCancel() } }
         let raw: String
         switch preferences.provider {
         case .lmStudio: raw = try await LMStudioClient(endpoint: url, session: session).chat(model: preferences.model, messages: messages)
@@ -47,8 +49,10 @@ public enum DesktopConversation {
     }
     public static func models(preferences: DesktopPreferences) async throws -> [OllamaModel] {
         let url = try endpoint(preferences.endpoint)
-        let session = URLSession(configuration: .ephemeral, delegate: LocalRedirectPolicy(), delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
+        let session = LocalChatSessionPolicy.usesRust
+            ? URLSession.shared
+            : URLSession(configuration: .ephemeral, delegate: LocalRedirectPolicy(), delegateQueue: nil)
+        defer { if session !== URLSession.shared { session.invalidateAndCancel() } }
         switch preferences.provider {
         case .lmStudio: return try await LMStudioClient(endpoint: url, session: session).models()
         case .ollama: return try await OllamaClient(endpoint: url, session: session).models()

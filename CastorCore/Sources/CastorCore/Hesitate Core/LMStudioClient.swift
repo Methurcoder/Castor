@@ -22,7 +22,11 @@ public nonisolated struct LMStudioClient: Sendable {
         request.timeoutInterval = 8
         let data: Data, response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await LocalTransport.request(
+                module: .localChat, request: request, session: session, maxBody: 64 * 1024 * 1024
+            ) {
+                try await session.data(for: request)
+            }
         } catch where LocalServiceProbe.isNotRunning(error) {
             throw LMStudioClientError.notRunning
         }
@@ -36,7 +40,7 @@ public nonisolated struct LMStudioClient: Sendable {
     /// Keeps the alignment operation separate from conversation history/schema.
     public func visionModels() async throws -> [OllamaModel] {
         var request=URLRequest(url:endpoint.appending(path:"api/v1/models"));request.timeoutInterval=8
-        let(data,response)=try await session.data(for:request);try validate(response:response,data:data)
+        let(data,response)=try await LocalTransport.request(module:.localChat,request:request,session:session,maxBody:64*1024*1024){try await session.data(for:request)};try validate(response:response,data:data)
         let payload=try JSONDecoder().decode(LMStudioModelsResponse.self,from:data)
         return payload.models.filter { $0.type=="llm" && $0.capabilities?.vision==true }
             .map { OllamaModel(name:$0.key,parameterSize:$0.parameterSize) }
@@ -48,7 +52,7 @@ public nonisolated struct LMStudioClient: Sendable {
         request.httpBody=try JSONSerialization.data(withJSONObject:["model":model,"stream":false,"messages":[[
             "role":"user","content":[["type":"text","text":prompt],["type":"image_url","image_url":["url":"data:image/png;base64,"+imageBase64]]]
         ]]])
-        let(data,response)=try await session.data(for:request);try validate(response:response,data:data)
+        let(data,response)=try await LocalTransport.request(module:.localChat,request:request,session:session,maxBody:64*1024*1024){try await session.data(for:request)};try validate(response:response,data:data)
         let reply=try JSONDecoder().decode(LMStudioChatResponse.self,from:data)
         if let error=reply.error?.message { throw LMStudioClientError.serverError(error) }
         let content=(reply.choices.first?.message.content ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
@@ -70,9 +74,8 @@ public nonisolated struct LMStudioClient: Sendable {
                 messages: messages,
                 responseFormat: .castorResponse
             )
-        } catch is CancellationError {
-            throw CancellationError()
         } catch {
+            if LocalTransport.isCancellation(error) { throw error }
             Self.logger.notice(
                 "LM Studio structured chat failed; retrying without schema. error=\(error.localizedDescription)"
             )
@@ -117,6 +120,7 @@ public nonisolated struct LMStudioClient: Sendable {
             onDelta(delta)
         }
 
+        if Task.isCancelled { throw URLError(.cancelled) }
         Self.logger.info(
             "LM Studio streamed chat in \(CastorLog.fixed(Date().timeIntervalSince(startedAt), precision: 2))s; firstChunk=\(CastorLog.fixed((firstChunkAt?.timeIntervalSince(startedAt) ?? -1), precision: 2))s; chars=\(content.count)"
         )
@@ -135,7 +139,11 @@ public nonisolated struct LMStudioClient: Sendable {
             responseFormat: responseFormat
         )
         let startedAt = Date()
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await LocalTransport.request(
+            module: .localChat, request: request, session: session, maxBody: 64 * 1024 * 1024
+        ) {
+            try await session.data(for: request)
+        }
         try validate(response: response, data: data)
 
         let reply = try JSONDecoder().decode(LMStudioChatResponse.self, from: data)

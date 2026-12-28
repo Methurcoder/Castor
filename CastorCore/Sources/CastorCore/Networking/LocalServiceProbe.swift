@@ -1,3 +1,4 @@
+import ArilsCore
 import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
@@ -26,6 +27,22 @@ public nonisolated enum LocalServiceProbe {
     public static func isRunning(_ url: URL, timeout: TimeInterval = timeout, session: URLSession = .shared) async -> Bool {
         var request = URLRequest(url: url)
         request.timeoutInterval = timeout
+        if LocalTransport.shouldUseRust(.localChat, request: request, session: session) {
+            do {
+                _ = try await LocalTransport.request(
+                    module: .localChat, request: request, session: session, maxBody: 64 * 1024 * 1024
+                ) {
+                    let (data, response) = try await session.data(for: request)
+                    return (data, response)
+                }
+                return true
+            } catch let error as URLError where error.code == .cancelled {
+                // Cancellation is reported by the next transport call.
+                return true
+            } catch {
+                return !isNotRunning(error)
+            }
+        }
         let failure: Error? = await withCheckedContinuation { continuation in
             session.dataTask(with: request) { _, _, error in continuation.resume(returning: error) }.resume()
         }

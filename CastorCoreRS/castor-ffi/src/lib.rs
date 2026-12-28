@@ -53,6 +53,7 @@ pub mod surface;
 pub mod format;
 pub mod infer;
 pub mod conversation;
+pub mod conversation_net;
 pub mod install;
 
 pub const CASTOR_OK: i32 = 0;
@@ -88,6 +89,10 @@ impl FfiPanicFallback for i64 {
 
 impl FfiPanicFallback for *const u8 {
     const FALLBACK: Self = ptr::null();
+}
+
+impl<T> FfiPanicFallback for *mut T {
+    const FALLBACK: Self = ptr::null_mut();
 }
 
 /// Implemented by every opaque handle with reusable state. The flag uses
@@ -219,7 +224,7 @@ crate::castor_ffi! {
 crate::castor_ffi! {
     /// ABI revision implemented by this static library.
     fn castor_core_abi_version() -> u32 {
-        24
+        25
     }
 }
 

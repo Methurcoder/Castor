@@ -12,6 +12,15 @@ public nonisolated enum HTTPLineStream {
         for request: URLRequest,
         session: URLSession = .shared
     ) async throws -> (AsyncThrowingStream<String, Error>, URLResponse) {
+        try await LocalTransport.lineStream(module: .localChat, request: request, session: session) {
+            try await linesSwift(for: request, session: session)
+        }
+    }
+
+    static func linesSwift(
+        for request: URLRequest,
+        session: URLSession
+    ) async throws -> (AsyncThrowingStream<String, Error>, URLResponse) {
         #if canImport(Darwin)
         let (bytes, response) = try await session.bytes(for: request)
         let stream = AsyncThrowingStream<String, Error> { continuation in

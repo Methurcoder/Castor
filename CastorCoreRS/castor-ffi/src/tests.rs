@@ -193,8 +193,8 @@ fn minimal_rig_blob() -> Vec<u8> {
 // --------------------------------------------------------------- tests ---
 
 #[test]
-fn abi_version_is_twenty() {
-    assert_eq!(unsafe { castor_core_abi_version() }, 24);
+fn abi_version_matches_header() {
+    assert_eq!(unsafe { castor_core_abi_version() }, 25);
 }
 
 #[test]
@@ -6810,4 +6810,496 @@ fn phase5_install_b6_model_files_ffi_validate_and_locate() {
         );
     }
     std::fs::remove_dir_all(&base).unwrap();
+}
+
+// ------------------------------------------------- phase 5 C HTTP ABI ---
+
+fn net_pack_headers(pairs: &[(&str, &str)]) -> Vec<u8> {
+    let mut packed = Vec::new();
+    packed.extend_from_slice(&(pairs.len() as u32).to_le_bytes());
+    for (name, value) in pairs {
+        packed.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        packed.extend_from_slice(name.as_bytes());
+        packed.extend_from_slice(&(value.len() as u32).to_le_bytes());
+        packed.extend_from_slice(value.as_bytes());
+    }
+    packed
+}
+
+fn net_read_request(socket: &mut std::net::TcpStream) -> Vec<u8> {
+    use std::io::Read;
+    socket
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .unwrap();
+    let mut seen = Vec::new();
+    let mut buffer = [0u8; 4096];
+    while !seen.windows(4).any(|window| window == b"\r\n\r\n") {
+        match socket.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => seen.extend_from_slice(&buffer[..read]),
+        }
+    }
+    let header_end = seen
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .map(|index| index + 4)
+        .unwrap_or(seen.len());
+    let headers = String::from_utf8_lossy(&seen[..header_end]).to_ascii_lowercase();
+    let length = headers
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length:"))
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    while seen.len() < header_end + length {
+        match socket.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => seen.extend_from_slice(&buffer[..read]),
+        }
+    }
+    seen
+}
+
+#[test]
+fn net_ffi_request_returns_response_blob_and_single_clean_request() {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let request = net_read_request(&mut socket);
+        let body = "{\"ok\":true}";
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{}\r\n0\r\n\r\n",
+            body.len(), body
+        );
+        socket.write_all(response.as_bytes()).unwrap();
+        request
+    });
+    let cancel = unsafe { conversation_net::castor_conversation_net_cancel_create() };
+    assert!(!cancel.is_null());
+    let host = b"127.0.0.1";
+    let method = b"POST";
+    let path = b"/api/chat";
+    let headers = net_pack_headers(&[("Content-Type", "application/json")]);
+    let body = b"{\"model\":\"m\"}";
+    let mut sent: u8 = 9;
+    let mut blob: *mut u8 = std::ptr::null_mut();
+    let mut length = 0usize;
+    let status = unsafe {
+        conversation_net::castor_conversation_http_request(
+            cancel, host.as_ptr(), host.len(), port, 0,
+            method.as_ptr(), method.len(), path.as_ptr(), path.len(),
+            headers.as_ptr(), headers.len(), body.as_ptr(), body.len(),
+            5000, 65536, &mut sent, &mut blob, &mut length,
+        )
+    };
+    assert_eq!(status, 0);
+    assert_eq!(sent, 1);
+    assert!(!blob.is_null());
+    let bytes = unsafe { std::slice::from_raw_parts(blob, length) };
+    assert_eq!(&bytes[0..4], b"CHTR");
+    assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 1);
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 200);
+    assert_eq!(u64::from_le_bytes(bytes[12..20].try_into().unwrap()), 11);
+    assert_eq!(&bytes[20..], b"{\"ok\":true}");
+    unsafe { conversation::castor_conversation_result_free(blob, length) };
+    let request = String::from_utf8_lossy(&server.join().unwrap()).to_string();
+    let lower = request.to_ascii_lowercase();
+    assert!(request.starts_with("POST /api/chat HTTP/1.1\r\n"));
+    assert!(lower.contains("host: 127.0.0.1:"));
+    assert!(lower.contains("connection: close\r\n"));
+    assert!(lower.contains("content-type: application/json\r\n"));
+    assert!(lower.contains("content-length: 13\r\n"));
+    assert!(!lower.contains("accept-encoding"));
+    assert!(!lower.contains("cookie"));
+    assert!(!lower.contains("authorization"));
+    assert!(request.ends_with("{\"model\":\"m\"}"));
+    // The listener accepted exactly one connection; a second connect would
+    // fail after the server thread dropped it (the request had Connection:
+    // close), so this also checks one request per call.
+    unsafe { conversation_net::castor_conversation_net_cancel_free(cancel) };
+}
+
+#[test]
+fn net_ffi_rejects_non_loopback_and_unsupported_shapes_before_sending() {
+    let cancel = unsafe { conversation_net::castor_conversation_net_cancel_create() };
+    let host = b"127.0.0.1";
+    let method = b"GET";
+    let path = b"/";
+    let empty = net_pack_headers(&[]);
+    let mut sent: u8 = 9;
+    let mut blob: *mut u8 = std::ptr::null_mut();
+    let mut length = 0usize;
+    for bad in [
+        &b"localhost.evil.com"[..],
+        &b"127.0.0.1@evil.com"[..],
+        &b"[::ffff:127.0.0.1]"[..],
+        &b"127.0.0.2"[..],
+        &b"example.com"[..],
+    ] {
+        let status = unsafe {
+            conversation_net::castor_conversation_http_request(
+                cancel, bad.as_ptr(), bad.len(), 9, 0,
+                method.as_ptr(), method.len(), path.as_ptr(), path.len(),
+                empty.as_ptr(), empty.len(), std::ptr::null(), 0,
+                1000, 1024, &mut sent, &mut blob, &mut length,
+            )
+        };
+        assert_eq!(status, 1, "{}", String::from_utf8_lossy(bad));
+        assert_eq!(sent, 0);
+    }
+    // https is not handled in Rust: UNSUPPORTED, never sent.
+    sent = 9;
+    let status = unsafe {
+        conversation_net::castor_conversation_http_request(
+            cancel, host.as_ptr(), host.len(), 9, 1,
+            method.as_ptr(), method.len(), path.as_ptr(), path.len(),
+            empty.as_ptr(), empty.len(), std::ptr::null(), 0,
+            1000, 1024, &mut sent, &mut blob, &mut length,
+        )
+    };
+    assert_eq!(status, conversation_net::CASTOR_CONVERSATION_NET_UNSUPPORTED);
+    assert_eq!(sent, 0);
+    // Over-limit request body before sending: LIMIT with sent = 0.
+    sent = 9;
+    let dummy = [0u8; 1];
+    let status = unsafe {
+        conversation_net::castor_conversation_http_request(
+            cancel, host.as_ptr(), host.len(), 9, 0,
+            method.as_ptr(), method.len(), path.as_ptr(), path.len(),
+            empty.as_ptr(), empty.len(), dummy.as_ptr(), 64 * 1024 * 1024 + 1,
+            1000, 1024, &mut sent, &mut blob, &mut length,
+        )
+    };
+    assert_eq!(status, conversation_net::CASTOR_CONVERSATION_LIMIT);
+    assert_eq!(sent, 0);
+    assert!(blob.is_null());
+    assert_eq!(length, 0);
+    unsafe { conversation_net::castor_conversation_net_cancel_free(cancel) };
+}
+
+#[test]
+fn net_ffi_maps_cannot_connect_timeout_parse_lost_and_limit() {
+    // Cannot connect: bind an ephemeral port and close it again.
+    let closed_port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let cancel = unsafe { conversation_net::castor_conversation_net_cancel_create() };
+    let host = b"127.0.0.1";
+    let method = b"GET";
+    let path = b"/";
+    let empty = net_pack_headers(&[]);
+    let mut sent: u8 = 0;
+    let mut blob: *mut u8 = std::ptr::null_mut();
+    let mut length = 0usize;
+    let status = unsafe {
+        conversation_net::castor_conversation_http_request(
+            cancel, host.as_ptr(), host.len(), closed_port, 0,
+            method.as_ptr(), method.len(), path.as_ptr(), path.len(),
+            empty.as_ptr(), empty.len(), std::ptr::null(), 0,
+            1000, 1024, &mut sent, &mut blob, &mut length,
+        )
+    };
+    assert_eq!(status, conversation_net::CASTOR_CONVERSATION_NET_CANNOT_CONNECT);
+    assert_eq!(sent, 0);
+
+    // Each server case: malformed response, short Content-Length, timeout,
+    // body limit after send.
+    let cases: Vec<(&str, Box<dyn Fn(std::net::TcpStream) + Send>, u32, usize, i32)> = vec![
+        (
+            "parse",
+            Box::new(|mut socket| {
+                use std::io::Write;
+                let _ = net_read_request(&mut socket);
+                let _ = socket.write_all(b"not http at all\r\n\r\n");
+            }),
+            1000,
+            1024,
+            conversation_net::CASTOR_CONVERSATION_NET_CANNOT_PARSE,
+        ),
+        (
+            "short",
+            Box::new(|mut socket| {
+                use std::io::Write;
+                let _ = net_read_request(&mut socket);
+                let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nshort");
+            }),
+            1000,
+            1024,
+            conversation_net::CASTOR_CONVERSATION_NET_CONNECTION_LOST,
+        ),
+        (
+            "timeout",
+            Box::new(|mut socket| {
+                let _ = net_read_request(&mut socket);
+                std::thread::sleep(std::time::Duration::from_millis(400));
+            }),
+            80,
+            1024,
+            conversation_net::CASTOR_CONVERSATION_NET_TIMED_OUT,
+        ),
+        (
+            "limit",
+            Box::new(|mut socket| {
+                use std::io::Write;
+                let _ = net_read_request(&mut socket);
+                let body = vec![b'x'; 64];
+                let mut response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .into_bytes();
+                response.extend_from_slice(&body);
+                let _ = socket.write_all(&response);
+            }),
+            1000,
+            8,
+            conversation_net::CASTOR_CONVERSATION_LIMIT,
+        ),
+    ];
+    for (name, respond, timeout_ms, max_body, expected) in cases {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            respond(socket);
+        });
+        sent = 0;
+        length = 0;
+        let started = std::time::Instant::now();
+        let status = unsafe {
+            conversation_net::castor_conversation_http_request(
+                cancel, host.as_ptr(), host.len(), port, 0,
+                method.as_ptr(), method.len(), path.as_ptr(), path.len(),
+                empty.as_ptr(), empty.len(), std::ptr::null(), 0,
+                timeout_ms, max_body, &mut sent, &mut blob, &mut length,
+            )
+        };
+        assert_eq!(status, expected, "{name}");
+        if name != "timeout" || sent == 1 {
+            // The request bytes were written before every one of these errors.
+            assert_eq!(sent, 1, "{name}");
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(1), "{name}");
+        server.join().unwrap();
+    }
+    unsafe { conversation_net::castor_conversation_net_cancel_free(cancel) };
+}
+
+#[test]
+fn net_ffi_cancellation_returns_within_one_second_and_marks_sent() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let request = net_read_request(&mut socket);
+        // Wait until the client closes after cancellation.
+        use std::io::Read;
+        let mut buffer = [0u8; 16];
+        let closed = matches!(socket.read(&mut buffer), Ok(0) | Err(_));
+        (request, closed)
+    });
+    let cancel = unsafe { conversation_net::castor_conversation_net_cancel_create() };
+    let trigger_cancel = unsafe { (*cancel).token() };
+    let trigger = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        trigger_cancel.cancel();
+    });
+    let host = b"127.0.0.1";
+    let method = b"POST";
+    let path = b"/v1/chat/completions";
+    let headers = net_pack_headers(&[("Content-Type", "application/json")]);
+    let body = b"{\"wait\":true}";
+    let mut sent: u8 = 0;
+    let mut blob: *mut u8 = std::ptr::null_mut();
+    let mut length = 0usize;
+    let started = std::time::Instant::now();
+    let status = unsafe {
+        conversation_net::castor_conversation_http_request(
+            cancel, host.as_ptr(), host.len(), port, 0,
+            method.as_ptr(), method.len(), path.as_ptr(), path.len(),
+            headers.as_ptr(), headers.len(), body.as_ptr(), body.len(),
+            10000, 1024, &mut sent, &mut blob, &mut length,
+        )
+    };
+    let elapsed = started.elapsed();
+    assert_eq!(status, conversation_net::CASTOR_CONVERSATION_NET_CANCELLED);
+    assert_eq!(sent, 1);
+    assert!(elapsed < std::time::Duration::from_secs(1), "{elapsed:?}");
+    assert!(blob.is_null());
+    trigger.join().unwrap();
+    let (request, closed) = server.join().unwrap();
+    assert!(String::from_utf8_lossy(&request).starts_with("POST /v1/chat/completions "));
+    assert!(closed, "cancelled request must close the connection");
+    unsafe { conversation_net::castor_conversation_net_cancel_free(cancel) };
+}
+
+#[test]
+fn net_ffi_stream_delivers_lines_and_eof() {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let _ = net_read_request(&mut socket);
+        let mut raw = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
+        for chunk in [
+            &b"da"[..],
+            &b"ta: \xe3\x81\x82\n"[..],
+            &b"\n"[..],
+            &b"data: second\r\n"[..],
+        ] {
+            raw.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+            raw.extend_from_slice(chunk);
+            raw.extend_from_slice(b"\r\n");
+        }
+        raw.extend_from_slice(b"0\r\n\r\n");
+        // Send one byte at a time to exercise line assembly.
+        for byte in raw {
+            if socket.write_all(&[byte]).is_err() {
+                break;
+            }
+        }
+    });
+    let cancel = unsafe { conversation_net::castor_conversation_net_cancel_create() };
+    let host = b"127.0.0.1";
+    let method = b"GET";
+    let path = b"/stream";
+    let empty = net_pack_headers(&[]);
+    let mut sent: u8 = 0;
+    let mut http_status: u16 = 0;
+    let mut stream: *mut conversation_net::CastorConversationHttpStream = std::ptr::null_mut();
+    let status = unsafe {
+        conversation_net::castor_conversation_http_stream_open(
+            cancel, host.as_ptr(), host.len(), port, 0,
+            method.as_ptr(), method.len(), path.as_ptr(), path.len(),
+            empty.as_ptr(), empty.len(), std::ptr::null(), 0,
+            5000, 65536, &mut sent, &mut http_status, &mut stream,
+        )
+    };
+    assert_eq!(status, 0);
+    assert_eq!(sent, 1);
+    assert_eq!(http_status, 200);
+    assert!(!stream.is_null());
+    let mut lines = Vec::new();
+    loop {
+        let mut blob: *mut u8 = std::ptr::null_mut();
+        let mut length = 0usize;
+        let status = unsafe {
+            conversation_net::castor_conversation_http_stream_next(stream, &mut blob, &mut length)
+        };
+        if status == conversation_net::CASTOR_CONVERSATION_NET_EOF {
+            break;
+        }
+        assert_eq!(status, 0);
+        let bytes = unsafe { std::slice::from_raw_parts(blob, length) };
+        assert_eq!(&bytes[0..4], b"CHLN");
+        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 1);
+        lines.push(String::from_utf8(bytes[8..].to_vec()).unwrap());
+        unsafe { conversation::castor_conversation_result_free(blob, length) };
+    }
+    assert_eq!(lines, vec!["data: あ", "", "data: second"]);
+    unsafe {
+        conversation_net::castor_conversation_http_stream_free(stream);
+        conversation_net::castor_conversation_net_cancel_free(cancel);
+    }
+    server.join().unwrap();
+}
+
+#[test]
+fn net_ffi_stream_cancel_returns_within_one_second() {
+    use std::io::Write;
+    // First: cancel while waiting for the response head (open blocks).
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let _ = net_read_request(&mut socket);
+        std::thread::sleep(std::time::Duration::from_millis(400));
+    });
+    let cancel = unsafe { conversation_net::castor_conversation_net_cancel_create() };
+    let token = unsafe { (*cancel).token() };
+    let trigger = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        token.cancel();
+    });
+    let host = b"127.0.0.1";
+    let method = b"POST";
+    let path = b"/wait";
+    let headers = net_pack_headers(&[("Content-Type", "application/json")]);
+    let body = b"{}";
+    let mut sent: u8 = 0;
+    let mut http_status: u16 = 0;
+    let mut stream: *mut conversation_net::CastorConversationHttpStream = std::ptr::null_mut();
+    let started = std::time::Instant::now();
+    let status = unsafe {
+        conversation_net::castor_conversation_http_stream_open(
+            cancel, host.as_ptr(), host.len(), port, 0,
+            method.as_ptr(), method.len(), path.as_ptr(), path.len(),
+            headers.as_ptr(), headers.len(), body.as_ptr(), body.len(),
+            10000, 65536, &mut sent, &mut http_status, &mut stream,
+        )
+    };
+    assert_eq!(status, conversation_net::CASTOR_CONVERSATION_NET_CANCELLED);
+    assert_eq!(sent, 1);
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    assert!(stream.is_null());
+    trigger.join().unwrap();
+    server.join().unwrap();
+    unsafe { conversation_net::castor_conversation_net_cancel_free(cancel) };
+
+    // Second: cancel while waiting for a body line after the head arrived.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let _ = net_read_request(&mut socket);
+        let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nline\n\r\n");
+        // Leave the stream open without the next chunk.
+        std::thread::sleep(std::time::Duration::from_millis(400));
+    });
+    let cancel = unsafe { conversation_net::castor_conversation_net_cancel_create() };
+    let mut sent = 0u8;
+    let mut http_status = 0u16;
+    let mut stream: *mut conversation_net::CastorConversationHttpStream = std::ptr::null_mut();
+    let status = unsafe {
+        conversation_net::castor_conversation_http_stream_open(
+            cancel, host.as_ptr(), host.len(), port, 0,
+            method.as_ptr(), method.len(), b"/".as_ptr(), 1,
+            headers.as_ptr(), headers.len(), body.as_ptr(), body.len(),
+            10000, 65536, &mut sent, &mut http_status, &mut stream,
+        )
+    };
+    assert_eq!(status, 0);
+    let mut blob: *mut u8 = std::ptr::null_mut();
+    let mut length = 0usize;
+    assert_eq!(
+        unsafe { conversation_net::castor_conversation_http_stream_next(stream, &mut blob, &mut length) },
+        0
+    );
+    assert_eq!(unsafe { std::slice::from_raw_parts(blob, length) }[8..], *b"line");
+    unsafe { conversation::castor_conversation_result_free(blob, length) };
+    let token = unsafe { (*cancel).token() };
+    let trigger = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        token.cancel();
+    });
+    let started = std::time::Instant::now();
+    let status = unsafe {
+        conversation_net::castor_conversation_http_stream_next(stream, &mut blob, &mut length)
+    };
+    assert_eq!(
+        status,
+        conversation_net::CASTOR_CONVERSATION_NET_CANCELLED,
+        "elapsed {:?}",
+        started.elapsed()
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    trigger.join().unwrap();
+    unsafe {
+        conversation_net::castor_conversation_http_stream_free(stream);
+        conversation_net::castor_conversation_net_cancel_free(cancel);
+    }
+    server.join().unwrap();
 }

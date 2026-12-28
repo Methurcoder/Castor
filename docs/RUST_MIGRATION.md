@@ -1052,9 +1052,10 @@ SAME
 | B-4 `inAppRecords` | 実装済み・`rustByDefault` 有効。TalkCompare `install` seeds 0..<400 が `SAME`（inAppRecords rust 6212、fallback 0）。一時コピーから `parentPID > 1` の確認を外した間違いは 70/3,022 件の違いとして検出 |
 | B-5 `installLayout` | 実装済み・`rustByDefault` 有効。TalkCompare `install` seeds 0..<400 が `SAME`（installLayout rust 2284、fallback 0）。一時コピーで既存リンクを常に置き換え可にした間違いは 15/3,022 件の違いとして検出 |
 | B-6 `modelFiles` | 実装済み・`rustByDefault` 有効。道具はこの部品を呼ばないため比較対象外。専用テストが parts/depth/feelings の 20 種類超の壊れた形と locate を確認し、一時コピーの `overlap*2 < tile` を `overlap*2 > tile` に緩めた間違いは専用 Rust テストで検出 |
-| C-1 `localChat`、C-2 `neuralSpeech`、C-3 `claudeBridge`、C-4 `codexServer` | 未実装（同上） |
+| C-1 `localChat` | 実装済み・`rustByDefault` 有効。TalkCompare `local` seeds 0..<120 が `SAME`（rust 4550、fallback 0）。一時コピーで chunked の大きさを16進から10進に変えた間違いは 142/342 件の違いとして検出。HTTP/WebSocket 土台は Rust 単体テストで確認 |
+| C-2 `neuralSpeech`、C-3 `claudeBridge`、C-4 `codexServer` | 未実装（同上） |
 
-`rustByDefault` は **55件**（フェーズ4の40件＋A-1〜A-9＋B-1〜B-6、C-1〜C-4 の4件は既定オフ）。
+`rustByDefault` は **56件**（フェーズ4の40件＋A-1〜A-9＋B-1〜B-6＋C-1、C-2〜C-4 の3件は既定オフ）。
 
 ### フェーズ5 A-1〜A-4（2026-12-29）
 
@@ -1583,6 +1584,38 @@ SHA-256 は 289,496,539 バイトのファイル、展開は 153 ファイル・
 - CastorCore の既存 timing テスト 1 件（`cherryConnectionUsesEnergyMappingWhenSpeechEnergyIsSupplied`）は
   以前の実行で 0.000847 の差で 1 回落ち、再実行で通った。最終の `=0`/`=1` は両方成功。
 - `all`（19部品を全部オン）は C の終わりに実行する（今回は C が未実装のため未実行）。
+
+### フェーズ5 C-1 `localChat`（2026-12-29）
+
+- Rust: `castor-conversation` に `net`（loopback 接続検査、100ミリ秒の待ち区切り、キャンセル、アイドル時間切れ）、
+  `http`（1依頼1接続、`Connection: close`、圧縮・Cookie・認証なし、3xx は従わず最終応答として返す、
+  Content-Length 不足は `ConnectionLost`、途中で切れた chunked は通常の終端、LF/CRLF 行、行ごとの UTF-8 置換、
+  上限検査）、`websocket`（ハンドシェイクの `Sec-WebSocket-Accept` 検証、拡張の拒否、送信ごとの新しい乱数マスク、
+  分割の再構成、ping への pong、壊れたフレームの close、100,000,000 バイト上限）を追加した。
+  接続処理とプロトコル解析を分け、メモリ上の読み取り源でも試せるようにした。
+- C ABI（ABI 25）: `castor_conversation_net_cancel_create` / `_trigger` / `_free`、
+  `castor_conversation_http_request`（結果 `CHTR` version 1: status・本文）、
+  `castor_conversation_http_stream_open` / `_next`（行 blob `CHLN` version 1）/ `_free` を追加した。
+  状態番号は既存の 0〜5 に加えて 6 取消、7 接続不可、8 時間切れ、9 接続断、10 応答解析不可、11 対象外、12 ストリーム終端。
+  `out_sent` は最初の1バイトを書いた時点で Rust が直接 1 にし、送信後の失敗・panic でも Swift が再送しない判断に使える。
+- Swift: `LocalTransport` を `CastorCore` に置き、`.shared` 以外の `URLSession`、`https`、loopback 以外、
+  禁止ヘッダーを含む形は最初から Swift の通信を使う（fallback 数えず）。Rust の失敗は送信前なら
+  `recordFallback` 1回で Swift の通信をやり直し、送信後なら `recordFallback` 1回で接続断（URLError -1005）を返して
+  再送しない。取り消しは URLError -999 で、fallback を数えない。ブロッキング呼び出しは専用 `Thread` で待ち、
+  Swift の並行処理スレッドを塞がない。`LMStudioClient`・`OllamaClient`・`HTTPLineStream`・`LocalServiceProbe` と、
+  `DesktopConversation` / `ArilsAILocalReview` が作る通信をこの経路に載せた。指定形式で断られたら指定なしで
+  やり直す順番と回数、取り消し後はやり直さないことを保った。
+- 上限: 見出し 64 KiB、1行 8 MiB、会話の答え 64 MiB、WebSocket の1通 100,000,000 バイト、音声 64 MiB、
+  状態確認 128 KiB、送る本文 64 MiB。時間切れは何も届かない時間で、会話 180 秒、確認 4 秒、モデル一覧 8 秒、
+  音声 120 秒、Claude の1回 24 時間（24時間は Claude 用に Swift から渡す値）。
+- テスト: Rust `castor-conversation` 86件（うち通信土台 24件）、`castor-ffi` 65件（うち通信 ABI 6件）。
+  Swift `CastorCore` は 214件、`CastorDesktop` は 201件（Debug、Rust あり）で成功。通信のテストは
+  すべて `127.0.0.1:0` の一時ポートの偽サーバーだけを使い、固定ポートや外部アドレスにはつながない。
+- 比較: Release TalkCompare（`-DCASTOR_RUST_COMPARE`）で `local --modules localChat`（seeds 0..<120、3,410結果）が
+  `SAME`、`localChat: rust 4550, fallback 0`。わざと入れた間違い（chunked の大きさを16進から10進へ）は
+  一時コピーで 142/342 件の違いとして検出された（例: `lm vision models` が Swift `""`、Rust `! URLError -1017`）。
+- 未確認: 本物の LM Studio / Ollama / 音声 helper / Claude / Codex、Windows でのビルド・テスト（CI は push 後）、
+  Mac アプリの画面。
 
 ## 11/29 の計測結果とわかったこと
 

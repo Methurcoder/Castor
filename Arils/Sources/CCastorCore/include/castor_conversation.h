@@ -41,6 +41,93 @@ int32_t castor_conversation_check_input(size_t byte_length);
 /// on success and 1 (invalid argument) when over the limit.
 int32_t castor_conversation_check_tokenizer(size_t byte_length);
 
+/* Loopback HTTP transport status codes (module C, ABI 25). Transport errors
+   are returned as their own statuses (never as CASTOR_INTERNAL_ERROR) so the
+   Swift wrapper maps them to the existing URLError codes without counting a
+   fallback. CANCELLED=6, CANNOT_CONNECT=7, TIMED_OUT=8, CONNECTION_LOST=9,
+   CANNOT_PARSE=10, UNSUPPORTED=11 (https/wss or a shape Swift handles),
+   EOF=12 (end of a streaming response body, next call only). */
+#define CASTOR_CONVERSATION_NET_CANCELLED 6
+#define CASTOR_CONVERSATION_NET_CANNOT_CONNECT 7
+#define CASTOR_CONVERSATION_NET_TIMED_OUT 8
+#define CASTOR_CONVERSATION_NET_CONNECTION_LOST 9
+#define CASTOR_CONVERSATION_NET_CANNOT_PARSE 10
+#define CASTOR_CONVERSATION_NET_UNSUPPORTED 11
+#define CASTOR_CONVERSATION_NET_EOF 12
+
+/* Scheme byte for the HTTP transport entry points: only plain http (0) is
+   handled in Rust; https/wss stay with Swift URLSession. Host validation
+   accepts only exact 127.0.0.1, localhost (127.0.0.1 then ::1, no DNS) and
+   ::1/[::1]; the connected peer address is checked again before sending. */
+#define CASTOR_CONVERSATION_NET_SCHEME_HTTP 0
+
+/* Cancellation token for blocking transport calls. trigger() only stores an
+   atomic flag; the waiting thread checks it every 100 ms read slice. Create
+   before starting the call, trigger from any thread, free after the call has
+   returned. */
+typedef struct CastorConversationNetCancel CastorConversationNetCancel;
+
+CastorConversationNetCancel *castor_conversation_net_cancel_create(void);
+void castor_conversation_net_cancel_trigger(CastorConversationNetCancel *cancel);
+void castor_conversation_net_cancel_free(CastorConversationNetCancel *cancel);
+
+/* Headers are packed little-endian: u32 count, then for each header u32
+   name_length + UTF-8 bytes, u32 value_length + UTF-8 bytes. Hop-by-hop and
+   credential headers (Host, Connection, Content-Length, Transfer-Encoding,
+   Accept-Encoding, Cookie, Authorization, ...) are rejected. The transport
+   adds Host, Connection: close and Content-Length itself; cookies, auth and
+   compression requests are never sent.
+
+   Both entry points connect once to the loopback endpoint, send the request
+   and read the response head; a 3xx response is returned as the final status
+   and is never followed. `timeout_ms` is the idle (no bytes arriving)
+   deadline and applies in 100 ms slices with cancellation checks.
+   `max_body` bounds the response body. `out_sent` is set to 0 on entry and
+   to 1 as soon as the first request byte is written (even if a later Rust
+   failure or panic occurs). Encoding is UTF-8; method/path/host are exact. */
+int32_t castor_conversation_http_request(
+    CastorConversationNetCancel *cancel,
+    const uint8_t *host, size_t host_len,
+    uint16_t port, uint8_t scheme,
+    const uint8_t *method, size_t method_len,
+    const uint8_t *path, size_t path_len,
+    const uint8_t *headers, size_t headers_len,
+    const uint8_t *body, size_t body_len,
+    uint32_t timeout_ms, size_t max_body,
+    uint8_t *out_sent,
+    uint8_t **out_blob, size_t *out_length);
+
+/* Result blob for http_request, magic "CHTR", version 1:
+   u32 status, u64 body_length, body bytes. */
+
+/* Streaming response handle. `_open` has the same arguments as http_request
+   plus `out_status` (status code) and `out_stream`. `_next` blocks until the
+   next complete body line (LF/CRLF split, UTF-8 decoded per line with U+FFFD
+   replacement) and returns OK with a "CHLN" blob (u32 version 1, then line
+   UTF-8 bytes; an empty line is an 8-byte blob) or CASTOR_CONVERSATION_NET_EOF
+   at the end of the body. Content-Length short bodies return CONNECTION_LOST;
+   truncated chunked bodies end normally (EOF). Header limit 64 KiB, line
+   limit 8 MiB, body limit passed as max_body. */
+typedef struct CastorConversationHttpStream CastorConversationHttpStream;
+
+int32_t castor_conversation_http_stream_open(
+    CastorConversationNetCancel *cancel,
+    const uint8_t *host, size_t host_len,
+    uint16_t port, uint8_t scheme,
+    const uint8_t *method, size_t method_len,
+    const uint8_t *path, size_t path_len,
+    const uint8_t *headers, size_t headers_len,
+    const uint8_t *body, size_t body_len,
+    uint32_t timeout_ms, size_t max_body,
+    uint8_t *out_sent,
+    uint16_t *out_status,
+    CastorConversationHttpStream **out_stream);
+
+int32_t castor_conversation_http_stream_next(
+    CastorConversationHttpStream *stream,
+    uint8_t **out_blob, size_t *out_length);
+void castor_conversation_http_stream_free(CastorConversationHttpStream *stream);
+
 /* Result blobs are owned by Rust. Each starts with a 4-byte magic, then a
    u32 little-endian version (1). All integers and floats are little-endian.
    Release a successful blob with `castor_conversation_result_free` passing

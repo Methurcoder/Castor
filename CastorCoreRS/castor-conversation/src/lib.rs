@@ -14,7 +14,9 @@ mod canonical_tables;
 mod space_tables;
 pub mod desktop_preferences;
 pub mod feeling;
+pub mod http;
 pub mod limits;
+pub mod net;
 pub mod model_names;
 pub mod reply_parse;
 pub mod sentence_stream;
@@ -22,9 +24,13 @@ pub mod speech_segments;
 pub mod text;
 mod text_tables;
 pub mod wave;
+pub mod websocket;
 
 #[cfg(test)]
 mod text_tests;
+
+#[cfg(test)]
+mod transport_tests;
 
 #[cfg(test)]
 mod tests;

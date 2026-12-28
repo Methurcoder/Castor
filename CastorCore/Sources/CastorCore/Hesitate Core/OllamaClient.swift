@@ -20,7 +20,11 @@ public nonisolated struct OllamaClient: Sendable {
         request.timeoutInterval = 8
         let data: Data, response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await LocalTransport.request(
+                module: .localChat, request: request, session: session, maxBody: 64 * 1024 * 1024
+            ) {
+                try await session.data(for: request)
+            }
         } catch where LocalServiceProbe.isNotRunning(error) {
             throw OllamaClientError.notRunning
         }
@@ -45,9 +49,8 @@ public nonisolated struct OllamaClient: Sendable {
                 messages: messages,
                 format: .responseSchema
             )
-        } catch is CancellationError {
-            throw CancellationError()
         } catch {
+            if LocalTransport.isCancellation(error) { throw error }
             Self.logger.notice(
                 "Ollama structured chat failed; retrying without schema. error=\(error.localizedDescription)"
             )
@@ -57,9 +60,8 @@ public nonisolated struct OllamaClient: Sendable {
                     messages: messages,
                     format: nil
                 )
-            } catch is CancellationError {
-                throw CancellationError()
             } catch {
+                if LocalTransport.isCancellation(error) { throw error }
                 Self.logger.notice(
                     "Ollama non-streaming chat failed; falling back to streaming chat. error=\(error.localizedDescription)"
                 )
@@ -89,9 +91,8 @@ public nonisolated struct OllamaClient: Sendable {
                 messages: messages,
                 format: .arilsFaceLayoutSchema
             )
-        } catch is CancellationError {
-            throw CancellationError()
         } catch {
+            if LocalTransport.isCancellation(error) { throw error }
             Self.logger.notice(
                 "Ollama vision schema request failed; retrying in JSON mode. error=\(error.localizedDescription)"
             )
@@ -174,6 +175,7 @@ public nonisolated struct OllamaClient: Sendable {
             }
         }
 
+        if Task.isCancelled { throw URLError(.cancelled) }
         Self.logger.info(
             "Ollama streamed chat in \(CastorLog.fixed(Date().timeIntervalSince(startedAt), precision: 2))s; firstChunk=\(CastorLog.fixed((firstChunkAt?.timeIntervalSince(startedAt) ?? -1), precision: 2))s; chars=\(content.count)"
         )
@@ -193,7 +195,11 @@ public nonisolated struct OllamaClient: Sendable {
             format: format
         )
         let startedAt = Date()
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await LocalTransport.request(
+            module: .localChat, request: request, session: session, maxBody: 64 * 1024 * 1024
+        ) {
+            try await session.data(for: request)
+        }
         try validate(response: response, data: data)
 
         let reply = try JSONDecoder().decode(ChatResponse.self, from: data)
