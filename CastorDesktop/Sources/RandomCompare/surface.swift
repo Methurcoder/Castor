@@ -2,7 +2,6 @@ import ArilsCore
 import ArilsPlayer
 import Foundation
 import PetRuntime
-import simd
 
 // Bit-exact text of any grip / pose / mesh, internal fields included.
 func bt(_ f: Float) -> String { f.isNaN ? "nan" : String(f.bitPattern, radix: 16) }
