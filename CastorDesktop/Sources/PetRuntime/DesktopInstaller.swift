@@ -651,6 +651,10 @@ public enum DesktopInstaller {
         let selection = selectionFile(root: root)
         let selectionBefore = try? Data(contentsOf: selection)
         var savedCallbackError: Error?
+        var downloadTotals: [String: Int64] = ["\(package.sha256).zip": package.bytes]
+        if let patch = manifest.updateFiles(package, platform: platform, release: release, component: component)?.patch {
+            downloadTotals["\(patch.0.sha256).zip"] = patch.0.bytes
+        }
 
         func resume(_ event: UInt32) throws -> InstallFlowAction {
             switch Phase5InstallRust.flowResume(handle: handle, event: event) {
@@ -678,16 +682,32 @@ public enum DesktopInstaller {
                 case let .download(urlText, destination):
                     var event: UInt32 = 0
                     savedCallbackError = nil
+                    let destinationURL = URL(fileURLWithPath: destination)
+                    var watcher: Task<Void, Never>?
+                    if let progress, let total = downloadTotals[destinationURL.lastPathComponent] {
+                        watcher = Task.detached {
+                            func size() -> Int64 {
+                                (try? FileManager.default.attributesOfItem(atPath: destinationURL.path)[.size] as? NSNumber)?.int64Value ?? -1
+                            }
+                            progress(.downloading(received: max(0, size()), total: total))
+                            while !Task.isCancelled {
+                                try? await Task.sleep(nanoseconds: 200_000_000)
+                                if Task.isCancelled { break }
+                                progress(.downloading(received: min(max(0, size()), total), total: total))
+                            }
+                        }
+                    }
                     do {
                         guard let downloadURL = URL(string: urlText) else {
                             throw URLError(.badURL)
                         }
-                        try await download(downloadURL, URL(fileURLWithPath: destination))
-                        if Task.isCancelled { event = 1 }
+                        try await download(downloadURL, destinationURL)
                     } catch {
                         savedCallbackError = error
                         event = callbackEvent(error)
                     }
+                    watcher?.cancel()
+                    await watcher?.value
                     action = try resume(event)
                 case let .extract(archive, destination):
                     var event: UInt32 = 0

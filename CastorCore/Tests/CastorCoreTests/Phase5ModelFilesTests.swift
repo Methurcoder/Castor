@@ -154,7 +154,7 @@ private func writeFeelings(_ text: String, tokenizer: Data? = nil, in directory:
     }
 }
 
-#if CASTOR_RUST_CORE
+#if DEBUG && CASTOR_RUST_CORE
 @Test func phase5ModelFilesFeelingsCountActivityAndUseDebugHook() throws {
     let base = try modelFilesTemp("activity")
     defer { try? FileManager.default.removeItem(at: base) }

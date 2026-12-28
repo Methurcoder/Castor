@@ -280,7 +280,7 @@ private func layoutTree(_ folder: URL) -> [String] {
 }
 #endif
 
-#if CASTOR_RUST_CORE
+#if DEBUG && CASTOR_RUST_CORE
 @Test func phase5InstallLayoutCountsActivityAndUsesTheDebugHook() throws {
     let base = try layoutTemp("activity")
     defer { try? FileManager.default.removeItem(at: base) }

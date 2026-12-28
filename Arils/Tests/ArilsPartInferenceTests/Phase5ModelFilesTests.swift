@@ -256,7 +256,7 @@ private func touchModelFiles(in directory: URL, names: [String]) throws {
     #expect(PartDepthFiles.locate(candidates: [brokenDir, depthCore], runtime: .coreML, backend: .rust)?.directory.path == depthCore.path)
 }
 
-#if CASTOR_RUST_CORE
+#if DEBUG && CASTOR_RUST_CORE
 @Test func phase5ModelFilesPartsActivityAndDebugHook() throws {
     let base = try modelTemp("activity")
     defer { try? FileManager.default.removeItem(at: base) }

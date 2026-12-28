@@ -208,7 +208,7 @@ private func inAppRun(_ backend: CoreBackend, base: URL) throws -> String {
     #endif
 }
 
-#if CASTOR_RUST_CORE
+#if DEBUG && CASTOR_RUST_CORE
 @Test func phase5InAppRecordsCountActivityAndUseTheDebugHook() throws {
     let base = try inAppTemp("activity")
     defer { try? FileManager.default.removeItem(at: base) }
