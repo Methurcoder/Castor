@@ -554,6 +554,39 @@ class RustCoreContractTests(unittest.TestCase):
         header = (RUST_HEADERS / "castor_format.h").read_text(encoding="utf-8")
         self.assertIn("castor_format_json_validate", header)
 
+    def test_phase5_hooks_and_activity_requirements(self):
+        hooks = (ROOT / "Arils/Sources/ArilsCore/RustPhase5TestHooks.swift").read_text(encoding="utf-8")
+        for needle in ("public enum RustPhase5TestHooks", "public enum RustPhase5SendStage"):
+            self.assertIn(needle, hooks)
+        for needle in ("beforeSending", "afterSending", "failNextSend", "consumeFailure", "consumeSendFailure",
+                       "public func rustPhase5ShouldFail(", "public func rustPhase5ShouldFailSend("):
+            self.assertIn(needle, hooks)
+        self.assertIn("#if DEBUG", hooks)
+        tests = (ROOT / "Arils/Tests/ArilsCoreTests/RustPhase5TestHooksTests.swift").read_text(encoding="utf-8")
+        self.assertIn("phase5SendHooksChooseBeforeOrAfterSending", tests)
+        # The 19 phase 5 modules remain outside rustByDefault until their
+        # comparisons pass. Once a module is selected by any runsRust call, it
+        # must already record both success and fallback activity.
+        core = (ROOT / "Arils/Sources/ArilsCore/Math/CoreBackend.swift").read_text(encoding="utf-8")
+        default_match = re.search(r"public static let rustByDefault: Set<CoreModule> = \[(.*?)\]", core, re.S)
+        self.assertIsNotNone(default_match)
+        defaults = set(re.findall(r"\.([A-Za-z0-9_]+)", default_match.group(1)))
+        phase5 = {
+            "waveDecode", "modelNames", "feelingTokens", "agentRouting", "desktopPreferences",
+            "replyParse", "sentenceStream", "speechSegments", "aiAlignment",
+            "packageCheck", "zipExtract", "installFlow", "inAppRecords", "installLayout", "modelFiles",
+            "localChat", "neuralSpeech", "claudeBridge", "codexServer",
+        }
+        self.assertEqual(phase5 & defaults, set())
+        sources = list((ROOT / "Arils/Sources").rglob("*.swift")) + list((ROOT / "CastorCore/Sources").rglob("*.swift")) + list((ROOT / "CastorDesktop/Sources").rglob("*.swift"))
+        selected, fallback = set(), set()
+        for source in sources:
+            text = source.read_text(encoding="utf-8")
+            selected |= set(re.findall(r"runsRust\(\.([A-Za-z0-9_]+)\)", text))
+            fallback |= set(re.findall(r"recordFallback\(\.([A-Za-z0-9_]+)\)", text))
+        self.assertEqual(sorted((selected & phase5) - fallback), [],
+                         "phase 5 modules selected without a recordFallback counter")
+
     def test_talk_compare_is_a_rust_only_developer_tool(self):
         desktop = DESKTOP_MANIFEST.read_text(encoding="utf-8")
         self.assertRegex(desktop, r'(?s)rustCoreEnabled \? \[.*?\.executable\(name: "talk-compare", targets: \["TalkCompare"\]\).*?\] : \[\]')
