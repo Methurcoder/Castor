@@ -25,9 +25,10 @@ OS 固有の薄いアダプタを残して、段階的に Rust へ移す。11/11
 - **Swift フォールバック**: 移行期間中は維持する。モジュール単位で Rust 版を既定にし、互換性・品質・性能を確認したあとに
   旧実装を削除する。`CASTOR_RUST_CORE` は移行期間中だけ使い、完全移行後に廃止する。
 - **Mac アプリへの Rust 導入時期**: 最初から導入する。Mac を主な開発・実機検証環境とし、Windows は CI のビルドとテストを中心に検証する。
-- **外部 crate**: 許可リスト制。`serde`、`serde_json`、`plist`、`png`、`flate2`、`sha2` は利用してよい。
-  それ以外は理由・ライセンス・依存の数を書いて本人に確認する。`tokio` のような大きな枠組みは避ける。
-  使うときは版を固定し、`THIRD_PARTY_NOTICES.md` へ同じ変更で追記する。フェーズ0では外部 crate を足していない。
+- **外部 crate**: 許可リスト制。`serde`、`serde_json`、`plist`、`png`、`flate2`、`sha2`、`unicode-segmentation`
+  （2026-12-29 本人許可）は利用してよい。それ以外は理由・ライセンス・依存の数を書いて本人に確認する。
+  `tokio` のような大きな枠組みは避ける。使うときは版を `=` で固定し（`CastorCoreRS/Cargo.toml` の
+  `[workspace.dependencies]` と `Cargo.lock`）、`THIRD_PARTY_NOTICES.md` へ同じ変更で全文を追記する。
 - **panic / FFI**: `panic = "unwind"` とし、FFI 境界と非同期ワーカーで `catch_unwind` を使う。
   通常のエラーは `Result` / 状態コードで処理する。panic したハンドルは再利用せず、`destroy` だけは必ず動くようにする。
   メモリ不足とスタックあふれは `catch_unwind` で防げないので、サイズの上限と `try_reserve` を併用する。
@@ -57,11 +58,11 @@ OS 固有の薄いアダプタを残して、段階的に Rust へ移す。11/11
 
 | もの | 場所 |
 |---|---|
-| Rust の部品（crate） | `CastorCoreRS/<部品名>/`。中身だけの普通の Rust（`castor-gif`、`castor-raster`、`castor-rig`、`castor-motion`、`castor-player`） |
+| Rust の部品（crate） | `CastorCoreRS/<部品名>/`。中身だけの普通の Rust（`castor-gif`、`castor-raster`、`castor-rig`、`castor-motion`、`castor-player`、`castor-format`、`castor-infer`、フェーズ5で `castor-conversation` と `castor-install`）。`castor-format::json` がフェーズ5以降の共通 JSON 読み書き |
 | C の窓口 | `CastorCoreRS/castor-ffi` だけが静的ライブラリ（`castor_core`）。全部の C 関数をここに置き、アプリに Rust の標準ライブラリが1つだけ入るようにする |
 | C の取り決め（ヘッダー） | `CastorCoreRS/include/*.h`（`castor_core.h` がまとめ）。`scripts/build-castor-core-rs.py` が `Arils/Sources/CCastorCore/` へ写す |
 | SwiftPM の C ターゲット | `Arils` パッケージの `CCastorCore`。`CASTOR_RUST_CORE=1` のとき（または静的ライブラリが置いてあり `CASTOR_RUST_CORE` 未設定のとき）存在し、`CASTOR_RUST_CORE=0` で外せる。`CastorDesktop` は Arils の product として使う。Xcode（Mac アプリ）は変数を設定しないので、置いてある静的ライブラリをリンクする |
-| 切り替え | `ArilsCore` の `CoreBackend`（`.automatic` / `.swift` / `.rust`）と `CoreModule`。`.automatic` は `CoreModule.rustByDefault` に入っているモジュールだけ Rust（フェーズ4で6件足して40件、うち Rust 既定は全40件: フェーズ3までの34件と A-1 の `segmentation`、A-2 の `faceDetect`、B-1 の `partDecompose`、B-2 の `partRepair`、B-3 の `partDepth`、C の `partParallax`）。`.swift` は常に Swift、`.rust` は常に Rust。Debug と `-DCASTOR_RUST_COMPARE` の Release だけ `CASTOR_RUST_MODULES` で既定を置き換えられる（空文字なら全部オフ）。通常の Release とアプリは環境を読まない |
+| 切り替え | `ArilsCore` の `CoreBackend`（`.automatic` / `.swift` / `.rust`）と `CoreModule`。`.automatic` は `CoreModule.rustByDefault` に入っているモジュールだけ Rust（フェーズ4で6件足して40件、うち Rust 既定は全40件: フェーズ3までの34件と A-1 の `segmentation`、A-2 の `faceDetect`、B-1 の `partDecompose`、B-2 の `partRepair`、B-3 の `partDepth`、C の `partParallax`。フェーズ5の準備で19件を足し、全59件・既定は40件のまま。新しい19件は全部オフ）。`.swift` は常に Swift、`.rust` は常に Rust。Debug と `-DCASTOR_RUST_COMPARE` の Release だけ `CASTOR_RUST_MODULES` で既定を置き換えられる（空文字なら全部オフ）。通常の Release とアプリは環境を読まない |
 | Swift の包み | 今の Swift ファイルの中。Rust がエラーを返したら Swift 版へ切り替えて続け、状態を持つもの（モーション、描画）は切り替えをログに残す |
 | Rust 単体のテスト | 各 crate の `tests` と `castor-ffi` の `#[cfg(test)]`。Swift 版で作った正解データ（golden）と比べる |
 | 同じ出力のテスト | 各 Swift テストターゲットの中。`#if CASTOR_RUST_CORE` のときだけ動く。不一致は `withKnownIssue` で理由を付けて残す |
@@ -943,6 +944,140 @@ SAME
 - `PartDecomposer+Rust.swift` で、幅・高さが0以下・RGBA 長の不一致は `invalidImage` のまま、65,535 超・`2^28` 画素超・かけ算のあふれは `PartRustFailure.failed` にして、`decompose` が `recordFallback(.partDecompose)` を1回記録して Swift で最初からやり直すようにした。66,000×40 のテスト `rustPartDecomposeOversizedImageFallsBackToSwift` を追加（Swift と同じ結果、rust=0 / fallback=1）。
 - Mac アプリのテスト件数は 53 ではなく 49（ソースの `@Test` も 49）。`-resultBundlePath` と `xcrun xcresulttool get test-results summary` の `totalTestCount` で 49 passed / 0 failed を確認した。従来の「48」は画面の行を数えていたためで、1件足りなかった。
 - 直し後のテスト件数: Rust `cargo test --offline --workspace` 153 passed、Arils Debug `=1` 463 / `=0` 353、Arils Release `=1` 425 / `=0` 352、CastorDesktop Debug `=1` 161 / `=0` 111、CastorDesktop Release `=1` 150 / `=0` 111、CastorCore 168、Python 83 run / 78 passed / 5 skipped（core 27）。追加の 100 シード（3000..<3100、全6部品）の `infer_compare.py` も `SAME`、全6部品 rust>0 / fallback=0。
+
+## フェーズ5 準備（2026-12-29）
+
+フェーズ5の A/B/C の部品はまだ入れていない。ここでは土台（準備1〜8）だけを入れた。
+
+### 準備でやったこと
+
+1. **Swift の不具合を2つ修正**（別コミット、それぞれテスト付き）
+   - Codex の WebSocket 受信: `URLSessionWebSocketTask.maximumMessageSize` を 100,000,000 に設定
+     （既定 1 MiB で 1,048,577 バイトの1通が切れ、`CodexGeneratedImage` の上限 90,000,000 文字と合わなかった）。
+     1,048,600 バイトの1通を受け取るセッションテストを追加。
+   - `DesktopInstaller.assembleFromInstalled`: 同じ内容のファイルが複数あるとき、再利用する元を
+     パス名の昇順で最初の1つに固定（辞書の順番で起動ごとに変わっていた）。8組の重複ファイルの片方を壊し、
+     パッチだけで更新できることを確かめるテストを追加。
+2. **`CastorCore` に Rust をつないだ**: `Arils` に `ArilsCore` product を追加。`CastorCore/Package.swift` は
+   `CastorDesktop` と同じ `CASTOR_RUST_CORE` 判定（`CASTOR_RUST_CORE=1/0`、未設定は
+   `../Arils/Sources/CCastorCore/lib/` の静的ライブラリの有無）、`ArilsCore` と Rust 有効時だけ `CCastorCore` に依存、
+   本体とテストの両方に `.define("CASTOR_RUST_CORE")`。CastorCore は既定 MainActor なので、Rust を呼ぶ
+   純粋な文字列ヘルパー（`PetSpeechSegmenter`、`PetReaderLines`、`OllamaStreamingSentenceExtractor`、
+    音声エネルギーの型）を `nonisolated` にした。`castor-core-check.yml` の対象に `Arils/**` と `CastorCoreRS/**` を追加。
+   Linux でのビルドは未確認。macOS では Mac アプリの Debug テストと CastorCore テストを Rust あり/なしで確認。
+3. **外部 crate を3つ追加**: `sha2 = "=0.10.9"`（`default-features = false`）と `flate2 = "=1.1.11"`
+   （`default-features = false`, `features = ["rust_backend"]`）は `castor-install` だけ、
+   `unicode-segmentation = "=1.14.0"` は `castor-conversation` だけ。推移依存の版も `Cargo.lock` に固定:
+   block-buffer 0.10.4、cfg-if 1.0.5、cpufeatures 0.2.17、crypto-common 0.1.7、digest 0.10.7、
+   generic-array 0.14.7、typenum 1.20.1、libc 0.2.191、version_check 0.9.5（ビルドのみ）、
+   adler2 2.0.1、crc32fast 1.5.6、miniz_oxide 0.9.1、simd-adler32 0.3.10。`THIRD_PARTY_NOTICES.md` に
+   全 crate の表示と MIT / Apache-2.0 / 0BSD / Zlib のライセンス全文を追加し、静的検査で版・配置・通知を確認。
+4. **土台の crate と C ABI**: `castor-conversation` と `castor-install` を workspace に追加し、`castor-ffi` から依存。
+   `CastorCoreRS/include/castor_conversation.h` と `castor_install.h` を追加して `castor_core.h` から読み込み、
+   `Arils/Sources/CCastorCore/include` に同一コピーを置いた。ABI は 17 から **18** に上げ、
+   ヘッダー・`castor_core_abi_version()`・Rust テスト・静的検査を合わせた。`CoreModule` に19件
+   （`waveDecode`、`modelNames`、`feelingTokens`、`agentRouting`、`desktopPreferences`、`replyParse`、
+   `sentenceStream`、`speechSegments`、`aiAlignment`、`packageCheck`、`zipExtract`、`installFlow`、
+   `inAppRecords`、`installLayout`、`modelFiles`、`localChat`、`neuralSpeech`、`claudeBridge`、`codexServer`）を追加し、
+   すべて `rustByDefault` の外に置いた（既定は40件のまま）。公開しているのは長さ検査と未使用ハンドル型だけで、
+   部品のカーネルはまだ無い。
+   - `castor-conversation` の上限: 通常の入力 4 MiB、`tokenizer.json` 64 MiB。`limits.rs` に checked 演算・
+     `try_reserve` 補助・エラー種別。
+   - `castor-install` の上限: アーカイブ 2 GiB、展開後合計 4 GiB、ZIP 項目 65,534、ファイル一覧 20,000、
+     パス 1,024 バイト、Setup の依頼/状態ファイル 8,192 バイト、依頼の寿命 60 秒。`lock.rs` は
+     Swift が `castor_install_lock` を持っている証拠（`lock_held == 1`）を必須にする型。
+   - ハンドルは `CastorConversationHandle` / `CastorInstallHandle` と poison フラグだけを用意し、
+     panic 後は解放以外を受け付けない（`castor_ffi!` の `handle(...)` 用）。
+5. **共通 JSON 読み書き（`castor-format::json`）**: Apple の `JSONDecoder` / `JSONEncoder` に合わせた。
+   この Mac で実測して決めたこと:
+   - 同じキーは最初が勝つ。末尾の余分なコンマ（オブジェクト・配列）、先頭の UTF-8 BOM、ASCII 空白は受け付ける。
+   - 拒否: `1e999` / `-1e999` / `1e-999` / `1e-400` など有限でない・0 に潰れる数、片方だけのサロゲート、
+     文字列内の生の制御文字、`01`、`NaN`、`Infinity`、後ろの余分な文字、コメント、不正な UTF-8、二重 BOM。
+   - 入れ子の深さ: この Mac の `JSONDecoder` は **512 が通り 513 が落ちる**（600 も落ちる）。
+     `max_depth` は 512 コンテナに合わせた（指示書の「513は通り」より厳しい側ではなく、実測に一致）。
+   - 整数の場所: `1.0` と `1e0` と `-0.0` は通し、`1.5`・`1.0000000000000002`・範囲外は断る（実測どおり）。
+     整数トークンは i64/u64 に収まれば正確に保持し、それ以外は有限な f64 として保持する。
+   - 知らないキーの範囲外の数: `JSONDecoder` は知らないキーの値を変換せず読み飛ばすため
+     `{"a":1,"x":1e999}` を通した。共通リーダーはスキーマを知らずに読むので、**範囲外の数は知らないキーでも断る**
+     （Swift より厳しい。拒否時は Swift の `JSONDecoder` に戻るので答えは変わらない）。有限な巨大整数
+     （44桁）は f64 として受け、整数として読むときだけ断る。この差は doc コメントとテストに残した。
+   - 書く側: キーは UTF-8/スカラー順、2スペースの pretty、`" : "`、空の配列/オブジェクトは
+     改行を1つ挟む、`/` は `\/`、制御文字は短縮形か小文字 `\u00xx`、数は最短往復で
+     `1e-4..1e16` の外は指数（`1e+16`、`1e-05`、`-0`）、`Date` は 2001-01-01 からの秒数（Double）。
+     `requestMarkdown` のレイアウト JSON は Swift の `[.prettyPrinted, .sortedKeys]` とバイト一致する
+     ゴールデンで確認。
+   - C API には `castor_format_json_validate` を追加（将来の会話・設定・導入モジュールは Rust 側で
+     `castor_format::json` を直接使う。`castor-conversation` / `castor-install` は `castor-format` に依存）。
+6. **文字の表**: 渡された `make_text_tables.swift` で `LETTER` 766・`NUMBER` 235・`ALPHANUMERIC` 824・
+   `TRIMMED` 10 の範囲表を生成し `castor-conversation/src/text_tables.rs`（約35KB）に置いた。
+   `text.rs` は二分探索、最初のスカラーだけを見る分類、`unicode-segmentation`（`graphemes(true)`）、
+   1文字ずつ `char::to_lowercase` を使う `swift_lowercased`（`ΟΣ` → `οσ`）を用意。
+   Swift 側テスト（macOS のみ）は全 0x110000 スカラーで4表を `Character.isLetter` / `isNumber` /
+   `CharacterSet.alphanumerics` / `whitespacesAndNewlines` と照合し、漢数字・U+3099・U+200B・正準等価
+   （`==`/`contains`/`Set`/辞書キー）・σ・書記素の基準値を固定した。Rust 側にも表の境界・分類・σ・
+   書記素（デーヴァナーガリーの差は許容）のテストを追加。`FeelingTokenizer` の未知文字の点数が
+   「最小値−10」であることを、最小値そのものと結果が変わる合成語彙で確かめるテストを追加した
+   （`min-10` なら `[あX]`、`min` なら `[あ, unk]`）。生成スクリプトはコミットしていない。
+7. **`TalkCompare`**: 渡された5つの Swift ファイルを `CastorDesktop/Sources/TalkCompare` に置き、
+   `CASTOR_RUST_CORE` 有効時だけ `talk-compare` product / target（依存は `PetRuntime`、`ArilsPortable`、
+   `CastorCore`）を追加。配布ビルド・Xcode プロジェクト・CI に名前が入らないことを静的検査で固定し、
+   Python / `fake_local.py` / `make_text_tables.swift` はコミットしていない。
+   Release `-DCASTOR_RUST_COMPARE` ビルド成功。`phase5_compare.py --check-tool` の Swift だけの実行は
+   text 10 シード（168 結果）・install 3 シード（28 結果）・local 2 シード（60 結果、偽サーバーは空きポート）で
+   すべて `SAME`。`-DCASTOR_PHASE5_EXTRACT` は B-2 の `PackageZIP.extract` を作るまでコンパイルできない
+   （指示書どおり、それまでは `ditto` の経路だけを使う）。
+8. **わざと失敗させる仕組み**: `ArilsCore` に `RustPhase5TestHooks` と `rustPhase5ShouldFail(_:)` /
+   `rustPhase5ShouldFailSend(_:stage:)` を追加（Debug のみ）。モジュールごと・スレッドごとの使い捨てで、
+   `after:` で何回目の呼び出しで失敗させるかを選ぶ。C の通信向けに `.beforeSending` と `.afterSending` を
+   別カウンタで用意した。Release では常に false。既存の `RustCoreActivity.recordRust` / `recordFallback` を
+   使う前提で、静的検査は「19件が既定オフのまま」「`runsRust` を付けたら `recordFallback` も必要」を準備した
+   （まだどの部品も `runsRust` にはつないでいない）。
+
+### フェーズ5の部品（準備では枠だけ）
+
+| 部品 | 状態 |
+|---|---|
+| A-1 `waveDecode`、A-2 `modelNames`、A-3 `feelingTokens`、A-4 `agentRouting`、A-5 `desktopPreferences`、A-6 `replyParse`、A-7 `sentenceStream`、A-8 `speechSegments`、A-9 `aiAlignment` | 未実装（`CoreModule` の枠のみ、既定オフ） |
+| B-1 `packageCheck`、B-2 `zipExtract`、B-3 `installFlow`、B-4 `inAppRecords`、B-5 `installLayout`、B-6 `modelFiles` | 未実装（同上） |
+| C-1 `localChat`、C-2 `neuralSpeech`、C-3 `claudeBridge`、C-4 `codexServer` | 未実装（同上） |
+
+### テスト件数（準備終了時、2026-12-29）
+
+| 対象 | 結果 |
+|---|---|
+| Rust `cargo test --offline --workspace` | 179 passed（ffi 44、format 52、conversation 6、install 2、gif 3、infer 31、motion 7、player 17、raster 7、rig 10） |
+| CastorCore Debug | `=0` 172 passed、`=1` 172 passed（macOS の全スカラー表テストを含む） |
+| CastorCore Release | `=1` 172 passed |
+| Arils Debug | `=0` 357 passed、`=1` 467 passed |
+| Arils Release | `=1` 426 passed（Debug 専用フックテストを除く） |
+| CastorDesktop Debug | `=0` 112 passed、`=1` 162 passed |
+| CastorDesktop Release | `=1` 151 passed |
+| Python 4 本 | 88 run / 83 passed / 5 skipped（core 32、distribution 40 中 5 skipped、bridge 6、windows neural 10） |
+| Mac アプリ | Xcode Debug（arm64、`CastorTests` のみ、UI テストなし）: Rust あり 49 passed / 0 failed、なし 49 passed / 0 failed（どちらも `xcresulttool` の summary）。なしの確認は静的ライブラリを一時的に外し、Xcode の manifest キャッシュを消して実施 |
+| TalkCompare | Release `-DCASTOR_RUST_COMPARE` 成功。`--check-tool` text/install/local すべて `SAME` |
+
+大きさ（Release arm64、`swift build -c release` / Xcode Release、Rust あり、変更前 a9af29a と同じ方法で計測）:
+
+| 実行ファイル | 変更前 | 変更後 | 差 |
+|---|---:|---:|---:|
+| `CastorNeuralTTS` | 2,505,680 bytes | 3,113,408 bytes | +607,728 bytes（約 +0.58 MiB、1MB 未満） |
+| `CastorAgentLauncher`（arm64 スライス） | 2,268,688 bytes | 5,235,152 bytes | **+2,966,464 bytes（約 +2.83 MiB、1MB 超）** |
+
+`CastorAgentLauncher` の増加は 1MB を超えたので報告する。変更前は `CastorCore` が `Arils` に依存していなかったため
+Rust が1つも入っていなかった。変更後は指示どおり `CastorCore` が `ArilsCore` と `CCastorCore` に依存し、
+Xcode のリンクで Rust 静的ライブラリのオブジェクトが残る（`nm -gU` の `castor_*` は 542、`__TEXT` が約 +1.97MB）。
+`CastorNeuralTTS` は 1MB 未満（`castor_*` 3個）で、どちらも動作は確認していない（起動・画面は未確認）。
+
+### 未確認・注意
+
+- フェーズ5の A/B/C の部品と比較はまだ無い。`rustByDefault` は40件のまま。
+- Linux の `ArilsCore` / `CastorCore` ビルドは未確認（Linux は今回動かせる環境ではない）。
+- Windows CI・Windows 実機、Mac 画面での目視、Intel Mac、Xcode の UI テストは未確認。
+- `CastorAgentLauncher` の大きさ増加（上記）は報告事項。必要なら次の段階で Xcode のリンク設定か
+  `CastorCore` の依存の切り方を相談する。
+- `PackageZIP.extract` はまだ無いため、`TalkCompare` を `-DCASTOR_PHASE5_EXTRACT` 付きでビルドすることはできない。
+- 共通 JSON リーダーは知らないキーの範囲外の数を Swift より厳しく断る（上記の決定）。既存の
+  `castor-format` の保存ペット読み取りは `serde` のままで、フェーズ5の新しいモジュールは共通リーダーを使う。
 
 ## 11/29 の計測結果とわかったこと
 
