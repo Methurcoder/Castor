@@ -1,5 +1,8 @@
 import ArilsCore
 import Foundation
+#if CASTOR_RUST_CORE
+import CCastorCore
+#endif
 
 /// The highest-scoring face with its 28 landmarks.
 public struct AnimeFace: Sendable {
@@ -40,6 +43,20 @@ public final class AnimeFacePipeline: @unchecked Sendable {
     public func detect(rgb: [UInt8], width: Int, height: Int) throws -> AnimeFace? {
         lock.lock()
         defer { lock.unlock() }
+        #if CASTOR_RUST_CORE
+        if backend.runsRust(.faceDetect) {
+            do {
+                let face = try Self.rustDetect(features: features, boxHead: boxHead,
+                                               landmarks: landmarkModel, rgb: rgb,
+                                               width: width, height: height)
+                RustCoreActivity.recordRust(.faceDetect)
+                return face
+            } catch RustInferFailure.failed {
+                RustCoreActivity.recordFallback(.faceDetect)
+            }
+            // Rust failed part-way: restart the whole public entry in Swift.
+        }
+        #endif
         guard let detection = try detectFaces(rgb: rgb, width: width, height: height).first else { return nil }
 
         // LandmarkDetector._update_pred_box: scale by 1.1, with mmdet's +1 size.
@@ -215,4 +232,209 @@ public final class AnimeFacePipeline: @unchecked Sendable {
             return (decoded.x * unit + cx - side * 0.5, decoded.y * unit + cy - side * 0.5, decoded.score)
         }
     }
+
+    #if CASTOR_RUST_CORE
+    private struct RustFaceRequest {
+        var model: String
+        var input: String
+        var outputs: [String]
+        var shape: [Int]
+        var valueCount: Int
+    }
+
+    /// Reads the active model request from the work handle, checking every
+    /// returned shape against the shared model-value limit.
+    private static func rustFaceRequest(_ work: OpaquePointer) throws -> RustFaceRequest {
+        guard let modelPointer = castor_infer_work_request_model(work),
+              let inputPointer = castor_infer_work_request_input(work) else {
+            throw RustInferFailure.failed
+        }
+        let count = Int(castor_infer_work_request_output_count(work))
+        guard count >= 1, count <= 16 else { throw RustInferFailure.failed }
+        var outputs: [String] = []
+        outputs.reserveCapacity(count)
+        for index in 0..<count {
+            guard let pointer = castor_infer_work_request_output_at(work, UInt32(index)) else {
+                throw RustInferFailure.failed
+            }
+            outputs.append(String(cString: pointer))
+        }
+        var dims = [UInt32](repeating: 0, count: 8)
+        var rank: UInt32 = 0
+        let shapeStatus = dims.withUnsafeMutableBufferPointer { buffer in
+            castor_infer_work_request_shape(work, buffer.baseAddress, UInt32(buffer.count), &rank)
+        }
+        guard shapeStatus == 0, rank >= 1, rank <= UInt32(dims.count) else {
+            throw RustInferFailure.failed
+        }
+        var shape: [Int] = []
+        shape.reserveCapacity(Int(rank))
+        var valueCount = 1
+        let maxModelValues = 1 << 28
+        for index in 0..<Int(rank) {
+            let dimension = Int(dims[index])
+            guard dimension > 0, valueCount <= maxModelValues / dimension else {
+                throw RustInferFailure.failed
+            }
+            valueCount *= dimension
+            shape.append(dimension)
+        }
+        return RustFaceRequest(model: String(cString: modelPointer), input: String(cString: inputPointer),
+                               outputs: outputs, shape: shape, valueCount: valueCount)
+    }
+
+    /// Borrows every answer tensor's storage as a C tensor view for the
+    /// duration of one Rust call.
+    private static func withTensorViews<R>(_ tensors: [InferenceTensor],
+                                           _ body: ([CastorInferTensorView]) -> R) -> R {
+        var views = [CastorInferTensorView](
+            repeating: CastorInferTensorView(values: nil, length: 0, rank: 0,
+                                             dim0: 0, dim1: 0, dim2: 0, dim3: 0),
+            count: tensors.count)
+        func fill(_ index: Int) -> R {
+            if index == tensors.count { return body(views) }
+            let tensor = tensors[index]
+            let shape = tensor.shape
+            return tensor.values.withUnsafeBufferPointer { buffer in
+                func dim(_ position: Int) -> UInt32 {
+                    position < shape.count ? UInt32(clamping: shape[position]) : 0
+                }
+                views[index] = CastorInferTensorView(
+                    values: buffer.baseAddress, length: buffer.count,
+                    rank: UInt32(clamping: shape.count),
+                    dim0: dim(0), dim1: dim(1), dim2: dim(2), dim3: dim(3))
+                return fill(index + 1)
+            }
+        }
+        return fill(0)
+    }
+
+    /// Rust hand-off for `detect`: Rust names each of the three models and
+    /// its input shape, Swift runs the model, and Swift lends the answers
+    /// back pointer-wise. Model errors propagate unchanged; only
+    /// `RustInferFailure` is thrown for Rust failures. A completed detection
+    /// with no face returns nil without running the later models.
+    private static func rustDetect(features: any InferenceModel, boxHead: any InferenceModel,
+                                   landmarks: any InferenceModel, rgb: [UInt8],
+                                   width: Int, height: Int) throws -> AnimeFace? {
+        guard width > 0, height > 0, width <= 65_535, height <= 65_535 else {
+            throw RustInferFailure.failed
+        }
+        let (pixels, overflow) = width.multipliedReportingOverflow(by: height)
+        guard !overflow, pixels <= 1 << 28, rgb.count == pixels * 3 else {
+            throw RustInferFailure.failed
+        }
+        var created: OpaquePointer?
+        guard castor_infer_work_create(&created) == 0, let work = created else {
+            throw RustInferFailure.failed
+        }
+        defer { castor_infer_work_destroy(work) }
+        guard castor_infer_face_begin(work, UInt32(width), UInt32(height)) == 0 else {
+            throw RustInferFailure.failed
+        }
+        let faceNone = Int32(CASTOR_INFER_FACE_NONE)
+
+        // 1. Features model: one call, 14 outputs.
+        let featureRequest = try Self.rustFaceRequest(work)
+        guard featureRequest.model == "AnimeFaceFeatures", featureRequest.input == "image",
+              featureRequest.outputs.count == 14, featureRequest.shape.count == 4,
+              featureRequest.shape[0] == 1, featureRequest.shape[1] == 3 else {
+            throw RustInferFailure.failed
+        }
+        // One hook switch is consumed per model hand-off.
+        if rustInferShouldFail(.faceDetect) { throw RustInferFailure.failed }
+        var featuresInput = [Float](repeating: 0, count: featureRequest.valueCount)
+        let featuresWrite = rgb.withUnsafeBufferPointer { source in
+            featuresInput.withUnsafeMutableBufferPointer { values in
+                castor_infer_face_write_features_input(work, source.baseAddress, source.count,
+                                                       values.baseAddress, values.count)
+            }
+        }
+        guard featuresWrite == 0 else { throw RustInferFailure.failed }
+        let featureOutput = try features.run(
+            [featureRequest.input: InferenceTensor(shape: featureRequest.shape, values: featuresInput)],
+            outputs: featureRequest.outputs)
+        let featureAnswers = try featureRequest.outputs.map { try features.output($0, of: featureOutput) }
+        let featuresFinish = Self.withTensorViews(featureAnswers) { views in
+            views.withUnsafeBufferPointer { buffer in
+                castor_infer_face_features_finish(work, buffer.baseAddress, buffer.count)
+            }
+        }
+        guard featuresFinish == 0 || featuresFinish == faceNone else {
+            throw RustInferFailure.failed
+        }
+        if featuresFinish == faceNone { return nil }
+
+        // 2. Box head: RoIAlign writes the input from the lent P2..P5 maps.
+        let boxRequest = try Self.rustFaceRequest(work)
+        guard boxRequest.model == "AnimeFaceBoxHead", boxRequest.input == "roi_features",
+              boxRequest.outputs == ["class_logits", "box_deltas"], boxRequest.shape.count == 4,
+              boxRequest.shape[0] > 0, boxRequest.shape[1] == 256,
+              boxRequest.shape[2] == 7, boxRequest.shape[3] == 7 else {
+            throw RustInferFailure.failed
+        }
+        if rustInferShouldFail(.faceDetect) { throw RustInferFailure.failed }
+        var boxInput = [Float](repeating: 0, count: boxRequest.valueCount)
+        let pAnswers = Array(featureAnswers.prefix(4))
+        let boxWrite = Self.withTensorViews(pAnswers) { views in
+            views.withUnsafeBufferPointer { buffer in
+                boxInput.withUnsafeMutableBufferPointer { values in
+                    castor_infer_face_write_box_input(work, buffer.baseAddress, buffer.count,
+                                                      values.baseAddress, values.count)
+                }
+            }
+        }
+        guard boxWrite == 0 else { throw RustInferFailure.failed }
+        let boxOutput = try boxHead.run(
+            [boxRequest.input: InferenceTensor(shape: boxRequest.shape, values: boxInput)],
+            outputs: boxRequest.outputs)
+        let boxAnswers = try boxRequest.outputs.map { try boxHead.output($0, of: boxOutput) }
+        let boxFinish = Self.withTensorViews(boxAnswers) { views in
+            views.withUnsafeBufferPointer { buffer in
+                castor_infer_face_box_finish(work, buffer.baseAddress, buffer.count)
+            }
+        }
+        guard boxFinish == 0 || boxFinish == faceNone else { throw RustInferFailure.failed }
+        if boxFinish == faceNone { return nil }
+
+        // 3. Landmarks: the 1.1-scaled crop and DARK heatmap decoding.
+        let landmarkRequest = try Self.rustFaceRequest(work)
+        guard landmarkRequest.model == "AnimeFaceLandmarks", landmarkRequest.input == "crop",
+              landmarkRequest.outputs == ["heatmaps"],
+              landmarkRequest.shape == [1, 3, 256, 256] else {
+            throw RustInferFailure.failed
+        }
+        if rustInferShouldFail(.faceDetect) { throw RustInferFailure.failed }
+        var cropInput = [Float](repeating: 0, count: landmarkRequest.valueCount)
+        let cropWrite = rgb.withUnsafeBufferPointer { source in
+            cropInput.withUnsafeMutableBufferPointer { values in
+                castor_infer_face_write_landmark_input(work, source.baseAddress, source.count,
+                                                       values.baseAddress, values.count)
+            }
+        }
+        guard cropWrite == 0 else { throw RustInferFailure.failed }
+        let landmarkOutput = try landmarks.run(
+            [landmarkRequest.input: InferenceTensor(shape: landmarkRequest.shape, values: cropInput)],
+            outputs: landmarkRequest.outputs)
+        let heatmaps = try landmarks.output(landmarkRequest.outputs[0], of: landmarkOutput)
+        var result = [Float](repeating: 0, count: 89)
+        let landmarkFinish = Self.withTensorViews([heatmaps]) { views in
+            views.withUnsafeBufferPointer { buffer in
+                result.withUnsafeMutableBufferPointer { values in
+                    castor_infer_face_landmark_finish(work, buffer.baseAddress, buffer.count,
+                                                      values.baseAddress, values.count)
+                }
+            }
+        }
+        guard landmarkFinish == 0 else { throw RustInferFailure.failed }
+        var keypoints: [(x: Float, y: Float, score: Float)] = []
+        keypoints.reserveCapacity(28)
+        for k in 0..<28 {
+            keypoints.append((x: result[5 + 3 * k], y: result[6 + 3 * k], score: result[7 + 3 * k]))
+        }
+        return AnimeFace(box: AnimeFaceMath.Box(x1: result[0], y1: result[1],
+                                                x2: result[2], y2: result[3]),
+                         score: result[4], keypoints: keypoints)
+    }
+    #endif
 }

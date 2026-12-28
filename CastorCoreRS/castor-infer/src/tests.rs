@@ -437,3 +437,336 @@ fn segmentation_downsample_limits_and_lengths_are_checked() {
     assert_eq!(&large_out[..16], &segmentation::downsample(&source, 7, 5, 2, 2).unwrap()[..]);
     assert_eq!(&large_out[16..], &[9u8; 4]);
 }
+
+// ------------------------------------------------------------ faceDetect ---
+
+mod face_goldens {
+    // Generated from the Swift `AnimeFaceMath` implementation (14d2755) with
+    // deterministic fixed inputs. Float constants are bit patterns; the
+    // larger pixel/plane cases are stored as FNV-1a 64-bit hashes over the
+    // little-endian value bits in order.
+    pub const ANCHORS_4: [[u32; 4]; 3] = [
+        [0xc1b5_04f3, 0xc135_04f3, 0x41b5_04f3, 0x4135_04f3],
+        [0xc180_0000, 0xc180_0000, 0x4180_0000, 0x4180_0000],
+        [0xc135_04f3, 0xc1b5_04f3, 0x4135_04f3, 0x41b5_04f3],
+    ];
+    pub const ANCHORS_64: [[u32; 4]; 3] = [
+        [0xc3b5_04f3, 0xc335_04f3, 0x43b5_04f3, 0x4335_04f3],
+        [0xc380_0000, 0xc380_0000, 0x4380_0000, 0x4380_0000],
+        [0xc335_04f3, 0xc3b5_04f3, 0x4335_04f3, 0x43b5_04f3],
+    ];
+    pub const DECODE: [[u32; 4]; 4] = [
+        [0, 0, 0x4180_a3fd, 0x417d_f43c],
+        [0, 0x4285_2585, 0x4407_428c, 0x428f_a747],
+        [0x43bd_8393, 0x4387_67d0, 0x43fa_b9dd, 0x43d0_fe96],
+        [0x3ff9_a524, 0x409a_b5df, 0x4160_cb5c, 0x40a5_4a21],
+    ];
+    pub const KERNEL: [u32; 11] = [
+        0x3c10_612c, 0x3cde_5c36, 0x3d85_5a85, 0x3df9_2327, 0x3e35_3f0f, 0x3e4d_6106,
+        0x3e35_3f0f, 0x3df9_2327, 0x3d85_5a85, 0x3cde_5c36, 0x3c10_612c,
+    ];
+    pub const HEAT_7: (u32, u32, u32) = (0x400b_dce9, 0x400b_e955, 0x4040_0000);
+    pub const HEAT_16: (u32, u32, u32) = (0x409f_c7a8, 0x40a0_66ac, 0x4040_0000);
+    pub const BLUR_9_HASH: u64 = 0x6b52_d7a6_b581_e886;
+    pub const RESIZE1_HASH: u64 = 0xdeba_3d02_257b_d6fd;
+    pub const RESIZE2_HASH: u64 = 0xc934_43b7_0e3f_bdd5;
+    pub const RESIZE3_HASH: u64 = 0xa628_dca6_620f_5bed;
+    pub const CROP1_HASH: u64 = 0x4b32_823e_5d7b_734a;
+    pub const CROP2_HASH: u64 = 0xd40a_cf8c_8d1d_1fc9;
+    pub const ROI_HASH: [[u64; 3]; 2] = [
+        [0xadf0_560f_75a2_3d7d, 0x7053_c07d_877c_9e38, 0xbc24_f928_7b09_591a],
+        [0xadf0_560f_75a2_3d7d, 0x140d_43dc_5783_4cae, 0x0ce7_5324_5182_edd0],
+    ];
+}
+
+fn fnv_u32(values: impl IntoIterator<Item = u32>) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for value in values {
+        for byte in value.to_le_bytes() {
+            hash ^= byte as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    hash
+}
+
+fn fnv_bytes(values: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in values {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn float_bits(values: &[f32]) -> Vec<u32> {
+    values.iter().map(|value| value.to_bits()).collect()
+}
+
+#[test]
+fn face_math_matches_swift_goldens() {
+    use crate::face;
+    use face_goldens as g;
+
+    let anchors = face::base_anchors(4);
+    for (index, anchor) in anchors.iter().enumerate() {
+        assert_eq!(
+            [anchor.x1.to_bits(), anchor.y1.to_bits(), anchor.x2.to_bits(), anchor.y2.to_bits()],
+            g::ANCHORS_4[index]
+        );
+    }
+    let anchors = face::base_anchors(64);
+    for (index, anchor) in anchors.iter().enumerate() {
+        assert_eq!(
+            [anchor.x1.to_bits(), anchor.y1.to_bits(), anchor.x2.to_bits(), anchor.y2.to_bits()],
+            g::ANCHORS_64[index]
+        );
+    }
+
+    let cases = [
+        (face::Box { x1: -16.0, y1: -16.0, x2: 16.0, y2: 16.0 }, (0.001, -0.002, 0.003, -0.004), (1.0, 1.0, 1.0, 1.0), 800.0, 800.0),
+        (face::Box { x1: 100.0, y1: 50.0, x2: 164.0, y2: 114.0 }, (0.3, -0.2, 2.5, -2.5), (1.0, 1.0, 1.0, 1.0), 800.0, 800.0),
+        (face::Box { x1: 380.0, y1: 280.0, x2: 500.0, y2: 420.0 }, (0.02, -0.4, 0.1, 0.25), (0.1, 0.1, 0.2, 0.2), 800.0, 800.0),
+        (face::Box { x1: 5.0, y1: 6.0, x2: 7.0, y2: 8.0 }, (10.0, -10.0, 9.0, -9.0), (0.1, 0.1, 0.2, 0.2), 80.0, 60.0),
+    ];
+    for (index, &(anchor, deltas, stds, max_width, max_height)) in cases.iter().enumerate() {
+        let decoded = face::decode_box(anchor, deltas, stds, max_width, max_height);
+        assert_eq!(
+            [decoded.x1.to_bits(), decoded.y1.to_bits(), decoded.x2.to_bits(), decoded.y2.to_bits()],
+            g::DECODE[index],
+            "decode {index}"
+        );
+    }
+
+    let nms_boxes = [
+        face::Box { x1: 0.0, y1: 0.0, x2: 10.0, y2: 10.0 },
+        face::Box { x1: 1.0, y1: 1.0, x2: 11.0, y2: 11.0 },
+        face::Box { x1: 20.0, y1: 20.0, x2: 30.0, y2: 30.0 },
+        face::Box { x1: 0.0, y1: 0.0, x2: 10.0, y2: 10.0 },
+        face::Box { x1: 100.0, y1: 100.0, x2: 110.0, y2: 110.0 },
+    ];
+    let nms_scores = [0.6f32, 0.9, 0.5, 0.6, 0.6];
+    assert_eq!(face::nms(&nms_boxes, &nms_scores, 0.5).unwrap(), vec![1, 4, 2]);
+    assert_eq!(face::nms(&nms_boxes, &nms_scores, 0.7).unwrap(), vec![1, 0, 4, 2]);
+    assert_eq!(face::nms(&nms_boxes, &nms_scores[..4], 0.5), Err(LimitError::InvalidArgument));
+    let bad_scores = [0.5f32, f32::NAN, 0.5, 0.5, 0.5];
+    assert_eq!(face::nms(&nms_boxes, &bad_scores, 0.5), Err(LimitError::InvalidArgument));
+
+    let levels = [
+        face::roi_level(face::Box { x1: 0.0, y1: 0.0, x2: 10.0, y2: 10.0 }).unwrap(),
+        face::roi_level(face::Box { x1: 0.0, y1: 0.0, x2: 56.0, y2: 56.0 }).unwrap(),
+        face::roi_level(face::Box { x1: 0.0, y1: 0.0, x2: 112.0, y2: 112.0 }).unwrap(),
+        face::roi_level(face::Box { x1: 10.0, y1: 20.0, x2: 210.0, y2: 240.0 }).unwrap(),
+        face::roi_level(face::Box { x1: 0.0, y1: 0.0, x2: 800.0, y2: 800.0 }).unwrap(),
+        face::roi_level(face::Box { x1: 0.0, y1: 0.0, x2: 0.001, y2: 0.001 }).unwrap(),
+    ];
+    assert_eq!(levels, [0, 0, 1, 1, 3, 0]);
+
+    assert_eq!(float_bits(&face::gaussian_kernel()), g::KERNEL);
+
+    // Blur on a small deterministic 9x9 plane.
+    let size = 9usize;
+    let mut plane = vec![0.0f32; size * size];
+    for y in 0..size {
+        for x in 0..size {
+            plane[y * size + x] = ((y * 11 + x * 5) % 23) as f32 * 0.125 - 0.75;
+        }
+    }
+    let blurred = face::blur(&plane, size).unwrap();
+    assert_eq!(fnv_u32(float_bits(&blurred)), g::BLUR_9_HASH);
+    assert_eq!(face::blur(&plane, 8), Err(LimitError::InvalidArgument));
+
+    // DARK heatmap decoding with two equal maxima (first wins the argmax).
+    for (size, expected) in [(7usize, g::HEAT_7), (16usize, g::HEAT_16)] {
+        let mut heatmap = vec![0.0f32; size * size];
+        for y in 0..size {
+            for x in 0..size {
+                heatmap[y * size + x] = ((y * 7 + x * 3) % 13) as f32 * 0.01;
+            }
+        }
+        let p1 = (size / 3) * size + size / 3;
+        let p2 = (size * 3 / 4) * size + size * 3 / 4;
+        heatmap[p1] = 3.0;
+        heatmap[p2] = 3.0;
+        for dy in -1i32..=1 {
+            for dx in -1i32..=1 {
+                let yy = size as i32 / 3 + dy;
+                let xx = size as i32 / 3 + dx;
+                if yy >= 0 && yy < size as i32 && xx >= 0 && xx < size as i32 {
+                    let index = yy as usize * size + xx as usize;
+                    heatmap[index] = heatmap[index].max(1.5 - (dy.abs() + dx.abs()) as f32 * 0.25);
+                }
+            }
+        }
+        let (x, y, score) = face::decode_heatmap(&heatmap, size).unwrap();
+        assert_eq!((x.to_bits(), y.to_bits(), score.to_bits()), expected, "size {size}");
+    }
+    let nonpos: Vec<f32> = (0..64).map(|i| (i % 9) as f32 - 9.0).map(|v| v * 0.25).collect();
+    let (x, y, score) = face::decode_heatmap(&nonpos, 8).unwrap();
+    assert_eq!((x.to_bits(), y.to_bits(), score.to_bits()), (0xbf80_0000, 0xbf80_0000, 0xbe80_0000));
+    let nans = vec![f32::NAN; 64];
+    let (x, y, score) = face::decode_heatmap(&nans, 8).unwrap();
+    assert_eq!((x.to_bits(), y.to_bits(), score.to_bits()), (0xbf80_0000, 0xbf80_0000, 0xff80_0000));
+    assert_eq!(face::decode_heatmap(&nonpos, 0), Err(LimitError::InvalidArgument));
+    assert_eq!(face::decode_heatmap(&nonpos[..63], 8), Err(LimitError::InvalidArgument));
+
+    // Resize goldens.
+    let mut source = vec![0u8; 13 * 9 * 3];
+    let mut g_state: u32 = 0x1234_5678;
+    for byte in &mut source {
+        g_state = g_state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        *byte = (g_state >> 24) as u8;
+    }
+    let resized = face::resize(&source, 13, 9, 7, 5).unwrap();
+    assert_eq!(resized.len(), 105);
+    assert_eq!(fnv_bytes(&resized), g::RESIZE1_HASH);
+    let resized = face::resize(&source, 13, 9, 29, 17).unwrap();
+    assert_eq!(resized.len(), 1479);
+    assert_eq!(fnv_bytes(&resized), g::RESIZE2_HASH);
+    let resized = face::resize(&[10, 20, 30], 1, 1, 3, 2).unwrap();
+    assert_eq!(resized, vec![10, 20, 30, 10, 20, 30, 10, 20, 30, 10, 20, 30, 10, 20, 30, 10, 20, 30]);
+    assert_eq!(fnv_bytes(&resized), g::RESIZE3_HASH);
+
+    // Crop goldens.
+    let mut source = vec![0u8; 17 * 11 * 3];
+    let mut g_state: u32 = 0x9e37_79b9;
+    for byte in &mut source {
+        g_state = g_state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        *byte = (g_state >> 24) as u8;
+    }
+    let cropped = face::crop(&source, 17, 11, 8.3, 5.2, 14.5, 16).unwrap();
+    assert_eq!(cropped.len(), 768);
+    assert_eq!(fnv_bytes(&cropped), g::CROP1_HASH);
+    let cropped = face::crop(&source, 17, 11, 2.0, 10.7, 20.0, 12).unwrap();
+    assert_eq!(cropped.len(), 432);
+    assert_eq!(fnv_bytes(&cropped), g::CROP2_HASH);
+    assert_eq!(face::crop(&source, 17, 11, 2.0, 10.7, f32::NAN, 12), Err(LimitError::InvalidArgument));
+
+    // RoIAlign pooled values on two small planes.
+    for (case_index, &(height, width)) in [(10usize, 12usize), (7, 9)].iter().enumerate() {
+        let mut plane = vec![0.0f32; height * width];
+        for y in 0..height {
+            for x in 0..width {
+                plane[y * width + x] = ((y * 13 + x * 7) % 17) as f32 * 0.25 - 0.5;
+            }
+        }
+        let boxes = [
+            face::Box { x1: 3.0, y1: 5.0, x2: 30.0, y2: 22.0 },
+            face::Box { x1: 0.0, y1: 0.0, x2: 47.0, y2: 39.0 },
+            face::Box { x1: 10.5, y1: 2.25, x2: 18.0, y2: 35.5 },
+        ];
+        for (box_index, &box_) in boxes.iter().enumerate() {
+            let bins = face::roi_align_taps(box_, 0.25, height, width, 7).unwrap();
+            assert_eq!(bins.len(), 49);
+            let mut values = Vec::new();
+            for taps in &bins {
+                let mut sum = 0.0f32;
+                for tap in taps {
+                    sum += plane[tap.offset] * tap.weight;
+                }
+                values.push(sum);
+            }
+            assert_eq!(fnv_u32(float_bits(&values)), g::ROI_HASH[case_index][box_index], "roi {case_index} {box_index}");
+            if case_index == 0 && box_index == 0 {
+                let expect_bin = |bin: usize, expected: &[(usize, u32)]| {
+                    let got: Vec<(usize, u32)> =
+                        bins[bin].iter().map(|tap| (tap.offset, tap.weight.to_bits())).collect();
+                    let expected: Vec<(usize, u32)> = expected.to_vec();
+                    assert_eq!(got, expected, "bin {bin}");
+                };
+                expect_bin(0, &[(12, 0x3e81_cbc1), (13, 0x3f31_6344), (24, 0x3c6b_1a29), (25, 0x3d20_a736)]);
+                expect_bin(24, &[(27, 0x3d40_0000), (28, 0x3da0_0000), (39, 0x3ea8_0000), (40, 0x3f0c_0000)]);
+                expect_bin(48, &[(54, 0x3e15_e0b1), (55, 0x3e20_facf), (66, 0x3eab_eb17), (67, 0x3eb8_a729)]);
+            }
+        }
+    }
+    let bad_box = face::Box { x1: f32::NAN, y1: 0.0, x2: 10.0, y2: 10.0 };
+    assert_eq!(face::roi_align_taps(bad_box, 0.25, 10, 10, 7), Err(LimitError::InvalidArgument));
+}
+
+#[test]
+fn face_image_plans_match_swift_goldens() {
+    use crate::face;
+    let expected: [(usize, usize, usize, usize, usize, usize); 7] = [
+        (1024, 1024, 800, 800, 800, 800),
+        (800, 1333, 800, 1333, 800, 1344),
+        (1586, 992, 1279, 800, 1280, 800),
+        (23, 17, 1082, 800, 1088, 800),
+        (300, 100, 1333, 444, 1344, 448),
+        (1, 1, 800, 800, 800, 800),
+        (10, 10, 800, 800, 800, 800),
+    ];
+    for &(width, height, new_width, new_height, pad_width, pad_height) in &expected {
+        let plan = face::plan_image(width, height).unwrap();
+        assert_eq!(
+            (plan.width, plan.height, plan.new_width, plan.new_height, plan.pad_width, plan.pad_height),
+            (width, height, new_width, new_height, pad_width, pad_height)
+        );
+        assert_eq!(plan.scale_x.to_bits(), (new_width as f32 / width as f32).to_bits());
+        assert_eq!(plan.scale_y.to_bits(), (new_height as f32 / height as f32).to_bits());
+    }
+    assert_eq!(face::plan_image(1024, 1024).unwrap().scale_x.to_bits(), 0x3f48_0000);
+    assert_eq!(face::plan_image(1586, 992).unwrap().scale_x.to_bits(), 0x3f4e_7248);
+    assert_eq!(face::plan_image(1586, 992).unwrap().scale_y.to_bits(), 0x3f4e_739d);
+    assert_eq!(face::plan_image(10, 10).unwrap().scale_x.to_bits(), 0x42a0_0000);
+    assert_eq!(face::plan_image(0, 10), Err(LimitError::InvalidArgument));
+    assert_eq!(face::plan_image(10, 0), Err(LimitError::InvalidArgument));
+    assert_eq!(face::plan_image(65_536, 10), Err(LimitError::InvalidArgument));
+    // Extreme aspect ratios round the short side to zero; Swift's Int(...)
+    // would produce a zero-sized input, so Rust rejects it as a limit error.
+    assert_eq!(face::plan_image(65_535, 1), Err(LimitError::InvalidArgument));
+}
+
+#[test]
+fn face_preprocess_rejects_bad_lengths_and_keeps_outputs() {
+    use crate::face;
+    // Small direct plan (validated manually) keeps the input plane tiny.
+    let plan = face::ImagePlan {
+        width: 4,
+        height: 3,
+        new_width: 4,
+        new_height: 3,
+        pad_width: 32,
+        pad_height: 32,
+        scale_x: 1.0,
+        scale_y: 1.0,
+    };
+    let rgb: Vec<u8> = (0..(4 * 3 * 3)).map(|i| (i * 19) as u8).collect();
+    let mut out = vec![7.0f32; 3 * 32 * 32];
+    face::prepare_features_input(&plan, &rgb, &mut out).unwrap();
+    // Padding is zero and the resized image fills the top-left 4x3.
+    let plane = 32 * 32;
+    assert_eq!(out[4], 0.0);
+    assert_eq!(out[3 * 32], 0.0);
+    assert!(out[..plane].iter().any(|&v| v != 0.0));
+
+    let mut untouched = vec![5.0f32; 3 * 32 * 32];
+    assert_eq!(
+        face::prepare_features_input(&plan, &rgb[..rgb.len() - 1], &mut untouched),
+        Err(LimitError::InvalidArgument)
+    );
+    assert_eq!(
+        face::prepare_features_input(&plan, &rgb, &mut untouched[..3 * 32 * 32 - 1]),
+        Err(LimitError::InvalidArgument)
+    );
+    assert!(untouched.iter().all(|&v| v == 5.0));
+
+    let rgb_small: Vec<u8> = (0..(3 * 2 * 3)).map(|i| (i * 11) as u8).collect();
+    let mut crop_out = vec![6.0f32; 3 * 256 * 256];
+    face::prepare_landmark_input(&rgb_small, 3, 2, 1.5, 1.0, 2.0, &mut crop_out).unwrap();
+    assert!(crop_out.iter().any(|&v| v != 0.0));
+    let mut crop_untouched = vec![9.0f32; 3 * 256 * 256];
+    assert_eq!(
+        face::prepare_landmark_input(&rgb_small, 3, 2, 1.5, 1.0, 2.0, &mut crop_untouched[..197]),
+        Err(LimitError::InvalidArgument)
+    );
+    assert_eq!(
+        face::prepare_landmark_input(&rgb_small[..17], 3, 2, 1.5, 1.0, 2.0, &mut crop_untouched),
+        Err(LimitError::InvalidArgument)
+    );
+    assert_eq!(
+        face::prepare_landmark_input(&rgb_small, 3, 2, f32::NAN, 1.0, 2.0, &mut crop_untouched),
+        Err(LimitError::InvalidArgument)
+    );
+    assert!(crop_untouched.iter().all(|&v| v == 9.0));
+}

@@ -186,8 +186,8 @@ fn minimal_rig_blob() -> Vec<u8> {
 // --------------------------------------------------------------- tests ---
 
 #[test]
-fn abi_version_is_twelve() {
-    assert_eq!(unsafe { castor_core_abi_version() }, 12);
+fn abi_version_is_thirteen() {
+    assert_eq!(unsafe { castor_core_abi_version() }, 13);
 }
 
 #[test]
@@ -2711,5 +2711,482 @@ fn infer_segmentation_poisoned_work_rejects_and_destroy_frees() {
         );
         infer::castor_infer_work_destroy(fresh);
         assert_eq!(segmentation::INPUT_SHAPE, [1, 3, 1024, 1024]);
+    }
+}
+
+#[test]
+fn infer_face_handoff_no_face_success_and_rejections() {
+    use castor_infer::face;
+    use infer::CastorInferTensorView;
+    unsafe fn name(ptr: *const u8) -> Option<String> {
+        if ptr.is_null() {
+            None
+        } else {
+            Some(std::ffi::CStr::from_ptr(ptr as *const std::os::raw::c_char).to_string_lossy().into_owned())
+        }
+    }
+    fn make_view(values: &[f32], dims: &[u32]) -> CastorInferTensorView {
+        let dim = |i: usize| dims.get(i).copied().unwrap_or(0);
+        CastorInferTensorView {
+            values: values.as_ptr(),
+            length: values.len(),
+            rank: dims.len() as u32,
+            dim0: dim(0),
+            dim1: dim(1),
+            dim2: dim(2),
+            dim3: dim(3),
+        }
+    }
+
+    // 10 x 10 RGB -> 800 x 800 padded features input.
+    let plan = face::plan_image(10, 10).unwrap();
+    assert_eq!((plan.new_width, plan.pad_width, plan.pad_height), (800, 800, 800));
+    let p_shapes = [(200u32, 200u32), (100, 100), (50, 50), (25, 25)];
+    let rpn_shapes = [(200u32, 200u32), (100, 100), (50, 50), (25, 25), (13, 13)];
+    let mut p_answers: Vec<Vec<f32>> = p_shapes
+        .iter()
+        .map(|&(h, w)| vec![0.0f32; 256 * h as usize * w as usize])
+        .collect();
+    let mut score_answers: Vec<Vec<f32>> = rpn_shapes
+        .iter()
+        .map(|&(h, w)| vec![-10.0f32; 3 * h as usize * w as usize])
+        .collect();
+    let mut delta_answers: Vec<Vec<f32>> = rpn_shapes
+        .iter()
+        .map(|&(h, w)| vec![1.0e9f32; 12 * h as usize * w as usize])
+        .collect();
+    // One strong RPN candidate on level 0 (a = 1, iy = 100, ix = 100).
+    score_answers[0][(1 * 200 + 100) * 200 + 100] = 10.0;
+    let candidate_delta_index = |channel: usize| (channel * 200 + 100) * 200 + 100;
+    // (Deltas stay huge for the no-face pass first.)
+    let rgb: Vec<u8> = (0..10 * 10 * 3).map(|i| (i * 29 + 7) as u8).collect();
+    let feature_views = |p: &[Vec<f32>], s: &[Vec<f32>], d: &[Vec<f32>]| -> Vec<CastorInferTensorView> {
+        let mut views = Vec::new();
+        for (level, values) in p.iter().enumerate() {
+            let (h, w) = p_shapes[level];
+            views.push(make_view(values, &[1, 256, h, w]));
+        }
+        for (level, values) in s.iter().enumerate() {
+            let (h, w) = rpn_shapes[level];
+            views.push(make_view(values, &[1, 3, h, w]));
+        }
+        for (level, values) in d.iter().enumerate() {
+            let (h, w) = rpn_shapes[level];
+            views.push(make_view(values, &[1, 12, h, w]));
+        }
+        views
+    };
+
+    unsafe {
+        // --- Pass 1: validation, no-face finish, state order ---
+        let mut work: *mut infer::CastorInferWork = std::ptr::null_mut();
+        assert_eq!(infer::castor_infer_work_create(&mut work), CASTOR_OK);
+        assert_eq!(infer::castor_infer_face_begin(work, 0, 10), CASTOR_INVALID_ARGUMENT);
+        assert_eq!(infer::castor_infer_face_begin(work, 10, 0), CASTOR_INVALID_ARGUMENT);
+        assert_eq!(infer::castor_infer_face_begin(work, 65_536, 10), CASTOR_INVALID_ARGUMENT);
+        assert!(infer::castor_infer_work_request_model(work).is_null());
+        assert_eq!(infer::castor_infer_face_begin(work, 10, 10), CASTOR_OK);
+        assert_eq!(infer::castor_infer_face_begin(work, 10, 10), CASTOR_INVALID_STATE);
+
+        assert_eq!(name(infer::castor_infer_work_request_model(work)).as_deref(), Some("AnimeFaceFeatures"));
+        assert_eq!(name(infer::castor_infer_work_request_input(work)).as_deref(), Some("image"));
+        assert_eq!(infer::castor_infer_work_request_output_count(work), 14);
+        assert_eq!(name(infer::castor_infer_work_request_output(work)).as_deref(), Some("p2"));
+        assert_eq!(name(infer::castor_infer_work_request_output_at(work, 0)).as_deref(), Some("p2"));
+        assert_eq!(name(infer::castor_infer_work_request_output_at(work, 4)).as_deref(), Some("rpn_score0"));
+        assert_eq!(name(infer::castor_infer_work_request_output_at(work, 13)).as_deref(), Some("rpn_delta4"));
+        assert!(infer::castor_infer_work_request_output_at(work, 14).is_null());
+        let mut dims = [7u32; 8];
+        let mut rank = 9u32;
+        assert_eq!(
+            infer::castor_infer_work_request_shape(work, dims.as_mut_ptr(), 3, &mut rank),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(dims, [7u32; 8]);
+        assert_eq!(
+            infer::castor_infer_work_request_shape(work, dims.as_mut_ptr(), 8, &mut rank),
+            CASTOR_OK
+        );
+        assert_eq!(&dims[..4], &[1, 3, 800, 800]);
+        assert_eq!(rank, 4);
+
+        let mut input = vec![5.0f32; 3 * 800 * 800];
+        assert_eq!(
+            infer::castor_infer_face_write_features_input(
+                work, rgb.as_ptr(), rgb.len() - 1, input.as_mut_ptr(), input.len(),
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_face_write_features_input(
+                work, rgb.as_ptr(), rgb.len(), input.as_mut_ptr(), input.len() - 1,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(input.iter().all(|&v| v == 5.0));
+        assert_eq!(
+            infer::castor_infer_face_write_features_input(
+                work, rgb.as_ptr(), rgb.len(), input.as_mut_ptr(), input.len(),
+            ),
+            CASTOR_OK
+        );
+        assert_eq!(input[0], (rgb[0] as f32 - 123.675) / 58.395);
+        assert_eq!(input[800 * 800], (rgb[1] as f32 - 116.28) / 57.12);
+        assert_eq!(input[800 * 800 * 2], (rgb[2] as f32 - 103.53) / 57.375);
+        assert_eq!(
+            infer::castor_infer_face_write_features_input(
+                work, rgb.as_ptr(), rgb.len(), input.as_mut_ptr(), input.len(),
+            ),
+            CASTOR_INVALID_STATE
+        );
+
+        // Wrong shape count / tensor shape / non-finite values are rejected
+        // without advancing the state.
+        let mut views = feature_views(&p_answers, &score_answers, &delta_answers);
+        assert_eq!(infer::castor_infer_face_features_finish(work, std::ptr::null(), 14), CASTOR_INVALID_ARGUMENT);
+        assert_eq!(infer::castor_infer_face_features_finish(work, views.as_ptr(), 13), CASTOR_INVALID_ARGUMENT);
+        views[0].dim2 = 199;
+        assert_eq!(
+            infer::castor_infer_face_features_finish(work, views.as_ptr(), views.len()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        views[0].dim2 = 200;
+        delta_answers[0][0] = f32::NAN;
+        let views = feature_views(&p_answers, &score_answers, &delta_answers);
+        assert_eq!(
+            infer::castor_infer_face_features_finish(work, views.as_ptr(), views.len()),
+            CASTOR_INVALID_ARGUMENT
+        );
+        delta_answers[0][0] = 1.0e9;
+        // All deltas huge -> every decoded proposal clamps to zero width ->
+        // no face without running the box head or landmarks.
+        let views = feature_views(&p_answers, &score_answers, &delta_answers);
+        assert_eq!(
+            infer::castor_infer_face_features_finish(work, views.as_ptr(), views.len()),
+            infer::CASTOR_INFER_FACE_NONE
+        );
+        assert!(infer::castor_infer_work_request_model(work).is_null());
+        assert_eq!(infer::castor_infer_work_request_output_count(work), 0);
+        assert_eq!(
+            infer::castor_infer_work_request_shape(work, dims.as_mut_ptr(), 8, &mut rank),
+            CASTOR_INVALID_STATE
+        );
+        let mut untouched_box = [3.0f32; 4];
+        assert_eq!(
+            infer::castor_infer_face_write_box_input(
+                work, views.as_ptr(), 4, untouched_box.as_mut_ptr(), untouched_box.len(),
+            ),
+            CASTOR_INVALID_STATE
+        );
+        assert_eq!(untouched_box, [3.0f32; 4]);
+        assert_eq!(
+            infer::castor_infer_face_landmark_finish(
+                work, views.as_ptr(), 1, untouched_box.as_mut_ptr(), untouched_box.len(),
+            ),
+            CASTOR_INVALID_STATE
+        );
+        infer::castor_infer_work_destroy(work);
+
+        // --- Pass 2: full success path ---
+        for channel in 4..8 {
+            delta_answers[0][candidate_delta_index(channel)] = 0.0;
+        }
+        // Deterministic non-zero P2 values where RoIAlign samples.
+        for c in 0..8 {
+            for y in 94..106 {
+                for x in 94..106 {
+                    p_answers[0][(c * 200 + y) * 200 + x] =
+                        ((c * 17 + y * 3 + x * 5) % 19) as f32 * 0.125 - 1.0;
+                }
+            }
+        }
+        let mut work: *mut infer::CastorInferWork = std::ptr::null_mut();
+        assert_eq!(infer::castor_infer_work_create(&mut work), CASTOR_OK);
+        assert_eq!(infer::castor_infer_face_begin(work, 10, 10), CASTOR_OK);
+        let mut input = vec![0.0f32; 3 * 800 * 800];
+        assert_eq!(
+            infer::castor_infer_face_write_features_input(
+                work, rgb.as_ptr(), rgb.len(), input.as_mut_ptr(), input.len(),
+            ),
+            CASTOR_OK
+        );
+        let views = feature_views(&p_answers, &score_answers, &delta_answers);
+        assert_eq!(
+            infer::castor_infer_face_features_finish(work, views.as_ptr(), views.len()),
+            CASTOR_OK
+        );
+        assert_eq!(name(infer::castor_infer_work_request_model(work)).as_deref(), Some("AnimeFaceBoxHead"));
+        assert_eq!(name(infer::castor_infer_work_request_input(work)).as_deref(), Some("roi_features"));
+        assert_eq!(infer::castor_infer_work_request_output_count(work), 2);
+        assert_eq!(name(infer::castor_infer_work_request_output_at(work, 0)).as_deref(), Some("class_logits"));
+        assert_eq!(name(infer::castor_infer_work_request_output_at(work, 1)).as_deref(), Some("box_deltas"));
+        assert!(infer::castor_infer_work_request_output_at(work, 2).is_null());
+        assert_eq!(
+            infer::castor_infer_work_request_shape(work, dims.as_mut_ptr(), 8, &mut rank),
+            CASTOR_OK
+        );
+        assert_eq!(&dims[..4], &[1, 256, 7, 7]);
+        assert_eq!(rank, 4);
+
+        let p_views: Vec<CastorInferTensorView> = (0..4)
+            .map(|level| {
+                let (h, w) = p_shapes[level];
+                make_view(&p_answers[level], &[1, 256, h, w])
+            })
+            .collect();
+        let mut box_input = vec![9.0f32; 256 * 7 * 7];
+        assert_eq!(
+            infer::castor_infer_face_write_box_input(
+                work, p_views.as_ptr(), 3, box_input.as_mut_ptr(), box_input.len(),
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(box_input.iter().all(|&v| v == 9.0));
+        p_answers[0][0] = f32::NAN;
+        let bad_p_views: Vec<CastorInferTensorView> = (0..4)
+            .map(|level| {
+                let (h, w) = p_shapes[level];
+                make_view(&p_answers[level], &[1, 256, h, w])
+            })
+            .collect();
+        assert_eq!(
+            infer::castor_infer_face_write_box_input(
+                work, bad_p_views.as_ptr(), 4, box_input.as_mut_ptr(), box_input.len(),
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(box_input.iter().all(|&v| v == 9.0));
+        p_answers[0][0] = 0.0;
+        assert_eq!(
+            infer::castor_infer_face_write_box_input(
+                work, p_views.as_ptr(), 4, box_input.as_mut_ptr(), box_input.len() - 1,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            infer::castor_infer_face_write_box_input(
+                work, p_views.as_ptr(), 4, box_input.as_mut_ptr(), box_input.len(),
+            ),
+            CASTOR_OK
+        );
+        // Channel 0 of RoI 0 matches the direct tap sum; channel 8 is zero.
+        let roi = face::Box { x1: 384.0, y1: 384.0, x2: 416.0, y2: 416.0 };
+        let bins = face::roi_align_taps(roi, 0.25, 200, 200, 7).unwrap();
+        for (bin, taps) in bins.iter().enumerate() {
+            let mut sum = 0.0f32;
+            for tap in taps {
+                sum += p_answers[0][tap.offset] * tap.weight;
+            }
+            assert_eq!(box_input[bin].to_bits(), sum.to_bits(), "bin {bin}");
+            assert_eq!(box_input[8 * 49 + bin], 0.0);
+        }
+
+        let mut logits = vec![5.0f32, 0.0];
+        let deltas = vec![0.0f32, 0.0, 0.0, 0.0];
+        let box_views = |l: &[f32], d: &[f32]| -> Vec<CastorInferTensorView> {
+            vec![make_view(l, &[1, 2]), make_view(d, &[1, 4])]
+        };
+        let views = box_views(&logits, &deltas);
+        assert_eq!(
+            infer::castor_infer_face_box_finish(work, views.as_ptr(), 1),
+            CASTOR_INVALID_ARGUMENT
+        );
+        let bad_logits = [5.0f32, 0.0, 0.0];
+        let bad_views = [make_view(&bad_logits, &[1, 3]), make_view(&deltas, &[1, 4])];
+        assert_eq!(
+            infer::castor_infer_face_box_finish(work, bad_views.as_ptr(), 2),
+            CASTOR_INVALID_ARGUMENT
+        );
+        logits[0] = f32::NAN;
+        let views = box_views(&logits, &deltas);
+        assert_eq!(
+            infer::castor_infer_face_box_finish(work, views.as_ptr(), 2),
+            CASTOR_INVALID_ARGUMENT
+        );
+        logits[0] = 5.0;
+        let views = box_views(&logits, &deltas);
+        assert_eq!(infer::castor_infer_face_box_finish(work, views.as_ptr(), 2), CASTOR_OK);
+
+        assert_eq!(name(infer::castor_infer_work_request_model(work)).as_deref(), Some("AnimeFaceLandmarks"));
+        assert_eq!(name(infer::castor_infer_work_request_input(work)).as_deref(), Some("crop"));
+        assert_eq!(infer::castor_infer_work_request_output_count(work), 1);
+        assert_eq!(name(infer::castor_infer_work_request_output_at(work, 0)).as_deref(), Some("heatmaps"));
+        assert_eq!(
+            infer::castor_infer_work_request_shape(work, dims.as_mut_ptr(), 8, &mut rank),
+            CASTOR_OK
+        );
+        assert_eq!(&dims[..4], &[1, 3, 256, 256]);
+        assert_eq!(rank, 4);
+
+        let mut crop = vec![4.0f32; 3 * 256 * 256];
+        assert_eq!(
+            infer::castor_infer_face_write_landmark_input(
+                work, rgb.as_ptr(), rgb.len() - 1, crop.as_mut_ptr(), crop.len(),
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert!(crop.iter().all(|&v| v == 4.0));
+        assert_eq!(
+            infer::castor_infer_face_write_landmark_input(
+                work, rgb.as_ptr(), rgb.len(), crop.as_mut_ptr(), crop.len(),
+            ),
+            CASTOR_OK
+        );
+        assert!(crop.iter().any(|&v| v != 4.0 && v.is_finite()));
+
+        let heatmaps = vec![0.0f32; 28 * 64 * 64];
+        let heatmap_views = |h: &[f32]| -> Vec<CastorInferTensorView> {
+            vec![make_view(h, &[1, 28, 64, 64])]
+        };
+        let views = heatmap_views(&heatmaps);
+        assert_eq!(
+            infer::castor_infer_face_landmark_finish(
+                work, views.as_ptr(), 1, box_input.as_mut_ptr(), 88,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        let bad_heat = vec![0.0f32; 28 * 64 * 63];
+        let bad_dim_views = vec![make_view(&bad_heat, &[1, 28, 64, 63])];
+        assert_eq!(
+            infer::castor_infer_face_landmark_finish(
+                work, bad_dim_views.as_ptr(), 1, box_input.as_mut_ptr(), 89,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        let mut nan_heat = heatmaps.clone();
+        nan_heat[123] = f32::NAN;
+        let nan_views = heatmap_views(&nan_heat);
+        let mut untouched_result = [8.0f32; 89];
+        assert_eq!(
+            infer::castor_infer_face_landmark_finish(
+                work, nan_views.as_ptr(), 1, untouched_result.as_mut_ptr(), 89,
+            ),
+            CASTOR_INVALID_ARGUMENT
+        );
+        assert_eq!(untouched_result, [8.0f32; 89]);
+        let mut result = [6.0f32; 89];
+        assert_eq!(
+            infer::castor_infer_face_landmark_finish(
+                work, views.as_ptr(), 1, result.as_mut_ptr(), 89,
+            ),
+            CASTOR_OK
+        );
+        // Box scaled by 1.1 about its centre with mmdet's +1 size.
+        assert!((result[0] - 4.23).abs() < 1e-4, "x1 {}", result[0]);
+        assert!((result[1] - 4.23).abs() < 1e-4, "y1 {}", result[1]);
+        assert!((result[2] - 5.77).abs() < 1e-4, "x2 {}", result[2]);
+        assert!((result[3] - 5.77).abs() < 1e-4, "y2 {}", result[3]);
+        let expected_score = 1.0f32 / (1.0f32 + (-5.0f32).exp());
+        assert!((result[4] - expected_score).abs() < 1e-6);
+        // Zero heatmaps decode to (-1, -1, 0) and transform inside the crop.
+        let side = (result[2] - result[0]) * 1.25;
+        let expected_point = 5.0 - side * 0.5 - side / 64.0;
+        for k in 0..28 {
+            assert!((result[5 + 3 * k] - expected_point).abs() < 1e-4, "kp {k} x");
+            assert!((result[6 + 3 * k] - expected_point).abs() < 1e-4, "kp {k} y");
+            assert_eq!(result[7 + 3 * k], 0.0);
+        }
+        assert!(infer::castor_infer_work_request_model(work).is_null());
+        assert_eq!(
+            infer::castor_infer_face_landmark_finish(
+                work, views.as_ptr(), 1, result.as_mut_ptr(), 89,
+            ),
+            CASTOR_INVALID_STATE
+        );
+        infer::castor_infer_work_destroy(work);
+
+        // --- Pass 3: box head yields no candidate -> no landmarks ---
+        let mut work: *mut infer::CastorInferWork = std::ptr::null_mut();
+        assert_eq!(infer::castor_infer_work_create(&mut work), CASTOR_OK);
+        assert_eq!(infer::castor_infer_face_begin(work, 10, 10), CASTOR_OK);
+        let mut input = vec![0.0f32; 3 * 800 * 800];
+        assert_eq!(
+            infer::castor_infer_face_write_features_input(
+                work, rgb.as_ptr(), rgb.len(), input.as_mut_ptr(), input.len(),
+            ),
+            CASTOR_OK
+        );
+        let views = feature_views(&p_answers, &score_answers, &delta_answers);
+        assert_eq!(
+            infer::castor_infer_face_features_finish(work, views.as_ptr(), views.len()),
+            CASTOR_OK
+        );
+        let p_views: Vec<CastorInferTensorView> = (0..4)
+            .map(|level| {
+                let (h, w) = p_shapes[level];
+                make_view(&p_answers[level], &[1, 256, h, w])
+            })
+            .collect();
+        let mut box_input = vec![0.0f32; 256 * 7 * 7];
+        assert_eq!(
+            infer::castor_infer_face_write_box_input(
+                work, p_views.as_ptr(), 4, box_input.as_mut_ptr(), box_input.len(),
+            ),
+            CASTOR_OK
+        );
+        let background_logits = [-3.0f32, 3.0f32];
+        let box_views = [make_view(&background_logits, &[1, 2]), make_view(&deltas, &[1, 4])];
+        assert_eq!(
+            infer::castor_infer_face_box_finish(work, box_views.as_ptr(), 2),
+            infer::CASTOR_INFER_FACE_NONE
+        );
+        assert!(infer::castor_infer_work_request_model(work).is_null());
+        assert_eq!(
+            infer::castor_infer_face_box_finish(work, box_views.as_ptr(), 2),
+            CASTOR_INVALID_STATE
+        );
+        infer::castor_infer_work_destroy(work);
+    }
+}
+
+#[test]
+fn infer_face_poisoned_work_rejects_and_destroy_frees() {
+    use castor_infer::face;
+    unsafe {
+        let plan = face::plan_image(10, 10).unwrap();
+        let input_len = 3 * plan.pad_width * plan.pad_height;
+        let mut work: *mut infer::CastorInferWork = std::ptr::null_mut();
+        assert_eq!(infer::castor_infer_work_create(&mut work), CASTOR_OK);
+        assert_eq!(infer::castor_infer_face_begin(work, 10, 10), CASTOR_OK);
+        assert_eq!(castor_test_panic_on_infer_work(work), CASTOR_INTERNAL_ERROR);
+
+        assert!(infer::castor_infer_work_request_model(work).is_null());
+        assert!(infer::castor_infer_work_request_input(work).is_null());
+        assert!(infer::castor_infer_work_request_output(work).is_null());
+        assert!(infer::castor_infer_work_request_output_at(work, 0).is_null());
+        assert_eq!(infer::castor_infer_work_request_output_count(work), 0);
+        let mut dims = [77u32; 8];
+        let mut rank = 88u32;
+        assert_eq!(
+            infer::castor_infer_work_request_shape(work, dims.as_mut_ptr(), 8, &mut rank),
+            CASTOR_INTERNAL_ERROR
+        );
+        assert_eq!(dims, [77u32; 8]);
+        assert_eq!(rank, 88);
+        let rgb = [1u8; 300];
+        let mut input = vec![5.0f32; input_len];
+        assert_eq!(
+            infer::castor_infer_face_write_features_input(
+                work, rgb.as_ptr(), rgb.len(), input.as_mut_ptr(), input.len(),
+            ),
+            CASTOR_INTERNAL_ERROR
+        );
+        assert_eq!(input[0], 5.0);
+        assert_eq!(infer::castor_infer_face_features_finish(work, std::ptr::null(), 0), CASTOR_INTERNAL_ERROR);
+        let mut out = [6.0f32; 89];
+        assert_eq!(
+            infer::castor_infer_face_write_landmark_input(
+                work, rgb.as_ptr(), rgb.len(), out.as_mut_ptr(), out.len(),
+            ),
+            CASTOR_INTERNAL_ERROR
+        );
+        assert_eq!(out, [6.0f32; 89]);
+        assert_eq!(infer::castor_infer_face_begin(work, 10, 10), CASTOR_INTERNAL_ERROR);
+        infer::castor_infer_work_destroy(work);
+        // Fresh handle still works.
+        let mut fresh: *mut infer::CastorInferWork = std::ptr::null_mut();
+        assert_eq!(infer::castor_infer_work_create(&mut fresh), CASTOR_OK);
+        assert_eq!(infer::castor_infer_face_begin(fresh, 10, 10), CASTOR_OK);
+        infer::castor_infer_work_destroy(fresh);
     }
 }

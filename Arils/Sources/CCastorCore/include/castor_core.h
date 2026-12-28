@@ -11,7 +11,7 @@
 #include "castor_format.h"
 #include "castor_infer.h"
 
-#define CASTOR_CORE_ABI_VERSION 12
+#define CASTOR_CORE_ABI_VERSION 13
 
 #ifdef __cplusplus
 extern "C" {

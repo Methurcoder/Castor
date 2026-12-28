@@ -7,6 +7,7 @@
 //! are added separately.
 
 pub mod description;
+pub mod face;
 pub mod limits;
 pub mod segmentation;
 
