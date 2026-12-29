@@ -48,6 +48,7 @@ private func neuralDataReply(status: Int, headers: [String: String] = [:], body:
     return Data(text.utf8) + body
 }
 
+#if !os(Windows)
 private func neuralWaitForRequests(_ server: LocalHTTPTestServer, count: Int, timeout: TimeInterval = 1.0) async -> Bool {
     let deadline = Date().addingTimeInterval(timeout)
     while Date() < deadline {
@@ -57,7 +58,6 @@ private func neuralWaitForRequests(_ server: LocalHTTPTestServer, count: Int, ti
     return server.requests.count >= count
 }
 
-#if !os(Windows)
 @Suite(.serialized)
 struct Phase5C2NeuralSpeechNetworkTests {
     @Test func neuralSpeechRustRoutesAudioAndStatusWithoutFetchingModel() async throws {
