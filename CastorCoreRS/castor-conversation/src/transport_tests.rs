@@ -722,10 +722,28 @@ fn cancellation_returns_within_one_second_and_closes_the_connection() {
 
 #[test]
 fn pre_cancelled_token_never_connects() {
-    let cancel = CancelToken::new();
-    cancel.cancel();
-    let error = connect_loopback("127.0.0.1", 1, Duration::from_secs(1), &cancel).unwrap_err();
-    assert_eq!(error, TransportError::Cancelled);
+    for host in ["127.0.0.1", "::1", "localhost"] {
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let started = Instant::now();
+        let error = connect_loopback(host, 1, Duration::from_secs(30), &cancel).unwrap_err();
+        assert_eq!(error, TransportError::Cancelled);
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+}
+
+#[test]
+fn refused_loopback_connect_is_cannot_connect_within_five_seconds() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    for host in ["127.0.0.1", "::1", "localhost"] {
+        let started = Instant::now();
+        let error = connect_loopback(host, port, Duration::from_secs(30), &CancelToken::new())
+            .unwrap_err();
+        assert_eq!(error, TransportError::CannotConnect, "{host}");
+        assert!(started.elapsed() < Duration::from_secs(5), "{host}: {:?}", started.elapsed());
+    }
 }
 
 #[test]

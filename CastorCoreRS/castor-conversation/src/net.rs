@@ -11,6 +11,7 @@ use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -145,8 +146,10 @@ fn candidates(host: LoopbackHost, port: u16) -> Vec<SocketAddr> {
     }
 }
 
-/// Connects to a loopback host without DNS. Re-checks the connected peer
-/// address before returning the stream.
+/// Connects to a loopback host without DNS. Each candidate connection runs in
+/// a small helper thread so the caller can check cancellation and deadlines
+/// every 100 ms; refused connections report CannotConnect immediately.
+/// Re-checks the connected peer address before returning the stream.
 pub fn connect_loopback(
     host: &str,
     port: u16,
@@ -158,22 +161,47 @@ pub fn connect_loopback(
         return Err(TransportError::InvalidArgument("port"));
     }
     let started = Instant::now();
-    let mut last_timed_out = false;
-    let mut saw_candidate = false;
+    let mut saw_timed_out = false;
     for addr in candidates(host, port) {
-        saw_candidate = true;
+        if cancel.is_cancelled() {
+            return Err(TransportError::Cancelled);
+        }
+        let now = Instant::now();
+        if now >= started + timeout {
+            return Err(TransportError::TimedOut);
+        }
+        let candidate_deadline = if host == LoopbackHost::Localhost {
+            (now + Duration::from_secs(3)).min(started + timeout)
+        } else {
+            started + timeout
+        };
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let spawned = std::thread::Builder::new()
+            .name("castor-connect".to_string())
+            .spawn(move || {
+                let _ = sender.send(TcpStream::connect(addr));
+            });
+        if spawned.is_err() {
+            if host == LoopbackHost::Localhost {
+                break;
+            }
+            return Err(TransportError::CannotConnect);
+        }
         loop {
             if cancel.is_cancelled() {
                 return Err(TransportError::Cancelled);
             }
-            let elapsed = started.elapsed();
-            if elapsed >= timeout {
+            let now = Instant::now();
+            if now >= candidate_deadline {
+                if host == LoopbackHost::Localhost {
+                    saw_timed_out = true;
+                    break;
+                }
                 return Err(TransportError::TimedOut);
             }
-            let remaining = timeout - elapsed;
-            let slice = remaining.min(WAIT_SLICE);
-            match TcpStream::connect_timeout(&addr, slice) {
-                Ok(stream) => {
+            let wait = candidate_deadline.saturating_duration_since(now).min(WAIT_SLICE);
+            match receiver.recv_timeout(wait) {
+                Ok(Ok(stream)) => {
                     let peer = stream
                         .peer_addr()
                         .map_err(|_| TransportError::CannotConnect)?;
@@ -186,37 +214,20 @@ pub fn connect_loopback(
                     let _ = stream.set_nodelay(true);
                     return Ok(stream);
                 }
-                Err(error) => {
-                    if cancel.is_cancelled() {
-                        return Err(TransportError::Cancelled);
+                Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => {
+                    // Refused (or another immediate OS connect error): on
+                    // localhost move to the next candidate, otherwise this is
+                    // the final answer instead of a timeout.
+                    if host == LoopbackHost::Localhost {
+                        break;
                     }
-                    match error.kind() {
-                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => {
-                            last_timed_out = true;
-                            // This address did not answer in the slice. Move
-                            // to the next localhost candidate; for a single
-                            // address keep checking cancellation until the
-                            // overall timeout.
-                            if host == LoopbackHost::Localhost {
-                                break;
-                            }
-                        }
-                        _ => {
-                            last_timed_out = false;
-                            if host == LoopbackHost::Localhost {
-                                break;
-                            }
-                            return Err(TransportError::CannotConnect);
-                        }
-                    }
+                    return Err(TransportError::CannotConnect);
                 }
+                Err(RecvTimeoutError::Timeout) => continue,
             }
         }
     }
-    if !saw_candidate {
-        return Err(TransportError::InvalidArgument("host"));
-    }
-    if last_timed_out {
+    if saw_timed_out {
         Err(TransportError::TimedOut)
     } else {
         Err(TransportError::CannotConnect)
