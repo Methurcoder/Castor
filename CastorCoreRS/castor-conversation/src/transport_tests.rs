@@ -608,20 +608,23 @@ fn idle_timeout_resets_on_progress_and_fires_when_stalled() {
     assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
     assert!(sent);
 
-    // Data arrives every ~6 ms while the idle timeout is 20 ms: total time is
-    // longer than the timeout but each gap is shorter, so it succeeds.
+    // One byte arrives every ~20 ms while the idle timeout is 300 ms: the total
+    // is longer than the timeout but each gap is far shorter, even on a slow CI
+    // machine, so it succeeds.
     let raw = body_response(b"0123456789");
     let mut sent = false;
-    let paced = ScriptedStream::paced(raw, 1, 2, Duration::from_millis(2));
+    let paced = ScriptedStream::paced(raw, 1, 1, Duration::from_millis(20));
+    let started = Instant::now();
     let response = http_exchange(
         paced,
         "127.0.0.1:1",
         &request("GET", "/"),
-        &HttpConfig::new(Duration::from_millis(20), 1024),
+        &HttpConfig::new(Duration::from_millis(300), 1024),
         CancelToken::new(),
         &mut sent,
     )
     .unwrap();
+    assert!(started.elapsed() > Duration::from_millis(300), "{:?}", started.elapsed());
     assert_eq!(response.body, b"0123456789");
 }
 

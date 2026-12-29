@@ -662,6 +662,17 @@ impl ClaudeSession {
                 }
             }
         }
+        // The stream can close or fail between two looks at the cancel flag.
+        if let Some(next) = terminal.as_mut() {
+            if cancel.is_cancelled()
+                && matches!(
+                    next.outcome,
+                    ClaudeNextOutcome::Disconnected(_) | ClaudeNextOutcome::Urlerror(_)
+                )
+            {
+                next.outcome = ClaudeNextOutcome::Cancelled;
+            }
+        }
         if drop_stream {
             *stream_guard = None;
         }
