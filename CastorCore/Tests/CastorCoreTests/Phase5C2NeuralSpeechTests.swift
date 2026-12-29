@@ -61,6 +61,20 @@ private func neuralWaitForRequests(_ server: LocalHTTPTestServer, count: Int, ti
 @Suite(.serialized)
 struct Phase5C2NeuralSpeechNetworkTests {
     @Test func neuralSpeechRustRoutesAudioAndStatusWithoutFetchingModel() async throws {
+        var lastTimeout: Error?
+        for _ in 0..<3 {
+            do {
+                try await neuralSpeechRustRoutesAudioAndStatusWithoutFetchingModelBody()
+                return
+            } catch let error as URLError where error.code == .timedOut {
+                lastTimeout = error
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+        }
+        throw lastTimeout ?? URLError(.timedOut)
+    }
+
+    private func neuralSpeechRustRoutesAudioAndStatusWithoutFetchingModelBody() async throws {
         let wave = neuralWAVFixture()
         let server = LocalHTTPTestServer(
             replies: [

@@ -1695,7 +1695,7 @@ SHA-256 は 289,496,539 バイトのファイル、展開は 153 ファイル・
   PNG/JPEG の先頭バイトと 64 MiB 上限を確認する。HTTP の `/readyz` は 4秒、WebSocket は 1通
   100,000,000 バイト、フラグメント再構成、ping/pong、送信ごとの新しいマスク、`Sec-WebSocket-Accept`
   検証、拡張の拒否、loopback の再確認、転送の不追従を土台で行う。
-- C ABI（ABI 27）: `castor_conversation_codex_create` / `_free`、`_connect`（`CDXC`）、
+- C ABI（ABI 27。直しで 28）: `castor_conversation_codex_create` / `_free`、`_connect`（`CDXC`）、
   `_next_request_id`、`_send_request`（`CDXS`）、`_receive_next`（`CDXR`）、`_resolve_approval`（`CDXA`）、
   `_begin_turn`、`_arm_turn`、`_activate_turn`、`_fail_turn_start`（`CDXF`）、`_interrupt`（`CDXI`）、
   `_generated_image`、`_close`、`_cancel` を追加した。Claude と同じく、プロトコル・通信の結果は
@@ -1735,7 +1735,7 @@ SHA-256 は 289,496,539 バイトのファイル、展開は 153 ファイル・
 追加 crate は準備で入れた `sha2 0.10.9`（`default-features = false`、`castor-install` だけ）、
 `flate2 1.1.11`（`default-features = false`, `rust_backend`、`castor-install` だけ）、
 `unicode-segmentation 1.14.0`（`castor-conversation` だけ）の3つだけで、追加はない。ライセンス表示は
-`THIRD_PARTY_NOTICES.md` にあり、静的検査32件を含む Python 4 本のテストが通る。ABI は **27**
+`THIRD_PARTY_NOTICES.md` にあり、静的検査32件を含む Python 4 本のテストが通る。ABI は **27**（直しで 28）
 （`CASTOR_CORE_ABI_VERSION` と `castor_core_abi_version()`、`CastorCoreRS/include/` と
 `Arils/Sources/CCastorCore/include/` の全ヘッダーが一致）。
 
@@ -1829,6 +1829,23 @@ SHA-256 は 289,496,539 バイトのファイル、展開は 153 ファイル・
   数えない。C-3 の取り消し送信は待たない `LocalTransport.fireAndForget` を使う。
 - 未確認: 本物の LM Studio・Ollama・Claude Code・Codex App Server・音声 helper、Windows/Linux の
   ビルドと CI（push 後）、Mac アプリの画面、UI テスト。push はしていない。
+
+### フェーズ5の直し（2026-12-29）
+
+- **Codex の書き込み時間切れ**: `TransportIo::write_all` / `read_some` が、作ったときや最後に読めたときではなく、呼び出しの前に `last` を更新するようにした。書き込み・読み込み・詰まった書き込みの Rust テストと、書き込み時間切れを 200 ms に短くした Debug 用の Codex 承認遅延テストを追加。テスト専用の `castor_conversation_codex_set_write_timeout_ms` を足したため ABI を 27→28 にした。
+- **Rust 失敗後の Swift 送信先**: `LocalTransport` に `allowRust` を明示する引数を足し、`LMStudioClient` / `OllamaClient` / `LocalServiceProbe` / `HTTPLineStream` を通して渡すようにした。`DesktopConversation` と `ArilsAILocalReview` の4入口は常に転送を断る `LocalRedirectPolicy` 付きセッションを作り、Rust を送信前に失敗させた場合も 307 で止まって転送先へ1バイトも送らないことをテストした（`Phase5LocalRedirectTests` 5件、Rust 失敗あり/なしの4入口と `https://localhost`）。
+- **Windows ビルド**: `castor-install/src/fsutil.rs` の Windows 用 `replace_file_atomic` 名、`tests.rs` の symlink を使うテストの `#[cfg(unix)]` 分離と非リンク部分の別テスト、C-3/C-4 の Swift テストの `#if !os(Windows)` を修正した。`castor-rust-core-check.yml` に macOS/Windows の `swift test --package-path CastorCore` を追加した。未使用の import・変数警告も消した。
+- **Windows の接続待ち**: `connect_loopback` を候補ごとの専用スレッドにし、100 ms ごとに結果と取り消しを見る形に変更。断られた接続は `CannotConnect` をすぐ返し、`localhost` は候補ごとに最大3秒待つ。閉じたポートへの `127.0.0.1`・`::1`・`localhost` が5秒以内に `CannotConnect` になるテストと、キャンセルのテストを追加した。
+- **Windows の書き込み確定**: `flush_path` は Windows で `OpenOptions::new().write(true)`（作らない・縮めない）を使い、フォルダーは何もせず `true` を返すようにした。Mac/Linux は従来どおり。ファイル・フォルダー・存在しないパスのテストを追加した。
+- **小さな直し**: `neuralSpeechRustRoutesAudioAndStatusWithoutFetchingModel` は製品の1秒を変えず、テスト側でタイムアウト時だけ最大3回やり直すようにした。
+- 修正後の確認: Rust `cargo test --offline --workspace` **334 passed**（Debug/Release とも）、CastorCore Debug `=0` 175 / `=1` **245**、CastorDesktop Debug `=0` 137 / `=1` **206**、Arils Debug `=0` 361 / `=1` **472**、Python 4本 **88 run / 83 passed / 5 skipped**（静的検査32件）。`cargo check --offline --workspace --tests` は `x86_64-pc-windows-gnu` と `x86_64-unknown-linux-gnu` の両方で成功し警告なし。`phase5_compare.py local` は新しい種 7000..<7300 の300個、`install` は 30000..<30300 の300個でどちらも `SAME`（`fallback 0`）。
+
+**本人が採用と決めたこと（2026-12-29）**: 次は今の実装のまま採用する。
+
+- `CastorAgentLauncher` の Release サイズ +2.83 MiB（リンク構成は変えない）。
+- 未知のキーの中に範囲外の数がある JSON は、Rust が断って Swift に戻す。
+- 音声の状態の返事が 128 KiB を超えたらエラーにする。
+- Codex の承認が送信前に失敗したら、同じ接続で1回だけやり直す（時間切れ修正後も、サーバーに届くのは1回だけ）。
 
 ## 11/29 の計測結果とわかったこと
 
