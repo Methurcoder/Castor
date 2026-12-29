@@ -6,14 +6,23 @@ import PetRuntime
 private let crcTable: [UInt32] = (0..<256).map { n in (0..<8).reduce(UInt32(n)) { c, _ in c & 1 == 1 ? 0xEDB88320 ^ (c >> 1) : c >> 1 } }
 private func crc32(_ data: Data) -> UInt32 { ~data.reduce(~UInt32(0)) { crcTable[Int(($0 ^ UInt32($1)) & 255)] ^ ($0 >> 8) } }
 
+/// Foundation compresses only on Apple platforms; elsewhere entries are stored.
+private func deflated(_ data: Data) -> Data? {
+    #if canImport(Darwin)
+    return (try? (data as NSData).compressed(using: .zlib)) as Data?
+    #else
+    return nil
+    #endif
+}
+
 struct ZipEntry { var name: String; var data = Data(); var mode = 0o100644; var stored = false; var flags = 0; var localName: String? = nil }
 func makeZIP(_ entries: [ZipEntry], comment: Data = Data()) -> Data {
     var out = Data(), central = Data()
     func le(_ value: Int, _ count: Int, _ to: inout Data) { for i in 0..<count { to.append(UInt8(truncatingIfNeeded: value >> (i * 8))) } }
     for entry in entries {
         let name = Data(entry.name.utf8), local = Data((entry.localName ?? entry.name).utf8), offset = out.count
-        let packed = entry.stored || entry.data.isEmpty ? entry.data : ((try? (entry.data as NSData).compressed(using: .zlib)) as Data? ?? entry.data)
-        let method = entry.stored || entry.data.isEmpty ? 0 : 8, crc = Int(crc32(entry.data))
+        let squeezed = entry.stored || entry.data.isEmpty ? nil : deflated(entry.data)
+        let packed = squeezed ?? entry.data, method = squeezed == nil ? 0 : 8, crc = Int(crc32(entry.data))
         le(0x04034b50, 4, &out); le(20, 2, &out); le(entry.flags, 2, &out); le(method, 2, &out); le(0, 4, &out); le(crc, 4, &out)
         le(packed.count, 4, &out); le(entry.data.count, 4, &out); le(local.count, 2, &out); le(0, 2, &out); out.append(local); out.append(packed)
         le(0x02014b50, 4, &central); le(0x031e, 2, &central); le(20, 2, &central); le(entry.flags, 2, &central); le(method, 2, &central); le(0, 4, &central); le(crc, 4, &central)
@@ -275,14 +284,22 @@ private func ditto(_ archive: URL, _ destination: URL) throws {
             holder.change { $0 = task }
             do { let app = try await task.value; installs += 1; note("installed"); if asked.now.contains(where: { $0.contains("-patch.zip") }) && !asked.now.contains(where: { $0.contains("\(platform).zip") }) { note("installed from a patch") }; line = "\(plain(app.folder)) \(app.files?.count ?? -1)" } catch { line = kind(error); note("stopped: " + (fault.isEmpty ? line : fault)) }
             line += "|\(item.version) repair=\(repair) \(fault)|\(asked.now)|\(steps.now)"
+            // Launch links exist only on the Mac; Windows uses shortcuts.
+            #if !os(Windows)
             if component?.isApp ?? true, platform.hasPrefix("macos"), r.chance(60), let app = try? DesktopInstaller.selected(root: root) {
                 do { try DesktopInstallLayout.linkLaunchEntry(app, root: root, launchFolder: launch, legacyRoots: [legacy]); note("launch link made"); line += "|linked" } catch { line += "|" + kind(error) }
             }
+            #endif
         case 6:
             line = "prune "; do { line += "\(try DesktopInstaller.pruneOldVersions(root: root, trash: trash))" } catch { line += kind(error) }
         case 7:
             line = "remove "
-            if let app = try? DesktopInstaller.selected(root: root) { DesktopInstallLayout.removeLaunchEntry(app, root: root, launchFolder: launch); line += "\(DesktopInstaller.isIntact(app, root: root)) " }
+            if let app = try? DesktopInstaller.selected(root: root) {
+                #if !os(Windows)
+                DesktopInstallLayout.removeLaunchEntry(app, root: root, launchFolder: launch)
+                #endif
+                line += "\(DesktopInstaller.isIntact(app, root: root)) "
+            }
             do { try DesktopInstaller.uninstall(root: root); line += "ok" } catch { line += kind(error) }
         case 8:
             line = "retire "; do { line += "\(try DesktopInstallLayout.retireLegacyVersions(legacyRoot: legacy, root: newRoot, component: component, emptyFolders: component == nil ? [] : [legacy, legacy.deletingLastPathComponent()], trash: trash))" } catch { line += kind(error) }
@@ -313,7 +330,12 @@ private func ditto(_ archive: URL, _ destination: URL) throws {
 
 @MainActor func runInstall(_ seeds: Range<Int>) async throws {
     // Resolved, so that the links written into it read the same everywhere.
-    let base = URL(fileURLWithPath: realpath(FileManager.default.temporaryDirectory.path, nil).map { p in defer { free(p) }; return String(cString: p) }!).appendingPathComponent("talk-compare-\(UUID().uuidString)")
+    #if os(Windows)
+    let temporary = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+    #else
+    let temporary = URL(fileURLWithPath: realpath(FileManager.default.temporaryDirectory.path, nil).map { p in defer { free(p) }; return String(cString: p) }!)
+    #endif
+    let base = temporary.appendingPathComponent("talk-compare-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: base) }
     for seed in seeds {
         let scratch = base.appendingPathComponent("\(seed)")
