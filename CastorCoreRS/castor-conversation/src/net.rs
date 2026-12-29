@@ -146,6 +146,16 @@ fn candidates(host: LoopbackHost, port: u16) -> Vec<SocketAddr> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_CONNECT_DELAY_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub fn set_test_connect_delay(milliseconds: u64) {
+    TEST_CONNECT_DELAY_MS.with(|delay| delay.set(milliseconds));
+}
+
 /// Connects to a loopback host without DNS. Each candidate connection runs in
 /// a small helper thread so the caller can check cancellation and deadlines
 /// every 100 ms; refused connections report CannotConnect immediately.
@@ -175,10 +185,16 @@ pub fn connect_loopback(
         } else {
             started + timeout
         };
+        #[cfg(test)]
+        let test_delay = TEST_CONNECT_DELAY_MS.with(|delay| delay.get());
         let (sender, receiver) = mpsc::sync_channel(1);
         let spawned = std::thread::Builder::new()
             .name("castor-connect".to_string())
             .spawn(move || {
+                #[cfg(test)]
+                if test_delay > 0 {
+                    std::thread::sleep(Duration::from_millis(test_delay));
+                }
                 let _ = sender.send(TcpStream::connect(addr));
             });
         if spawned.is_err() {

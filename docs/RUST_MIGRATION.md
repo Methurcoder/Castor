@@ -1838,7 +1838,7 @@ SHA-256 は 289,496,539 バイトのファイル、展開は 153 ファイル・
 - **Windows の接続待ち**: `connect_loopback` を候補ごとの専用スレッドにし、100 ms ごとに結果と取り消しを見る形に変更。断られた接続は `CannotConnect` をすぐ返し、`localhost` は候補ごとに最大3秒待つ。閉じたポートへの `127.0.0.1`・`::1`・`localhost` が5秒以内に `CannotConnect` になるテストと、キャンセルのテストを追加した。
 - **Windows の書き込み確定**: `flush_path` は Windows で `OpenOptions::new().write(true)`（作らない・縮めない）を使い、フォルダーは何もせず `true` を返すようにした。Mac/Linux は従来どおり。ファイル・フォルダー・存在しないパスのテストを追加した。
 - **小さな直し**: `neuralSpeechRustRoutesAudioAndStatusWithoutFetchingModel` は製品の1秒を変えず、テスト側でタイムアウト時だけ最大3回やり直すようにした。
-- 修正後の確認: Rust `cargo test --offline --workspace` **334 passed**（Debug/Release とも）、CastorCore Debug `=0` 175 / `=1` **245**、CastorDesktop Debug `=0` 137 / `=1` **206**、Arils Debug `=0` 361 / `=1` **472**、Python 4本 **88 run / 83 passed / 5 skipped**（静的検査32件）。`cargo check --offline --workspace --tests` は `x86_64-pc-windows-gnu` と `x86_64-unknown-linux-gnu` の両方で成功し警告なし。`phase5_compare.py local` は新しい種 7000..<7300 の300個、`install` は 30000..<30300 の300個でどちらも `SAME`（`fallback 0`）。
+- 修正後の確認: Rust `cargo test --offline --workspace` **335 passed**（Debug/Release とも）、CastorCore Debug `=0` 175 / `=1` **245**、CastorDesktop Debug `=0` 137 / `=1` **206**、Arils Debug `=0` 361 / `=1` **472**、Python 4本 **88 run / 83 passed / 5 skipped**（静的検査32件）。`cargo check --offline --workspace --tests` は `x86_64-pc-windows-gnu` と `x86_64-unknown-linux-gnu` の両方で成功し警告なし。`phase5_compare.py local` は新しい種 7000..<7300 の300個、`install` は 30000..<30300 の300個でどちらも `SAME`（`fallback 0`）。
 
 **本人が採用と決めたこと（2026-12-29）**: 次は今の実装のまま採用する。
 

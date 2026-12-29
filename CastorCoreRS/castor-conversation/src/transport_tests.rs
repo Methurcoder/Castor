@@ -12,9 +12,10 @@ use crate::http::{
     StreamEvent,
 };
 use crate::net::{
-    connect_loopback, is_allowed_peer, parse_loopback_host, CancelToken, LoopbackHost,
-    TransportError, TransportIo, TransportStream, MAX_AUDIO_BODY_BYTES, MAX_CHAT_BODY_BYTES,
-    MAX_HEADER_BYTES, MAX_LINE_BYTES, MAX_STATUS_BODY_BYTES, MAX_WEBSOCKET_MESSAGE_BYTES,
+    connect_loopback, is_allowed_peer, parse_loopback_host, set_test_connect_delay, CancelToken,
+    LoopbackHost, TransportError, TransportIo, TransportStream, MAX_AUDIO_BODY_BYTES,
+    MAX_CHAT_BODY_BYTES, MAX_HEADER_BYTES, MAX_LINE_BYTES, MAX_STATUS_BODY_BYTES,
+    MAX_WEBSOCKET_MESSAGE_BYTES,
 };
 use crate::websocket::{websocket_accept, WebSocket, WebSocketConfig, WsMessage};
 
@@ -730,6 +731,25 @@ fn pre_cancelled_token_never_connects() {
         assert_eq!(error, TransportError::Cancelled);
         assert!(started.elapsed() < Duration::from_secs(1));
     }
+}
+
+#[test]
+fn cancel_while_connect_is_waiting_returns_within_one_second() {
+    set_test_connect_delay(500);
+    let cancel = CancelToken::new();
+    let trigger = cancel.clone();
+    let trigger_thread = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(80));
+        trigger.cancel();
+    });
+    let started = Instant::now();
+    let error = connect_loopback("127.0.0.1", 1, Duration::from_secs(30), &cancel).unwrap_err();
+    let elapsed = started.elapsed();
+    set_test_connect_delay(0);
+    trigger_thread.join().unwrap();
+    assert_eq!(error, TransportError::Cancelled);
+    assert!(elapsed >= Duration::from_millis(60), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
 }
 
 #[test]
