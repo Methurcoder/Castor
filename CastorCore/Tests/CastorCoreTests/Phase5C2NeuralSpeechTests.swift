@@ -218,17 +218,17 @@ struct Phase5C2NeuralSpeechNetworkTests {
     }
 
     @Test func neuralSpeechNonSharedSessionStaysSwiftWithoutFallbackCount() async throws {
-        LocalChatStubURLProtocol.reset()
-        defer { LocalChatStubURLProtocol.reset() }
+        LocalChatStubURLProtocol.reset(port: 10)
+        defer { LocalChatStubURLProtocol.reset(port: 10) }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [LocalChatStubURLProtocol.self]
         let session = URLSession(configuration: configuration)
         defer { session.invalidateAndCancel() }
         let before = neuralSpeechCounts()
         let transport = try NeuralSpeechTransport(
-            endpoint: URL(string: "http://127.0.0.1:9/v1/audio/speech")!, session: session)
+            endpoint: URL(string: "http://127.0.0.1:10/v1/audio/speech")!, session: session)
         #expect(try await transport.isServiceAvailable())
-        #expect(LocalChatStubURLProtocol.count == 1)
+        #expect(LocalChatStubURLProtocol.count(port: 10) == 1)
         let after = neuralSpeechCounts()
         #if DEBUG || CASTOR_RUST_COMPARE
         #expect(after.fallback == before.fallback)

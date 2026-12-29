@@ -87,7 +87,7 @@ final class LocalHTTPTestServer: @unchecked Sendable {
     private let finished = DispatchSemaphore(value: 0)
     private var descriptor: Int32 = -1
 
-    init(replies: [LocalHTTPReply], expected: Int, timeout: TimeInterval = 5) {
+    init(replies: [LocalHTTPReply], expected: Int, timeout: TimeInterval = 20) {
         #if canImport(Darwin)
         let streamType = SOCK_STREAM
         #else
@@ -162,6 +162,7 @@ final class LocalHTTPTestServer: @unchecked Sendable {
             }
             lock.lock()
             acceptFinished = true
+            closeListenerIfUnused()
             let done = activeHandlers == 0 && !finishedFlag
             if done { finishedFlag = true }
             lock.unlock()
@@ -202,10 +203,16 @@ final class LocalHTTPTestServer: @unchecked Sendable {
     func stop() {
         lock.lock()
         stopped = true
-        let fd = descriptor
-        descriptor = -1
+        closeListenerIfUnused()
         lock.unlock()
-        if fd >= 0 { close(fd) }
+    }
+
+    /// Call with the lock held. The accept thread may still be using the
+    /// listener after `stop`, so the later of the two closes it.
+    private func closeListenerIfUnused() {
+        guard stopped, acceptFinished, descriptor >= 0 else { return }
+        close(descriptor)
+        descriptor = -1
     }
 
     deinit {
@@ -213,7 +220,7 @@ final class LocalHTTPTestServer: @unchecked Sendable {
     }
 
     private func readRequest(_ client: Int32) -> String {
-        var timeout = timeval(tv_sec: 2, tv_usec: 0)
+        var timeout = timeval(tv_sec: 20, tv_usec: 0)
         setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
@@ -259,27 +266,29 @@ func localReply(
     return Data(text.utf8)
 }
 
+/// Counts requests per port: suites run in parallel, so every test that uses
+/// this stub needs a port of its own.
 final class LocalChatStubURLProtocol: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
-    nonisolated(unsafe) private static var requestCount = 0
+    nonisolated(unsafe) private static var requestCounts: [Int: Int] = [:]
 
-    static func reset() {
+    static func reset(port: Int) {
         lock.lock()
-        requestCount = 0
+        requestCounts[port] = nil
         lock.unlock()
     }
 
-    static var count: Int {
+    static func count(port: Int) -> Int {
         lock.lock()
         defer { lock.unlock() }
-        return requestCount
+        return requestCounts[port] ?? 0
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         Self.lock.lock()
-        Self.requestCount += 1
+        Self.requestCounts[request.url?.port ?? 0, default: 0] += 1
         Self.lock.unlock()
         let body = Data(#"{"models":[{"name":"stub-model"}]}"#.utf8)
         let response = HTTPURLResponse(
@@ -431,8 +440,8 @@ struct Phase5C1LocalChatNetworkTests {
 }
 
 @Test func localChatNonSharedSessionStaysSwiftWithoutFallbackCount() async throws {
-    LocalChatStubURLProtocol.reset()
-    defer { LocalChatStubURLProtocol.reset() }
+    LocalChatStubURLProtocol.reset(port: 9)
+    defer { LocalChatStubURLProtocol.reset(port: 9) }
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [LocalChatStubURLProtocol.self]
     let session = URLSession(configuration: configuration)
@@ -441,7 +450,7 @@ struct Phase5C1LocalChatNetworkTests {
     let client = OllamaClient(endpoint: URL(string: "http://127.0.0.1:9")!, session: session)
     let models = try await client.models()
     #expect(models.map(\.name) == ["stub-model"])
-    #expect(LocalChatStubURLProtocol.count == 1)
+    #expect(LocalChatStubURLProtocol.count(port: 9) == 1)
     let after = localChatCounts()
     #if DEBUG || CASTOR_RUST_COMPARE
     #expect(after.fallback == before.fallback)

@@ -73,6 +73,8 @@ private final class Phase5RedirectServer: @unchecked Sendable {
                 if client < 0 { continue }
                 handle(client)
             }
+            // Only this thread uses the listener, so only it closes it.
+            close(fd)
             done.signal()
         }
         thread.start()
@@ -122,13 +124,8 @@ private final class Phase5RedirectServer: @unchecked Sendable {
 
     func stop() {
         lock.lock()
-        let already = stopped
         stopped = true
         lock.unlock()
-        if !already {
-            shutdown(fd, SHUT_RDWR)
-            close(fd)
-        }
         _ = done.wait(timeout: .now() + 2)
     }
 }
@@ -184,6 +181,8 @@ private final class Phase5CanaryServer: @unchecked Sendable {
                 lock.lock(); accepted += 1; lock.unlock()
                 close(client)
             }
+            // Only this thread uses the listener, so only it closes it.
+            close(fd)
             done.signal()
         }
         thread.start()
@@ -201,13 +200,8 @@ private final class Phase5CanaryServer: @unchecked Sendable {
 
     func stop() {
         lock.lock()
-        let already = stopped
         stopped = true
         lock.unlock()
-        if !already {
-            shutdown(fd, SHUT_RDWR)
-            close(fd)
-        }
         _ = done.wait(timeout: .now() + 2)
     }
 }

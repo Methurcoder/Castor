@@ -33,9 +33,13 @@ private func codexCounts() -> (rust: Int, fallback: Int) {
 /// endpoint for the Codex Rust-path tests. Server frames are unmasked;
 /// client frames are read and validated as masked.
 private nonisolated final class CodexFakeConnection: @unchecked Sendable {
-    let fd: Int32
-    private let lock = NSLock()
+    private let fd: Int32
     private let condition = NSCondition()
+    private var lock: NSCondition { condition }
+    /// Held while sending, so the descriptor cannot be closed (and its number
+    /// reused by another test) in the middle of a write.
+    private let sending = NSLock()
+    private var socketOpen = true
     private var storedMessages: [String] = []
     private var control: [(UInt8, [UInt8])] = []
     private var closedFlag = false
@@ -158,6 +162,9 @@ private nonisolated final class CodexFakeConnection: @unchecked Sendable {
         } else {
             frame += payload
         }
+        sending.lock()
+        defer { sending.unlock() }
+        guard socketOpen else { return false }
         return Self.sendAll(fd, frame)
     }
 
@@ -193,10 +200,23 @@ private nonisolated final class CodexFakeConnection: @unchecked Sendable {
         _ = writeFrame(opcode: 0x08, payload: payload)
     }
 
+    /// Ends the connection from any thread. The handler thread wakes up and
+    /// closes the descriptor, exactly once, in `releaseSocket`.
     func closeSocket() {
-        shutdown(fd, SHUT_RDWR)
-        close(fd)
+        lock.lock()
+        if socketOpen { shutdown(fd, SHUT_RDWR) }
+        lock.unlock()
         markClosed()
+    }
+
+    func releaseSocket() {
+        markClosed()
+        sending.lock()
+        lock.lock()
+        if socketOpen { close(fd) }
+        socketOpen = false
+        lock.unlock()
+        sending.unlock()
     }
 
     private func readExact(_ count: Int, deadline: Date) -> [UInt8]? {
@@ -262,7 +282,7 @@ private nonisolated final class CodexFakeConnection: @unchecked Sendable {
 
     /// Reads one complete JSON text message, skipping and recording control
     /// frames. Returns nil on close or timeout.
-    func readJSON(deadline: Date = Date().addingTimeInterval(8)) -> [String: Any]? {
+    func readJSON(deadline: Date = Date().addingTimeInterval(60)) -> [String: Any]? {
         var messageBytes: [UInt8] = []
         var inMessage = false
         var messageOpcode: UInt8 = 0
@@ -319,6 +339,7 @@ private nonisolated final class CodexFakeServer: @unchecked Sendable {
     private var activeHandlers = 0
     private var finishedFlag = false
     private let finished = DispatchSemaphore(value: 0)
+    private let listenerClosed = DispatchSemaphore(value: 0)
     private var openConnections: [CodexFakeConnection] = []
     private var storedPaths: [String] = []
     var readyzDelay: TimeInterval = 0
@@ -389,6 +410,9 @@ private nonisolated final class CodexFakeServer: @unchecked Sendable {
                 }
                 worker.start()
             }
+            // Only this thread uses the listener, so only it closes it.
+            close(fd)
+            self.listenerClosed.signal()
             self.lock.lock()
             self.acceptFinished = true
             let done = self.activeHandlers == 0 && !self.finishedFlag
@@ -466,12 +490,7 @@ private nonisolated final class CodexFakeServer: @unchecked Sendable {
             openConnections.append(connection)
             lock.unlock()
             onConnection?(connection)
-            if !connection.isClosed {
-                // The driver ended; keep the socket open briefly so a test can
-                // observe closure, then let the worker close it.
-                connection.markClosed()
-                close(client)
-            }
+            connection.releaseSocket()
             return
         }
         // Plain HTTP probe (/readyz).
@@ -488,11 +507,13 @@ private nonisolated final class CodexFakeServer: @unchecked Sendable {
     private static func readRequest(_ client: Int32) -> String {
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
-        let deadline = Date().addingTimeInterval(3)
+        // The client may connect well before it sends on a busy machine.
+        let deadline = Date().addingTimeInterval(20)
         while Date() < deadline {
             let count = buffer.withUnsafeMutableBytes { raw in
                 recv(client, raw.baseAddress, raw.count, 0)
             }
+            if count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) { continue }
             if count <= 0 { break }
             data.append(contentsOf: buffer[0..<count])
             if data.range(of: Data("\r\n\r\n".utf8)) != nil { break }
@@ -530,7 +551,7 @@ private nonisolated final class CodexFakeServer: @unchecked Sendable {
         stopped = true
         let connections = openConnections
         lock.unlock()
-        if !wasStopped { close(descriptor) }
+        if !wasStopped { _ = listenerClosed.wait(timeout: .now() + 2) }
         for connection in connections { connection.closeSocket() }
         condition.lock()
         condition.broadcast()

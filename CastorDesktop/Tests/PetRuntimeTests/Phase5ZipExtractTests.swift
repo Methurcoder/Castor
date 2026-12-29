@@ -191,10 +191,7 @@ private func runDitto(_ archive: URL, _ destination: URL) throws -> Int32 {
 
 #if CASTOR_RUST_CORE
 private func zipExtractCapture(_ body: () async throws -> Void) async rethrows -> (rust: Int, fallback: Int) {
-    RustCoreActivity.beginThreadCapture()
-    defer { RustCoreActivity.endThreadCapture() }
-    try await body()
-    return RustCoreActivity.threadCounts(.zipExtract)
+    try await RustCoreActivity.taskCounts(.zipExtract, during: body)
 }
 #endif
 

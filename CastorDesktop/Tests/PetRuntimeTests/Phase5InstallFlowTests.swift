@@ -490,10 +490,7 @@ private final class FlowTracker: @unchecked Sendable {
 
 #if DEBUG && CASTOR_RUST_CORE
 private func installActivity(_ body: () async throws -> Void) async throws -> (rust: Int, fallback: Int) {
-    RustCoreActivity.beginThreadCapture()
-    defer { RustCoreActivity.endThreadCapture() }
-    try await body()
-    return RustCoreActivity.threadCounts(.installFlow)
+    try await RustCoreActivity.taskCounts(.installFlow, during: body)
 }
 
 @Test func phase5InstallFlowDebugHooksCountOneFallbackBeforeAndAfterSelection() async throws {
@@ -555,18 +552,18 @@ private final class FlowTaskBox<T>: @unchecked Sendable {
     #if CASTOR_RUST_CORE
     let job: FlowJob = Task.detached { () -> (Result<DesktopInstalledApp, Error>, (rust: Int, fallback: Int)) in
         while box.current == nil { await Task.yield() }
-        RustCoreActivity.beginThreadCapture()
-        defer { RustCoreActivity.endThreadCapture() }
-        let result: Result<DesktopInstalledApp, Error>
-        do {
-            let app = try await flowInstall(f2, root: root, archives: archives, backend: .rust, progress: { event in
-                if case .extracting = event { box.current?.cancel() }
-            })
-            result = .success(app)
-        } catch {
-            result = .failure(error)
+        var result: Result<DesktopInstalledApp, Error> = .failure(URLError(.unknown))
+        let counts = await RustCoreActivity.taskCounts(.installFlow) {
+            do {
+                let app = try await flowInstall(f2, root: root, archives: archives, backend: .rust, progress: { event in
+                    if case .extracting = event { box.current?.cancel() }
+                })
+                result = .success(app)
+            } catch {
+                result = .failure(error)
+            }
         }
-        return (result, RustCoreActivity.threadCounts(.installFlow))
+        return (result, counts)
     }
     box.set(job)
     let (result, counts) = await job.value

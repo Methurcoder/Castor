@@ -40,6 +40,7 @@ private nonisolated final class ClaudeScriptedServer: @unchecked Sendable {
     private var activeHandlers = 0
     private var finishedFlag = false
     private let finished = DispatchSemaphore(value: 0)
+    private let listenerClosed = DispatchSemaphore(value: 0)
     var onRequest: (@Sendable (Int, String, Int32) -> Void)?
 
     init() {
@@ -108,6 +109,9 @@ private nonisolated final class ClaudeScriptedServer: @unchecked Sendable {
                 }
                 worker.start()
             }
+            // Only this thread uses the listener, so only it closes it.
+            close(descriptor)
+            listenerClosed.signal()
             lock.lock()
             acceptFinished = true
             let done = activeHandlers == 0 && !finishedFlag
@@ -166,7 +170,7 @@ private nonisolated final class ClaudeScriptedServer: @unchecked Sendable {
         let wasStopped = stopped
         stopped = true
         lock.unlock()
-        if !wasStopped { close(descriptor) }
+        if !wasStopped { _ = listenerClosed.wait(timeout: .now() + 2) }
         condition.lock()
         condition.broadcast()
         condition.unlock()
@@ -182,7 +186,7 @@ private nonisolated final class ClaudeScriptedServer: @unchecked Sendable {
     }
 
     private static func readRequest(_ client: Int32) -> String {
-        var timeout = timeval(tv_sec: 2, tv_usec: 0)
+        var timeout = timeval(tv_sec: 20, tv_usec: 0)
         setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
@@ -569,8 +573,6 @@ struct Phase5C3ClaudeBridgeRustTests {
         // HTTPS is a supported bridge URL for the Swift URLSession path.
         #expect(ClaudeCodeBridgeSession.isAllowedBridgeURL("https://localhost:4510"))
 
-        LocalChatStubURLProtocol.reset()
-        defer { LocalChatStubURLProtocol.reset() }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [LocalChatStubURLProtocol.self]
         let stubSession = URLSession(configuration: configuration)

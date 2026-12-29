@@ -32,6 +32,24 @@ public enum RustCoreActivity {
         return (capture.rust[module] ?? 0, capture.fallback[module] ?? 0)
     }
 
+    private final class TaskCapture: @unchecked Sendable {
+        var rust: [CoreModule: Int] = [:]
+        var fallback: [CoreModule: Int] = [:]
+    }
+    @TaskLocal private static var taskCapture: TaskCapture?
+
+    /// Counts what `body` itself runs. Async work can resume on another thread,
+    /// where a thread capture would miss it or count another task's work.
+    public static func taskCounts(
+        _ module: CoreModule,
+        isolation: isolated (any Actor)? = #isolation,
+        during body: () async throws -> Void
+    ) async rethrows -> (rust: Int, fallback: Int) {
+        let capture = TaskCapture()
+        try await $taskCapture.withValue(capture) { try await body() }
+        return lock.withLock { (capture.rust[module] ?? 0, capture.fallback[module] ?? 0) }
+    }
+
     private static func recordThreadRust(_ module: CoreModule) {
         if let capture = Thread.current.threadDictionary[captureKey] as? ThreadCapture {
             capture.rust[module, default: 0] += 1
@@ -48,6 +66,7 @@ public enum RustCoreActivity {
         recordThreadRust(module)
         lock.lock()
         rustCounts[module, default: 0] += 1
+        taskCapture?.rust[module, default: 0] += 1
         lock.unlock()
     }
 
@@ -55,6 +74,7 @@ public enum RustCoreActivity {
         recordThreadFallback(module)
         lock.lock()
         fallbackCounts[module, default: 0] += 1
+        taskCapture?.fallback[module, default: 0] += 1
         lock.unlock()
     }
 
@@ -85,6 +105,14 @@ public enum RustCoreActivity {
     @inline(__always) public static func beginThreadCapture() {}
     @inline(__always) public static func endThreadCapture() {}
     public static func threadCounts(_ module: CoreModule) -> (rust: Int, fallback: Int) { (0, 0) }
+    public static func taskCounts(
+        _ module: CoreModule,
+        isolation: isolated (any Actor)? = #isolation,
+        during body: () async throws -> Void
+    ) async rethrows -> (rust: Int, fallback: Int) {
+        try await body()
+        return (0, 0)
+    }
     public static func reset() {}
     public static func lines() -> [String] { [] }
     public static func reportToStandardError() {}
