@@ -20,7 +20,25 @@ private func extractCRC32(_ data: Data) -> UInt32 {
 }
 
 private func extractDeflate(_ data: Data) -> Data {
-    ((try? (data as NSData).compressed(using: .zlib)) as Data?) ?? data
+    #if canImport(Darwin)
+    return ((try? (data as NSData).compressed(using: .zlib)) as Data?) ?? data
+    #else
+    // Foundation has no compressor here: raw deflate made of stored blocks.
+    let bytes = [UInt8](data)
+    var out = Data()
+    var start = 0
+    repeat {
+        let end = min(start + 65_535, bytes.count)
+        let count = UInt16(end - start)
+        out.append(end == bytes.count ? 1 : 0)
+        for value in [count, ~count] {
+            out.append(UInt8(value & 255)); out.append(UInt8(value >> 8))
+        }
+        out.append(contentsOf: bytes[start..<end])
+        start = end
+    } while start < bytes.count
+    return out
+    #endif
 }
 
 private func makeExtractZIP(_ entries: [ExtractZipEntry], comment: Data = Data()) -> Data {

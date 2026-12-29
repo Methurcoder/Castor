@@ -6578,6 +6578,11 @@ fn phase5_install_b4_inapp_ffi_blobs_statuses_and_symlinks() {
     std::fs::remove_dir_all(&base).unwrap();
 }
 
+/// A path as it appears inside a JSON string (Windows separators are escaped).
+fn json_path(path: &std::path::Path) -> String {
+    path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"")
+}
+
 #[test]
 fn phase5_install_b5_layout_ffi_links_selection_and_retire() {
     let base = std::env::temp_dir().join(format!(
@@ -6595,18 +6600,23 @@ fn phase5_install_b5_layout_ffi_links_selection_and_retire() {
     std::fs::write(root.join(".CastorInstaller/CurrentInstall.json"), record).unwrap();
     let req = format!(
         "{{\"app\":{{\"folder\":\"Castor-v1-macos_arm64\",\"component\":0}},\"root\":\"{}\",\"launch_folder\":\"{}\",\"legacy_roots\":[\"{}\"]}}",
-        root.to_string_lossy(), launch.to_string_lossy(), legacy.to_string_lossy()
+        json_path(&root), json_path(&launch), json_path(&legacy)
     );
     unsafe {
-        assert_eq!(
-            install::castor_install_layout_link(req.as_ptr(), req.len()),
-            CASTOR_OK
-        );
+        // The launch entry is a symbolic link only on Unix; Windows uses shortcuts.
+        #[cfg(unix)]
         let link = launch.join("Castor.app");
-        assert_eq!(
-            std::fs::read_link(&link).unwrap(),
-            root.join("Castor-v1-macos_arm64/Castor.app")
-        );
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                install::castor_install_layout_link(req.as_ptr(), req.len()),
+                CASTOR_OK
+            );
+            assert_eq!(
+                std::fs::read_link(&link).unwrap(),
+                root.join("Castor-v1-macos_arm64/Castor.app")
+            );
+        }
         // selected_root: new root wins.
         let root_text = root.to_string_lossy().into_owned();
         let legacy_text = legacy.to_string_lossy().into_owned();
@@ -6632,24 +6642,30 @@ fn phase5_install_b5_layout_ffi_links_selection_and_retire() {
             install::castor_install_layout_link(req.as_ptr(), req.len()),
             install::CASTOR_INSTALL_LAYOUT_NOT_SELECTED
         );
-        // Remove matching link; non-matching target stays.
-        assert_eq!(
-            install::castor_install_layout_remove(req.as_ptr(), req.len()),
-            CASTOR_OK
-        );
-        assert!(std::fs::symlink_metadata(&link).is_err());
-        // Occupied by a real file -> status 9 and content untouched.
-        std::fs::write(&link, b"keep").unwrap();
+        #[cfg(unix)]
+        {
+            // Remove matching link; non-matching target stays.
+            assert_eq!(
+                install::castor_install_layout_remove(req.as_ptr(), req.len()),
+                CASTOR_OK
+            );
+            assert!(std::fs::symlink_metadata(&link).is_err());
+        }
         std::fs::write(root.join(".CastorInstaller/CurrentInstall.json"), record).unwrap();
-        assert_eq!(
-            install::castor_install_layout_link(req.as_ptr(), req.len()),
-            install::CASTOR_INSTALL_LAYOUT_OCCUPIED
-        );
-        assert_eq!(std::fs::read(&link).unwrap(), b"keep");
+        #[cfg(unix)]
+        {
+            // Occupied by a real file -> status 9 and content untouched.
+            std::fs::write(&link, b"keep").unwrap();
+            assert_eq!(
+                install::castor_install_layout_link(req.as_ptr(), req.len()),
+                install::CASTOR_INSTALL_LAYOUT_OCCUPIED
+            );
+            assert_eq!(std::fs::read(&link).unwrap(), b"keep");
+        }
         // Retire flow requires lock held and starts with a Trash action.
         let retire_req = format!(
             "{{\"legacy_root\":\"{}\",\"root\":\"{}\",\"component\":0,\"empty_folders\":[]}}",
-            legacy_text, root_text
+            json_path(&legacy), json_path(&root)
         );
         let mut handle: *mut install::CastorInstallHandle = std::ptr::null_mut();
         assert_eq!(install::castor_install_handle_create(&mut handle), CASTOR_OK);
@@ -6767,7 +6783,7 @@ fn phase5_install_b6_model_files_ffi_validate_and_locate() {
         assert_eq!(bytes[8], 1);
         install::castor_install_result_free(blob, length);
         // Locate skips the invalid first candidate, then finds good.
-        let candidates = format!("[\"{}\",\"{}\"]", bad_text, good_text);
+        let candidates = format!("[\"{}\",\"{}\"]", json_path(&bad), json_path(&good));
         assert_eq!(
             install::castor_install_models_locate(0, candidates.as_ptr(), candidates.len(), 0, &mut blob, &mut length),
             CASTOR_OK
@@ -6998,7 +7014,8 @@ fn net_ffi_maps_cannot_connect_timeout_parse_lost_and_limit() {
             cancel, host.as_ptr(), host.len(), closed_port, 0,
             method.as_ptr(), method.len(), path.as_ptr(), path.len(),
             empty.as_ptr(), empty.len(), std::ptr::null(), 0,
-            1000, 1024, &mut sent, &mut blob, &mut length,
+            // Windows retries a refused loopback port for about two seconds.
+            5000, 1024, &mut sent, &mut blob, &mut length,
         )
     };
     assert_eq!(status, conversation_net::CASTOR_CONVERSATION_NET_CANNOT_CONNECT);
