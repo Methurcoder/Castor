@@ -708,17 +708,24 @@ class RustCoreContractTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/castor-core-check.yml").read_text(encoding="utf-8")
         self.assertGreaterEqual(workflow.count('"Arils/**"'), 2)
         self.assertGreaterEqual(workflow.count('"CastorCoreRS/**"'), 2)
+        # The shared pieces every Rust-backed target is built from.
+        self.assertIn("names.map { Target.Dependency(stringLiteral: $0) } + rustDependency", arils)
+        self.assertIn('let optimizedSettings: [SwiftSetting] = [.unsafeFlags(["-O"], .when(configuration: .debug))]', arils)
+        self.assertIn("let optimizedRustSettings: [SwiftSetting] = optimizedSettings + rustSwiftSettings", arils)
         self.assertRegex(
             arils,
-            r'(?s)name: "ArilsInference",\s*dependencies: \["ArilsCore"\] \+ rustDependency,\s*'
-            r'swiftSettings: \[\.unsafeFlags\(\["-O"\], \.when\(configuration: \.debug\)\)\] \+ rustSwiftSettings',
+            r'(?s)name: "ArilsInference",\s*dependencies: withRust\(\["ArilsCore"\]\),\s*'
+            r'swiftSettings: optimizedRustSettings',
         )
         self.assertRegex(
             arils,
             r'(?s)name: "ArilsPartInference",\s*'
-            r'dependencies: \["ArilsInference", "ArilsRigPortable", "ArilsCore"\] \+ rustDependency,\s*'
-            r'swiftSettings: \[\.unsafeFlags\(\["-O"\], \.when\(configuration: \.debug\)\)\] \+ rustSwiftSettings',
+            r'dependencies: withRust\(\["ArilsInference", "ArilsRigPortable", "ArilsCore"\]\),\s*'
+            r'swiftSettings: optimizedRustSettings',
         )
+        # Swift 6.2 cannot type-check these lists inside one Package(...) call.
+        self.assertIn("products: products + rustProducts,", arils)
+        self.assertIn("targets: targets + rustTargets", arils)
         self.assertTrue((ROOT / "Arils/Sources/ArilsInference/RustInferSupport.swift").is_file())
         desktop = DESKTOP_MANIFEST.read_text(encoding="utf-8")
         self.assertIn('.product(name: "CCastorCore", package: "Arils")', desktop)
