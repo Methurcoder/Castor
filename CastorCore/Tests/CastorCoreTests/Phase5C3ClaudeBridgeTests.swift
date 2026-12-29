@@ -590,9 +590,18 @@ struct Phase5C3ClaudeBridgeRustTests {
 
     @Test func claudeRustDoesNotBlockMainActorWhileHealthIsSlow() async throws {
         let server = ClaudeScriptedServer()
+        let mainActorRan = LockedFlag()
+        let ranWhileHealthWasHeld = LockedFlag()
         server.onRequest = { index, request, client in
             if index == 0 {
-                Thread.sleep(forTimeInterval: 0.4)
+                // Hold the health reply until the main actor has done other
+                // work. Order, not elapsed time: tests in other suites share
+                // the main actor and can keep it busy for a while.
+                let deadline = Date().addingTimeInterval(10)
+                while !mainActorRan.isSet && Date() < deadline {
+                    Thread.sleep(forTimeInterval: 0.005)
+                }
+                if mainActorRan.isSet { ranWhileHealthWasHeld.set() }
                 ClaudeScriptedServer.respond(client, body: "{}")
             } else {
                 ClaudeScriptedServer.beginChunked(client)
@@ -603,7 +612,6 @@ struct Phase5C3ClaudeBridgeRustTests {
         defer { server.stop(); server.wait() }
         let session = ClaudeCodeBridgeSession()
         let completed = LockedFlag()
-        let startedAt = Date()
         let task = Task { @MainActor in
             let text = try await session.send(
                 prompt: "hi", bridgeURL: "http://127.0.0.1:\(server.port)",
@@ -613,12 +621,16 @@ struct Phase5C3ClaudeBridgeRustTests {
             completed.set()
             return text
         }
-        try await Task.sleep(for: .milliseconds(60))
-        // 60 ms later the health reply is still held by the server but the
-        // main actor has resumed; the blocking Rust call is on its own Thread.
+        let deadline = Date().addingTimeInterval(10)
+        while server.requestCount == 0 && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        // The server still holds the health reply, but the main actor runs:
+        // the blocking Rust call is on its own Thread.
         #expect(!completed.isSet)
-        #expect(Date().timeIntervalSince(startedAt) < 0.3)
+        await MainActor.run { mainActorRan.set() }
         #expect(try await task.value == "ok")
+        #expect(ranWhileHealthWasHeld.isSet)
         #expect(completed.isSet)
     }
 

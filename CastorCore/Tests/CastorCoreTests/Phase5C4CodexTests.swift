@@ -342,7 +342,8 @@ private nonisolated final class CodexFakeServer: @unchecked Sendable {
     private let listenerClosed = DispatchSemaphore(value: 0)
     private var openConnections: [CodexFakeConnection] = []
     private var storedPaths: [String] = []
-    var readyzDelay: TimeInterval = 0
+    /// Runs before the /readyz reply, to hold it.
+    var beforeReadyzReply: (@Sendable () -> Void)?
     var readyzRedirect = false
     var readyzStatus = 200
     var rejectUpgradeStatus: Int?
@@ -494,7 +495,7 @@ private nonisolated final class CodexFakeServer: @unchecked Sendable {
             return
         }
         // Plain HTTP probe (/readyz).
-        if readyzDelay > 0 { Thread.sleep(forTimeInterval: readyzDelay) }
+        beforeReadyzReply?()
         if readyzRedirect {
             let response = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:\(port)/redirected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             _ = CodexFakeConnection.sendRaw(client, Array(response.utf8))
@@ -1175,7 +1176,16 @@ struct Phase5C4CodexRustTests {
     @Test func codexRustRedirectOnReadyzIsNotFollowedAndMainActorIsNotBlocked() async throws {
         let server = CodexFakeServer()
         server.readyzRedirect = true
-        server.readyzDelay = 0.35
+        let flags = CodexEventFlags()
+        // Hold the /readyz reply until the main actor has done other work.
+        // Order, not elapsed time: tests in other suites share the main actor.
+        server.beforeReadyzReply = {
+            let deadline = Date().addingTimeInterval(10)
+            while !flags.contains("main-actor-ran") && Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.005)
+            }
+            if flags.contains("main-actor-ran") { flags.set("ran-while-held") }
+        }
         server.onConnection = { connection in
             let runner = CodexDriver(connection)
             runner.onTurnStart = { driver, name in
@@ -1187,7 +1197,6 @@ struct Phase5C4CodexRustTests {
         defer { server.stop(); server.wait() }
         let session = CodexAppServerSession()
         let completed = CodexItemBox()
-        let startedAt = Date()
         let task = Task { @MainActor in
             let text = try await session.send(
                 prompt: "hi", serverURL: "ws://127.0.0.1:\(server.port)",
@@ -1197,10 +1206,14 @@ struct Phase5C4CodexRustTests {
             completed.append("done")
             return text
         }
-        try await Task.sleep(for: .milliseconds(60))
+        let deadline = Date().addingTimeInterval(10)
+        while !server.paths.contains(where: { $0.contains("/readyz") }) && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
         #expect(completed.all.isEmpty)
-        #expect(Date().timeIntervalSince(startedAt) < 0.3)
+        await MainActor.run { flags.set("main-actor-ran") }
         _ = try await task.value
+        #expect(flags.contains("ran-while-held"))
         #expect(completed.all == ["done"])
         #expect(server.waitForPath("/readyz"))
         #expect(!server.paths.contains { $0.contains("/redirected") })
