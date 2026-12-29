@@ -155,8 +155,9 @@ public enum SubjectMaskBoundaryRefinement {
         let diagonal = Float(width * width + height * height).squareRoot()
         let depth = max(4, Int(options.bandFraction * diagonal))
         var distance = [Int32](repeating: Int32.max, count: count)
+        // No reserveCapacity: this module is optimized in Debug too, and the
+        // specialization it exports collides with SwiftOnoneSupport on Windows.
         var queue: [Int] = []
-        queue.reserveCapacity(count / 4)
         for index in 0..<count where !inside[index] {
             distance[index] = 0
             let x = index % width
