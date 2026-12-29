@@ -1817,6 +1817,19 @@ fn inapp_records_never_follow_symlinks_or_touch_targets() {
     std::fs::remove_dir_all(&base).unwrap();
 }
 
+#[test]
+fn flush_path_returns_true_for_file_and_directory() {
+    use crate::fsutil;
+    let base = unique_temp_dir("flush-path");
+    std::fs::create_dir_all(&base).unwrap();
+    let file = base.join("payload.bin");
+    std::fs::write(&file, b"durable").unwrap();
+    assert!(fsutil::flush_path(&file));
+    assert!(fsutil::flush_path(&base));
+    assert!(!fsutil::flush_path(&base.join("missing")));
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
 // ---------------------------------------------------- B-5 install layout ---
 
 use crate::layout::{self, LayoutError, RetireAction, RetireRequest, RetireState};

@@ -168,11 +168,29 @@ fn make_tree_writable(path: &Path) {
 
 /// Flushes one file or directory entry (best effort, like `castor_flush_path`).
 pub fn flush_path(path: &Path) -> bool {
-    let file = match File::open(path) {
-        Ok(file) => file,
-        Err(_) => return false,
-    };
-    file.sync_all().is_ok()
+    #[cfg(windows)]
+    {
+        // File::open is read-only and sync_all is refused on Windows; open
+        // with write access (without creating or truncating) for files, and
+        // treat directories like the old C helper.
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.file_type().is_dir() => true,
+            Ok(_) => OpenOptions::new()
+                .write(true)
+                .open(path)
+                .and_then(|file| file.sync_all())
+                .is_ok(),
+            Err(_) => false,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let file = match File::open(path) {
+            Ok(file) => file,
+            Err(_) => return false,
+        };
+        file.sync_all().is_ok()
+    }
 }
 
 /// Flushes every regular file under `folder`, then the folder itself. Symlinks
