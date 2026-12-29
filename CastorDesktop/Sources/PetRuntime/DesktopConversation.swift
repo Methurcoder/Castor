@@ -23,6 +23,21 @@ public enum DesktopConversation {
               c.port == nil || (1...65535).contains(c.port!) else { throw ConversationError.invalidEndpoint }
         return url
     }
+    #if DEBUG
+    nonisolated(unsafe) static var debugSessionObserver: ((URLSession, URLSessionDelegate?) -> Void)?
+    #endif
+
+    /// Always returns a session that refuses redirects; Rust transport
+    /// eligibility is passed separately and never inferred from .shared.
+    static func makeLocalChatSession() -> URLSession {
+        let policy = LocalRedirectPolicy()
+        let session = URLSession(configuration: .ephemeral, delegate: policy, delegateQueue: nil)
+        #if DEBUG
+        debugSessionObserver?(session, policy)
+        #endif
+        return session
+    }
+
     /// The native UI commits a returned reply to history only after completion.
     /// Nothing is posted to an external agent by this conversational path.
     public static func reply(prompt: String, history: [OllamaChatMessage], preferences: DesktopPreferences) async throws -> String {
@@ -35,27 +50,25 @@ public enum DesktopConversation {
             "通常会話だけを行ってください。ファイルやコマンド、アプリ操作を実行したと主張しないでください。" +
             "応答はresponseとmotion_state(idle/thinking/listening/surprised)を持つJSONを優先し、本文は短く自然にしてください。")]
         messages += Array(history.suffix(20)); messages.append(OllamaChatMessage(role: .user, content: prompt))
-        let session = LocalChatSessionPolicy.usesRust
-            ? URLSession.shared
-            : URLSession(configuration: .ephemeral, delegate: LocalRedirectPolicy(), delegateQueue: nil)
-        defer { if session !== URLSession.shared { session.invalidateAndCancel() } }
+        let allowRust = LocalChatSessionPolicy.usesRust
+        let session = makeLocalChatSession()
+        defer { session.invalidateAndCancel() }
         let raw: String
         switch preferences.provider {
-        case .lmStudio: raw = try await LMStudioClient(endpoint: url, session: session).chat(model: preferences.model, messages: messages)
-        case .ollama: raw = try await OllamaClient(endpoint: url, session: session).chat(model: preferences.model, messages: messages)
+        case .lmStudio: raw = try await LMStudioClient(endpoint: url, session: session, allowRust: allowRust).chat(model: preferences.model, messages: messages)
+        case .ollama: raw = try await OllamaClient(endpoint: url, session: session, allowRust: allowRust).chat(model: preferences.model, messages: messages)
         }
         try Task.checkCancellation()
         return OllamaResponseParser.parse(raw).text
     }
     public static func models(preferences: DesktopPreferences) async throws -> [OllamaModel] {
         let url = try endpoint(preferences.endpoint)
-        let session = LocalChatSessionPolicy.usesRust
-            ? URLSession.shared
-            : URLSession(configuration: .ephemeral, delegate: LocalRedirectPolicy(), delegateQueue: nil)
-        defer { if session !== URLSession.shared { session.invalidateAndCancel() } }
+        let allowRust = LocalChatSessionPolicy.usesRust
+        let session = makeLocalChatSession()
+        defer { session.invalidateAndCancel() }
         switch preferences.provider {
-        case .lmStudio: return try await LMStudioClient(endpoint: url, session: session).models()
-        case .ollama: return try await OllamaClient(endpoint: url, session: session).models()
+        case .lmStudio: return try await LMStudioClient(endpoint: url, session: session, allowRust: allowRust).models()
+        case .ollama: return try await OllamaClient(endpoint: url, session: session, allowRust: allowRust).models()
         }
     }
 }
@@ -63,7 +76,6 @@ final class LocalRedirectPolicy: NSObject, URLSessionTaskDelegate, @unchecked Se
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
                     completionHandler: @escaping (URLRequest?) -> Void) {
-        if let url = request.url, (try? DesktopConversation.endpoint(url.absoluteString)) != nil { completionHandler(request) }
-        else { completionHandler(nil) }
+        completionHandler(nil)
     }
 }

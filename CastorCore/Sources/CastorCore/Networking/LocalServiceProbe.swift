@@ -24,13 +24,15 @@ public nonisolated enum LocalServiceProbe {
     /// Whether anything answers at `url`. Any HTTP answer, even an error
     /// status or a closed connection, means the service is running; only a
     /// refusal, an unknown host or no answer in time means it is not.
-    public static func isRunning(_ url: URL, timeout: TimeInterval = timeout, session: URLSession = .shared) async -> Bool {
+    public static func isRunning(_ url: URL, timeout: TimeInterval = timeout, session: URLSession = .shared,
+                                 allowRust: Bool? = nil) async -> Bool {
         var request = URLRequest(url: url)
         request.timeoutInterval = timeout
-        if LocalTransport.shouldUseRust(.localChat, request: request, session: session) {
+        if LocalTransport.shouldUseRust(.localChat, request: request, session: session, allowRust: allowRust) {
             do {
                 _ = try await LocalTransport.request(
-                    module: .localChat, request: request, session: session, maxBody: 64 * 1024 * 1024
+                    module: .localChat, request: request, session: session, allowRust: allowRust,
+                    maxBody: 64 * 1024 * 1024
                 ) {
                     let (data, response) = try await session.data(for: request)
                     return (data, response)

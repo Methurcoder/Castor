@@ -67,19 +67,25 @@ nonisolated enum LocalTransport {
     }
 
     /// Whether this module should use the Rust transport for this request.
-    nonisolated static func shouldUseRust(_ module: Module, request: URLRequest, session: URLSession) -> Bool {
+    /// `allowRust` is explicit for callers that always pass a redirect-blocking
+    /// `URLSession`; nil keeps the historical shared-session rule for tests
+    /// that pass custom (fake) sessions.
+    nonisolated static func shouldUseRust(_ module: Module, request: URLRequest, session: URLSession,
+                                          allowRust: Bool? = nil) -> Bool {
         #if CASTOR_RUST_CORE
         guard module.runsRust else { return false }
-        return eligible(request: request, session: session)
+        return eligible(request: request, session: session, allowRust: allowRust)
         #else
-        _ = (module, request, session)
+        _ = (module, request, session, allowRust)
         return false
         #endif
     }
 
     #if CASTOR_RUST_CORE
-    nonisolated static func eligible(request: URLRequest, session: URLSession) -> Bool {
-        guard session === URLSession.shared,
+    nonisolated static func eligible(request: URLRequest, session: URLSession,
+                                     allowRust: Bool? = nil) -> Bool {
+        guard allowRust != false,
+              allowRust == true || session === URLSession.shared,
               let url = request.url,
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               let scheme = components.scheme?.lowercased(), scheme == "http",
@@ -137,9 +143,10 @@ nonisolated enum LocalTransport {
     /// Sends a best-effort request (used for /v1/audio/cancel) without waiting:
     /// a dedicated Thread performs the Rust call and the result is ignored.
     /// No module activity or debug hook is consumed for this side request.
-    nonisolated static func fireAndForget(request: URLRequest, session: URLSession) {
+    nonisolated static func fireAndForget(request: URLRequest, session: URLSession,
+                                         allowRust: Bool? = nil) {
         #if CASTOR_RUST_CORE
-        guard eligible(request: request, session: session),
+        guard eligible(request: request, session: session, allowRust: allowRust),
               let prepared = prepare(request: request, maxBody: 64 * 1024 * 1024) else { return }
         let cancel = RustCancelHandle()
         let thread = Thread {
@@ -159,11 +166,12 @@ nonisolated enum LocalTransport {
         module: Module,
         request: URLRequest,
         session: URLSession,
+        allowRust: Bool? = nil,
         maxBody: Int,
         swift fallback: () async throws -> (Data, URLResponse)
     ) async throws -> (Data, URLResponse) {
         #if CASTOR_RUST_CORE
-        guard shouldUseRust(module, request: request, session: session),
+        guard shouldUseRust(module, request: request, session: session, allowRust: allowRust),
               let prepared = prepare(request: request, maxBody: maxBody) else {
             return try await fallback()
         }
@@ -239,11 +247,12 @@ nonisolated enum LocalTransport {
         module: Module,
         request: URLRequest,
         session: URLSession,
+        allowRust: Bool? = nil,
         maxBody: Int = 64 * 1024 * 1024,
         swift fallback: () async throws -> (AsyncThrowingStream<String, Error>, URLResponse)
     ) async throws -> (AsyncThrowingStream<String, Error>, URLResponse) {
         #if CASTOR_RUST_CORE
-        guard shouldUseRust(module, request: request, session: session),
+        guard shouldUseRust(module, request: request, session: session, allowRust: allowRust),
               let prepared = prepare(request: request, maxBody: maxBody) else {
             return try await fallback()
         }

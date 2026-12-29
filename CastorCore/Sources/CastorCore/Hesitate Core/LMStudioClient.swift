@@ -9,10 +9,12 @@ public nonisolated struct LMStudioClient: Sendable {
 
     public let endpoint: URL
     private let session: URLSession
+    private let allowRust: Bool?
 
-    public init(endpoint: URL = defaultEndpoint, session: URLSession = .shared) {
+    public init(endpoint: URL = defaultEndpoint, session: URLSession = .shared, allowRust: Bool? = nil) {
         self.endpoint = endpoint
         self.session = session
+        self.allowRust = allowRust
     }
 
     /// Uses LM Studio's native model endpoint so embedding models can be excluded
@@ -23,7 +25,7 @@ public nonisolated struct LMStudioClient: Sendable {
         let data: Data, response: URLResponse
         do {
             (data, response) = try await LocalTransport.request(
-                module: .localChat, request: request, session: session, maxBody: 64 * 1024 * 1024
+                module: .localChat, request: request, session: session, allowRust: allowRust, maxBody: 64 * 1024 * 1024
             ) {
                 try await session.data(for: request)
             }
@@ -40,7 +42,7 @@ public nonisolated struct LMStudioClient: Sendable {
     /// Keeps the alignment operation separate from conversation history/schema.
     public func visionModels() async throws -> [OllamaModel] {
         var request=URLRequest(url:endpoint.appending(path:"api/v1/models"));request.timeoutInterval=8
-        let(data,response)=try await LocalTransport.request(module:.localChat,request:request,session:session,maxBody:64*1024*1024){try await session.data(for:request)};try validate(response:response,data:data)
+        let(data,response)=try await LocalTransport.request(module:.localChat,request:request,session:session,allowRust:allowRust,maxBody:64*1024*1024){try await session.data(for:request)};try validate(response:response,data:data)
         let payload=try JSONDecoder().decode(LMStudioModelsResponse.self,from:data)
         return payload.models.filter { $0.type=="llm" && $0.capabilities?.vision==true }
             .map { OllamaModel(name:$0.key,parameterSize:$0.parameterSize) }
@@ -52,7 +54,7 @@ public nonisolated struct LMStudioClient: Sendable {
         request.httpBody=try JSONSerialization.data(withJSONObject:["model":model,"stream":false,"messages":[[
             "role":"user","content":[["type":"text","text":prompt],["type":"image_url","image_url":["url":"data:image/png;base64,"+imageBase64]]]
         ]]])
-        let(data,response)=try await LocalTransport.request(module:.localChat,request:request,session:session,maxBody:64*1024*1024){try await session.data(for:request)};try validate(response:response,data:data)
+        let(data,response)=try await LocalTransport.request(module:.localChat,request:request,session:session,allowRust:allowRust,maxBody:64*1024*1024){try await session.data(for:request)};try validate(response:response,data:data)
         let reply=try JSONDecoder().decode(LMStudioChatResponse.self,from:data)
         if let error=reply.error?.message { throw LMStudioClientError.serverError(error) }
         let content=(reply.choices.first?.message.content ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
@@ -61,7 +63,7 @@ public nonisolated struct LMStudioClient: Sendable {
 
     /// LM Studio's server answers at this address, checked in seconds before a long request.
     public func checkRunning() async throws {
-        guard await LocalServiceProbe.isRunning(endpoint.appending(path: "v1/models"), session: session) else {
+        guard await LocalServiceProbe.isRunning(endpoint.appending(path: "v1/models"), session: session, allowRust: allowRust) else {
             throw LMStudioClientError.notRunning
         }
     }
@@ -96,7 +98,7 @@ public nonisolated struct LMStudioClient: Sendable {
             responseFormat: nil
         )
         let startedAt = Date()
-        let (lines, response) = try await HTTPLineStream.lines(for: request, session: session)
+        let (lines, response) = try await HTTPLineStream.lines(for: request, session: session, allowRust: allowRust)
         try validate(response: response)
 
         var content = ""
@@ -140,7 +142,7 @@ public nonisolated struct LMStudioClient: Sendable {
         )
         let startedAt = Date()
         let (data, response) = try await LocalTransport.request(
-            module: .localChat, request: request, session: session, maxBody: 64 * 1024 * 1024
+            module: .localChat, request: request, session: session, allowRust: allowRust, maxBody: 64 * 1024 * 1024
         ) {
             try await session.data(for: request)
         }

@@ -9,10 +9,12 @@ public nonisolated struct OllamaClient: Sendable {
 
     public let endpoint: URL
     private let session: URLSession
+    private let allowRust: Bool?
 
-    public init(endpoint: URL = defaultEndpoint, session: URLSession = .shared) {
+    public init(endpoint: URL = defaultEndpoint, session: URLSession = .shared, allowRust: Bool? = nil) {
         self.endpoint = endpoint
         self.session = session
+        self.allowRust = allowRust
     }
 
     public func models() async throws -> [OllamaModel] {
@@ -21,7 +23,7 @@ public nonisolated struct OllamaClient: Sendable {
         let data: Data, response: URLResponse
         do {
             (data, response) = try await LocalTransport.request(
-                module: .localChat, request: request, session: session, maxBody: 64 * 1024 * 1024
+                module: .localChat, request: request, session: session, allowRust: allowRust, maxBody: 64 * 1024 * 1024
             ) {
                 try await session.data(for: request)
             }
@@ -36,7 +38,7 @@ public nonisolated struct OllamaClient: Sendable {
 
     /// Ollama answers at this address, checked in seconds before a long request.
     public func checkRunning() async throws {
-        guard await LocalServiceProbe.isRunning(endpoint.appending(path: "api/version"), session: session) else {
+        guard await LocalServiceProbe.isRunning(endpoint.appending(path: "api/version"), session: session, allowRust: allowRust) else {
             throw OllamaClientError.notRunning
         }
     }
@@ -138,7 +140,7 @@ public nonisolated struct OllamaClient: Sendable {
             format: format
         )
         let startedAt = Date()
-        let (lines, response) = try await HTTPLineStream.lines(for: request, session: session)
+        let (lines, response) = try await HTTPLineStream.lines(for: request, session: session, allowRust: allowRust)
         try validate(response: response)
 
         var content = ""
@@ -196,7 +198,7 @@ public nonisolated struct OllamaClient: Sendable {
         )
         let startedAt = Date()
         let (data, response) = try await LocalTransport.request(
-            module: .localChat, request: request, session: session, maxBody: 64 * 1024 * 1024
+            module: .localChat, request: request, session: session, allowRust: allowRust, maxBody: 64 * 1024 * 1024
         ) {
             try await session.data(for: request)
         }

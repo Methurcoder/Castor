@@ -10,9 +10,11 @@ import FoundationNetworking
 public nonisolated enum HTTPLineStream {
     public static func lines(
         for request: URLRequest,
-        session: URLSession = .shared
+        session: URLSession = .shared,
+        allowRust: Bool? = nil
     ) async throws -> (AsyncThrowingStream<String, Error>, URLResponse) {
-        try await LocalTransport.lineStream(module: .localChat, request: request, session: session) {
+        try await LocalTransport.lineStream(module: .localChat, request: request, session: session,
+                                            allowRust: allowRust) {
             try await linesSwift(for: request, session: session)
         }
     }
