@@ -83,6 +83,19 @@ impl FfiHandle for CastorConversationCodex {
 }
 
 crate::castor_ffi! {
+    /// Debug/test hook: shortens the WebSocket writer idle timeout (ms).
+    fn castor_conversation_codex_set_write_timeout_ms(timeout_ms: u32) -> i32 {
+        if timeout_ms == 0 || timeout_ms > 600_000 {
+            return CASTOR_INVALID_ARGUMENT;
+        }
+        castor_conversation::websocket::set_writer_timeout(std::time::Duration::from_millis(
+            timeout_ms as u64,
+        ));
+        CASTOR_OK
+    }
+}
+
+crate::castor_ffi! {
     /// Creates a Codex app-server session handle.
     fn castor_conversation_codex_create() -> *mut CastorConversationCodex {
         Box::into_raw(Box::new(CastorConversationCodex {

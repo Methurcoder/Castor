@@ -10,6 +10,15 @@ import CCastorCore
 /// (phase 5, module C-4). Only plain `ws` loopback URLs are handed to Rust;
 /// `wss` and unusual shapes stay in Swift URLSession without counting a
 /// fallback. Custom service probes (test seams) also keep the Swift path.
+#if DEBUG
+/// Debug-only hook used by the delayed-approval regression test.
+nonisolated enum CodexRustTestSettings {
+    static func setWriteTimeout(milliseconds: UInt32) {
+        _ = castor_conversation_codex_set_write_timeout_ms(milliseconds)
+    }
+}
+#endif
+
 nonisolated enum CodexBridgeTransport {
     static func eligible(url: URL) -> Bool {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),

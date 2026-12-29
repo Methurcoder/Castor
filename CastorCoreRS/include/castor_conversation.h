@@ -221,6 +221,10 @@ int32_t castor_conversation_claude_disconnect(
    first-written-byte contract as the Claude API. */
 typedef struct CastorConversationCodex CastorConversationCodex;
 
+/* Debug/test only: shortens the WebSocket writer idle timeout in milliseconds
+   (1...600000). Used by the delayed-approval regression test. */
+int32_t castor_conversation_codex_set_write_timeout_ms(uint32_t timeout_ms);
+
 CastorConversationCodex *castor_conversation_codex_create(void);
 void castor_conversation_codex_free(CastorConversationCodex *handle);
 

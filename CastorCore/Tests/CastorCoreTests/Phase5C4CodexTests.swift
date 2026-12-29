@@ -1312,6 +1312,58 @@ struct Phase5C4CodexRustTests {
         #expect(connection?.methodCount("turn/start") == 0)
     }
 
+    @Test func codexRustApprovalAfterLongerThanWriteTimeoutIsDeliveredOnce() async throws {
+        let server = CodexFakeServer()
+        server.onConnection = { connection in
+            let runner = CodexDriver(connection)
+            runner.onTurnStart = { driver, name in
+                driver.connection.sendJSON(["method": "turn/started", "params": ["turn": ["id": name]]])
+                driver.connection.sendJSON(["id": 777, "method": "item/commandExecution/requestApproval", "params": ["command": "ls"]])
+            }
+            runner.onReply = { driver, reply in
+                if reply["id"] as? Int == 777 {
+                    driver.connection.sendJSON(["method": "turn/completed", "params": ["turn": ["id": "turn-0", "status": "completed"]]])
+                }
+            }
+            runner.run()
+        }
+        defer { server.stop(); server.wait() }
+        CodexRustTestSettings.setWriteTimeout(milliseconds: 200)
+        defer { CodexRustTestSettings.setWriteTimeout(milliseconds: 60_000) }
+        let session = CodexAppServerSession()
+        var resolved = false
+        var resolveError: Error?
+        let result = try await session.send(
+            prompt: "hi", serverURL: "ws://127.0.0.1:\(server.port)",
+            workspacePath: "/tmp", personalityInstruction: "p",
+            onDelta: { _ in }, onStatus: { _ in },
+            onApproval: { request in
+                guard let request else { return }
+                Task { @MainActor in
+                    // Wait longer than the shortened writer idle timeout before approving.
+                    try? await Task.sleep(for: .milliseconds(500))
+                    do {
+                        try await session.resolveApproval(request, approved: true)
+                    } catch {
+                        resolveError = error
+                    }
+                    resolved = true
+                }
+            }
+        )
+        let deadline = Date().addingTimeInterval(3)
+        while !resolved && Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(resolved)
+        #expect(resolveError == nil)
+        #expect(result == "")
+        let replies = server.latestConnection()?.messages.filter {
+            $0.contains("\"id\":777") && !$0.contains("\"method\"")
+        } ?? []
+        #expect(replies.count == 1)
+    }
+
     @Test func codexRustApprovalFailureHooksFollowBeforeAndAfterRules() async throws {
         // Before-send hook: one fallback, approval delivered exactly once.
         let server = CodexFakeServer()

@@ -317,6 +317,7 @@ impl<S: TransportStream> TransportIo<S> {
     /// Reads up to `buf.len()` bytes. Returns 0 only on EOF.
     pub fn read_some(&mut self, buf: &mut [u8]) -> Result<usize, TransportError> {
         self.ensure_configured()?;
+        self.last = Instant::now();
         if buf.is_empty() {
             return Ok(0);
         }
@@ -349,6 +350,7 @@ impl<S: TransportStream> TransportIo<S> {
         sent: &mut dyn SentObserver,
     ) -> Result<(), TransportError> {
         self.ensure_configured()?;
+        self.last = Instant::now();
         let mut offset = 0usize;
         while offset < data.len() {
             self.check_cancelled()?;

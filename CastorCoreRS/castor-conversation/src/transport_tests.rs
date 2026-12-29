@@ -13,7 +13,7 @@ use crate::http::{
 };
 use crate::net::{
     connect_loopback, is_allowed_peer, parse_loopback_host, CancelToken, LoopbackHost,
-    TransportError, TransportStream, MAX_AUDIO_BODY_BYTES, MAX_CHAT_BODY_BYTES,
+    TransportError, TransportIo, TransportStream, MAX_AUDIO_BODY_BYTES, MAX_CHAT_BODY_BYTES,
     MAX_HEADER_BYTES, MAX_LINE_BYTES, MAX_STATUS_BODY_BYTES, MAX_WEBSOCKET_MESSAGE_BYTES,
 };
 use crate::websocket::{websocket_accept, WebSocket, WebSocketConfig, WsMessage};
@@ -120,6 +120,34 @@ impl TransportStream for StalledStream {
 
     fn idle_wait(&mut self, slice: Duration) {
         thread::sleep(slice.min(self.wait));
+    }
+}
+
+struct StalledWriteStream;
+
+impl Read for StalledWriteStream {
+    fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+        Ok(0)
+    }
+}
+
+impl Write for StalledWriteStream {
+    fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+        Err(io::Error::new(io::ErrorKind::WouldBlock, "stalled write"))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl TransportStream for StalledWriteStream {
+    fn configure_waits(&mut self, _read: Duration, _write: Duration) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn idle_wait(&mut self, slice: Duration) {
+        thread::sleep(slice.min(Duration::from_millis(2)));
     }
 }
 
@@ -594,6 +622,44 @@ fn idle_timeout_resets_on_progress_and_fires_when_stalled() {
     )
     .unwrap();
     assert_eq!(response.body, b"0123456789");
+}
+
+#[test]
+fn write_idle_timeout_starts_at_each_write_not_at_creation() {
+    let stream = ScriptedStream::new(Vec::new(), 64);
+    let mut io = TransportIo::new(stream, CancelToken::new(), Duration::from_millis(200))
+        .with_slice(Duration::from_millis(10));
+    let mut sent = false;
+    io.write_all(b"one", &mut sent).unwrap();
+    thread::sleep(Duration::from_millis(500));
+    io.write_all(b"two", &mut sent).unwrap();
+    assert!(sent);
+    assert_eq!(io.stream_mut().output, b"onetwo");
+}
+
+#[test]
+fn read_idle_timeout_starts_at_each_read_not_at_creation() {
+    let stream = ScriptedStream::new(b"ready".to_vec(), 64);
+    let mut io = TransportIo::new(stream, CancelToken::new(), Duration::from_millis(200))
+        .with_slice(Duration::from_millis(10));
+    thread::sleep(Duration::from_millis(500));
+    let mut buffer = [0u8; 8];
+    assert_eq!(io.read_some(&mut buffer).unwrap(), 5);
+    assert_eq!(&buffer[..5], b"ready");
+}
+
+#[test]
+fn stalled_write_still_times_out() {
+    let mut io = TransportIo::new(StalledWriteStream, CancelToken::new(), Duration::from_millis(120))
+        .with_slice(Duration::from_millis(5));
+    let mut sent = false;
+    let started = Instant::now();
+    let error = io.write_all(b"blocked", &mut sent).unwrap_err();
+    assert_eq!(error, TransportError::TimedOut);
+    assert!(!sent);
+    let elapsed = started.elapsed();
+    assert!(elapsed >= Duration::from_millis(100), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
 }
 
 #[test]

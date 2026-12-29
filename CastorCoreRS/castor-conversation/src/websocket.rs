@@ -9,6 +9,7 @@
 //! - message size is limited to 100,000,000 bytes.
 
 use std::net::TcpStream;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,6 +20,19 @@ use crate::net::{
 };
 
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+/// Idle timeout of the writer half cloned from a WebSocket. Kept in one
+/// atomic so a Debug test can shorten it without waiting a minute.
+static WRITER_TIMEOUT_MS: AtomicU64 = AtomicU64::new(60_000);
+
+pub fn set_writer_timeout(timeout: Duration) {
+    let millis = timeout.as_millis().max(1) as u64;
+    WRITER_TIMEOUT_MS.store(millis, Ordering::Relaxed);
+}
+
+pub fn writer_timeout() -> Duration {
+    Duration::from_millis(WRITER_TIMEOUT_MS.load(Ordering::Relaxed))
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct WebSocketConfig {
@@ -340,7 +354,7 @@ impl WebSocket<std::net::TcpStream> {
             .conn
             .try_clone_stream()
             .map_err(|_| TransportError::ConnectionLost)?;
-        let io = TransportIo::new(stream, CancelToken::new(), Duration::from_secs(60));
+        let io = TransportIo::new(stream, CancelToken::new(), writer_timeout());
         Ok(WebSocketWriter {
             io,
             write: Arc::clone(&self.write),

@@ -215,7 +215,7 @@ class RustCoreContractTests(unittest.TestCase):
 
     def test_core_header_declares_abi_version(self):
         header = (RUST_HEADERS / "castor_core.h").read_text(encoding="utf-8")
-        self.assertIn("#define CASTOR_CORE_ABI_VERSION 27", header)
+        self.assertIn("#define CASTOR_CORE_ABI_VERSION 28", header)
         self.assertIn('#include "castor_infer.h"', header)
         self.assertIn('#include "castor_conversation.h"', header)
         self.assertIn('#include "castor_install.h"', header)
