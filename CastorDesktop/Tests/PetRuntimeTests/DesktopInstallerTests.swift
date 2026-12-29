@@ -938,3 +938,12 @@ private func macRelease(_ version:String,_ files:[String:Data],patch:[String]?=n
     }
     #expect(!DesktopHelperComponent.depth.isApp && DesktopHelperComponent.depth.executable(platform:"windows_x86_64") == "depth.json")
 }
+
+@Test func versionNamesEndWithoutANewline() {
+    for good in ["v1.2.0", "1.1.1-a", String(repeating: "v", count: 64)] {
+        #expect(DesktopDownloadManifest.validVersion(good), "\(good)")
+    }
+    for bad in ["", "-v1", "v1\n", "v1\r\n", "v1/2", String(repeating: "v", count: 65)] {
+        #expect(!DesktopDownloadManifest.validVersion(bad), "\(bad.debugDescription)")
+    }
+}

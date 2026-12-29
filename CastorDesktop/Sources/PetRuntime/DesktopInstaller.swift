@@ -178,7 +178,8 @@ public struct DesktopDownloadManifest: Decodable, Sendable {
         return url
     }
     static func validVersion(_ value: String) -> Bool {
-        value.range(of:"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",options:.regularExpression) != nil
+        // `\z`, not `$`: on Windows `$` also matches before a final newline.
+        value.range(of:"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\\z",options:.regularExpression) != nil
     }
 }
 public struct DesktopInstalledApp: Codable, Sendable {
