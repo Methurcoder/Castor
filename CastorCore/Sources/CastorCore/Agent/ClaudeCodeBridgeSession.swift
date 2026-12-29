@@ -249,7 +249,7 @@ public final class ClaudeCodeBridgeSession {
                 case .malformedResponse:
                     throw ClaudeCodeBridgeError.malformedResponse
                 case .urlError(let code):
-                    throw URLError(URLError.Code(rawValue: code))
+                    throw bridgeURLError(code)
                 case .cancelled:
                     throw CancellationError()
                 }
@@ -418,7 +418,7 @@ public final class ClaudeCodeBridgeSession {
         case .malformedResponse:
             throw ClaudeCodeBridgeError.malformedResponse
         case .urlError(let code):
-            throw URLError(URLError.Code(rawValue: code))
+            throw bridgeURLError(code)
         case .disconnected(let message):
             throw ClaudeCodeBridgeError.disconnected(message)
         case .cancelled:
@@ -445,7 +445,7 @@ public final class ClaudeCodeBridgeSession {
                 case .malformedResponse:
                     throw ClaudeCodeBridgeError.malformedResponse
                 case .urlError(let code):
-                    throw URLError(URLError.Code(rawValue: code))
+                    throw bridgeURLError(code)
                 case .cancelled:
                     throw CancellationError()
                 }

@@ -388,4 +388,11 @@ nonisolated final class ClaudeRustBridge: @unchecked Sendable {
         _ = castor_conversation_claude_disconnect(handle, &cleared)
     }
 }
+
+/// `URLError.Code(rawValue:)` is failable in the Windows and Linux Foundation
+/// and not on Apple platforms; this compiles as both.
+nonisolated func bridgeURLError(_ code: Int) -> URLError {
+    let known: URLError.Code? = URLError.Code(rawValue: code)
+    return URLError(known ?? .unknown)
+}
 #endif
