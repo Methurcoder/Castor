@@ -8,7 +8,6 @@
 //! alone and `occupied` is thrown. Legacy folders and bookkeeping are only
 //! sent to the caller's Trash after verification; Trash itself stays Swift.
 
-use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Component as PathComponent, PathBuf};
@@ -118,14 +117,6 @@ pub struct LinkRequest {
     pub root: PathBuf,
     pub launch_folder: PathBuf,
     pub legacy_roots: Vec<PathBuf>,
-}
-
-fn path_field(value: &JsonValue, key: &str) -> Result<PathBuf, LayoutError> {
-    let text = js::required_string(value, key).map_err(|_| LayoutError::Kernel(KernelError::InvalidArgument))?;
-    if text.is_empty() {
-        return Err(LayoutError::Kernel(KernelError::InvalidArgument));
-    }
-    Ok(PathBuf::from(text))
 }
 
 pub fn parse_link_request(data: &[u8]) -> Result<LinkRequest, KernelError> {

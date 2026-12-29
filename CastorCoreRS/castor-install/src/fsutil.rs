@@ -29,6 +29,7 @@ pub fn random_uuid() -> Result<String, KernelError> {
     use std::time::{SystemTime, UNIX_EPOCH};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let mut bytes = [0u8; 16];
+    #[allow(unused_mut)]
     let mut filled = false;
     #[cfg(unix)]
     {
@@ -253,7 +254,7 @@ pub fn replace_file_atomic(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+pub fn replace_file_atomic(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     extern "system" {
@@ -277,12 +278,14 @@ fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+#[allow(dead_code)]
 #[cfg(unix)]
 pub fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(mode & 0o777))
 }
 
+#[allow(dead_code)]
 #[cfg(not(unix))]
 pub fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
     let _ = (path, mode);
@@ -304,6 +307,7 @@ pub fn read_limited(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
 
 /// Joins path segments with fallible allocation (used for caller-derived
 /// names).
+#[allow(dead_code)]
 pub fn join_checked(base: &Path, name: &str) -> Result<PathBuf, KernelError> {
     let capacity = base.as_os_str().len() + 1 + name.len();
     let mut path = PathBuf::new();

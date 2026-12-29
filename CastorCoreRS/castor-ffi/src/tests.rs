@@ -4178,7 +4178,7 @@ fn part_depth_ffi_rejects_bad_descriptions_and_poisoned_handles() {
         let mut work: *mut infer::CastorInferWork = std::ptr::null_mut();
         assert_eq!(infer::castor_infer_work_create(&mut work), CASTOR_OK);
         let base = DepthTestDescription::new();
-        let mut check_bad = |mutate: &dyn Fn(&mut DepthTestDescription)| {
+        let check_bad = |mutate: &dyn Fn(&mut DepthTestDescription)| {
             let mut bad = DepthTestDescription::new();
             bad.fallback = base.fallback.clone();
             mutate(&mut bad);

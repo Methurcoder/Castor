@@ -17,13 +17,6 @@ fn rejected_bytes(bytes: &[u8]) -> bool {
     parse_json(bytes).is_err()
 }
 
-fn number(value: JsonValue) -> JsonNumber {
-    match value {
-        JsonValue::Number(number) => number,
-        other => panic!("expected number, got {other:?}"),
-    }
-}
-
 fn object(entries: &[(&str, JsonValue)]) -> JsonValue {
     JsonValue::Object(entries.iter().map(|(key, value)| ((*key).to_string(), value.clone())).collect())
 }

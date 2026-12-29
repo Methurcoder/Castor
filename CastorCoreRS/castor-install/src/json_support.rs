@@ -14,6 +14,7 @@ pub(crate) fn object<'a>(value: &'a JsonValue) -> Result<&'a [(String, JsonValue
     value.as_object().map_err(|_| ())
 }
 
+#[allow(dead_code)]
 pub(crate) fn field<'a>(value: &'a JsonValue, key: &str) -> Option<&'a JsonValue> {
     value.get(key)
 }
@@ -116,6 +117,7 @@ pub(crate) fn write_compact(value: &JsonValue) -> Result<Vec<u8>, ()> {
         .map_err(|_| ())
 }
 
+#[allow(dead_code)]
 pub(crate) fn write_compact_text(value: &JsonValue) -> Result<String, ()> {
     write_json(value, JsonWriteOptions::COMPACT).map_err(|_| ())
 }

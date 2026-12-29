@@ -94,6 +94,7 @@ fn required_string_array(value: &JsonValue, key: &str) -> Result<Vec<String>, ()
     Ok(out)
 }
 
+#[allow(dead_code)]
 struct Student {
     model: String,
     onnx: Option<String>,
@@ -105,6 +106,7 @@ struct Student {
     _crop_threshold: Option<f32>,
 }
 
+#[allow(dead_code)]
 struct Refiner {
     model: String,
     onnx: Option<String>,
@@ -116,6 +118,7 @@ struct Refiner {
     cull: f32,
 }
 
+#[allow(dead_code)]
 struct PartDescription {
     format: i64,
     name: String,

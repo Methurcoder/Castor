@@ -72,6 +72,12 @@ jobs:
       - name: Test the shared runtime (Windows)
         if: runner.os == 'Windows'
         run: swift test --package-path CastorDesktop --scratch-path "$env:RUNNER_TEMP/CastorDesktop"
+      - name: Test CastorCore (macOS)
+        if: runner.os == 'macOS'
+        run: swift test --package-path CastorCore
+      - name: Test CastorCore (Windows)
+        if: runner.os == 'Windows'
+        run: swift test --package-path CastorCore --scratch-path "$env:RUNNER_TEMP/CastorCore"
       - name: Test Arils with the selected backend
         if: runner.os == 'macOS'
         run: swift test --package-path Arils

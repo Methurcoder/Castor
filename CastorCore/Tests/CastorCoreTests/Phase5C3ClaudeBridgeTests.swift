@@ -11,6 +11,7 @@ import Glibc
 #endif
 import Testing
 @testable import CastorCore
+#if !os(Windows)
 
 private func claudeCounts() -> (rust: Int, fallback: Int) {
     var rust = 0
@@ -842,4 +843,5 @@ private func waitFor(_ condition: @escaping () -> Bool, timeout: TimeInterval = 
     }
     return condition()
 }
+#endif
 #endif

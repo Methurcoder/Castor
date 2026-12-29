@@ -15,9 +15,7 @@ use std::collections::HashMap;
 use castor_format::json::{parse_json, JsonNumber, JsonValue};
 use castor_format::FormatError;
 
-use crate::alloc::{
-    push, push_char, push_str, reserve, reserve_exact, reserve_string,
-};
+use crate::alloc::{push, push_char, reserve, reserve_exact};
 use crate::canonical::normalize_nfd_into;
 use crate::limits::{check_input_len, check_tokenizer_len, ConversationError};
 use crate::space_tables::SPACE_PROTECTING;

@@ -450,11 +450,13 @@ fn update_files(request: &InstallRequest) -> Option<(UpdateFile, String, Option<
 struct InventoryEntry {
     sha256: String,
     bytes: i64,
+    #[allow(dead_code)]
     executable: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
 struct UpdateInventory {
+    #[allow(dead_code)]
     schema: i64,
     files: BTreeMap<String, InventoryEntry>,
     patch: Option<Vec<String>>,
@@ -982,16 +984,6 @@ impl InstallFlow {
         self.phase = Phase::FetchPrepare(purpose);
     }
 
-    fn emit_progress(&mut self, code: u8, received: i64, total: i64, next: Phase) -> Result<Vec<u8>, KernelError> {
-        self.phase = next;
-        Action::Progress { code, received, total }.encode()
-    }
-
-    fn emit_check(&mut self, next: Phase) -> Result<Vec<u8>, KernelError> {
-        self.phase = next;
-        Action::CheckCancellation.encode()
-    }
-
     /// Handles one resume event. `EVENT_OK` for actions that completed; error
     /// event codes are classified by Swift (cancellation, URL cancellation,
     /// downloadFailed(0), HTTP/other failure, other error).
@@ -1030,8 +1022,10 @@ impl InstallFlow {
                     if event == EVENT_CANCELLED || event == EVENT_URL_CANCELLED {
                         return Action::Cancelled.encode();
                     }
-                    let placed = self.completed_install_of(&self.target.clone(), &self.folder.clone());
-                    if let Some(placed) = placed {
+                    if self
+                        .completed_install_of(&self.target.clone(), &self.folder.clone())
+                        .is_some()
+                    {
                         self.phase = Phase::RecoveryCheckWait;
                         return Action::CheckCancellation.encode();
                     }

@@ -56,6 +56,7 @@ impl ZipSpec {
         self.mode = mode;
         self
     }
+    #[allow(dead_code)]
     fn flags(mut self, flags: u16) -> Self {
         self.flags = flags;
         self
@@ -453,7 +454,6 @@ fn package_check_accepts_release_and_hosted_packages() {
 #[test]
 fn package_check_rejects_every_manifest_and_url_mismatch() {
     let good_assets = [(GOOD_ASSET, GOOD_URL, 5000)];
-    let base = native_request(&good_assets);
     let mutate = |change: &dyn Fn(&mut RequestFields)| {
         let mut fields = native_request(&good_assets);
         change(&mut fields);
@@ -1225,7 +1225,9 @@ struct DecodedAction {
     tag: u8,
     texts: Vec<String>,
     code: u8,
+    #[allow(dead_code)]
     received: i64,
+    #[allow(dead_code)]
     total: i64,
     count: u64,
     json: Vec<u8>,
@@ -1236,13 +1238,13 @@ fn decode_action_blob(bytes: &[u8]) -> Option<DecodedAction> {
     assert_eq!(u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]), 1);
     let tag = bytes[8];
     let mut pos = 9usize;
-    let mut read_u32 = |pos: &mut usize| {
+    let read_u32 = |pos: &mut usize| {
         let value = u32::from_le_bytes([bytes[*pos], bytes[*pos + 1], bytes[*pos + 2], bytes[*pos + 3]]);
         *pos += 4;
         value
     };
     let mut texts = Vec::new();
-    let mut take_text = |pos: &mut usize| {
+    let take_text = |pos: &mut usize| {
         let len = read_u32(pos) as usize;
         let text = String::from_utf8(bytes[*pos..*pos + len].to_vec()).unwrap();
         *pos += len;
@@ -1333,7 +1335,7 @@ fn app_zip(version: &str) -> Vec<u8> {
 
 enum FlowDrive {
     Done(record::InstalledApp),
-    Error(u8),
+    Error(#[allow(dead_code)] u8),
     Cancelled,
     Stopped,
 }
@@ -1551,8 +1553,7 @@ fn install_flow_cancellation_errors_and_invalid_zip_are_distinct() {
     let mut downloads = HashMap::new();
     downloads.insert(url_bad.clone(), bad_zip);
     let mut event = 0u32;
-    let mut outcome: Option<u8> = None;
-    loop {
+    let outcome: u8 = loop {
         let action = decode_action_blob(&flow.advance(event).unwrap()).unwrap();
         match action.tag {
             9 => {
@@ -1560,11 +1561,11 @@ fn install_flow_cancellation_errors_and_invalid_zip_are_distinct() {
                 event = 0;
             }
             12 | 8 => event = 0,
-            6 => { outcome = Some(action.code); break; }
+            6 => break action.code,
             _ => panic!("unexpected tag {}", action.tag),
         }
-    }
-    assert_eq!(outcome, Some(ERROR_ZIP_INVALID));
+    };
+    assert_eq!(outcome, ERROR_ZIP_INVALID);
     // A SHA mismatch after download reports integrity.
     let good_zip = app_zip("v9");
     let sha = hash::sha256_hex_bytes(&good_zip).unwrap();
@@ -1578,17 +1579,16 @@ fn install_flow_cancellation_errors_and_invalid_zip_are_distinct() {
     let mut downloads = HashMap::new();
     downloads.insert(url_bad.clone(), good_zip);
     let mut event = 0u32;
-    let mut outcome: Option<u8> = None;
-    loop {
+    let outcome: u8 = loop {
         let action = decode_action_blob(&flow.advance(event).unwrap()).unwrap();
         match action.tag {
             9 => { std::fs::write(&action.texts[1], &downloads[&action.texts[0]]).unwrap(); event = 0; }
             12 | 8 => event = 0,
-            6 => { outcome = Some(action.code); break; }
+            6 => break action.code,
             _ => panic!("unexpected tag {}", action.tag),
         }
-    }
-    assert_eq!(outcome, Some(ERROR_INTEGRITY));
+    };
+    assert_eq!(outcome, ERROR_INTEGRITY);
     assert_eq!(record::selected(&root).unwrap().unwrap().version, "v1");
     std::fs::remove_dir_all(&root).unwrap();
 }
@@ -1772,6 +1772,7 @@ fn inapp_records_enforce_expiry_pid_size_malformed_and_replay() {
     std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn inapp_records_never_follow_symlinks_or_touch_targets() {
     let base = unique_temp_dir("records-links");
@@ -1851,6 +1852,49 @@ fn layout_select(root: &std::path::Path, app: &record::InstalledApp) {
     std::fs::write(meta.join("CurrentInstall.json"), app.encode().unwrap()).unwrap();
 }
 
+#[test]
+fn layout_link_refuses_occupied_paths_and_bad_selections_without_links() {
+    let base = unique_temp_dir("layout-occupied");
+    let root = base.join("Versions");
+    let legacy = base.join("Applications");
+    let launch = base.join("Applications");
+    let app = layout_app("Castor-v1-macos_arm64", None);
+    layout_write_app(&root, &app);
+    layout_select(&root, &app);
+    let request = layout::LinkRequest {
+        folder: app.folder.clone(),
+        component: None,
+        root: root.clone(),
+        launch_folder: launch.clone(),
+        legacy_roots: vec![legacy],
+    };
+    let link = launch.join("Castor.app");
+    // A real folder or file at the launch path is occupied and left untouched.
+    std::fs::create_dir_all(&link).unwrap();
+    std::fs::write(link.join("mine.txt"), b"mine").unwrap();
+    assert_eq!(layout::link_launch_entry(&request), Err(LayoutError::Occupied));
+    assert_eq!(std::fs::read(link.join("mine.txt")).unwrap(), b"mine");
+    std::fs::remove_dir_all(&link).unwrap();
+    std::fs::write(&link, b"file").unwrap();
+    assert_eq!(layout::link_launch_entry(&request), Err(LayoutError::Occupied));
+    assert_eq!(std::fs::read(&link).unwrap(), b"file");
+    std::fs::remove_file(&link).unwrap();
+    // Wrong selected folder and invalid selection record.
+    let mut bad = request.clone();
+    bad.folder = "Castor-v2-macos_arm64".into();
+    assert_eq!(layout::link_launch_entry(&bad), Err(LayoutError::NotSelected));
+    std::fs::write(root.join(".CastorInstaller/CurrentInstall.json"), b"{").unwrap();
+    assert_eq!(layout::link_launch_entry(&request), Err(LayoutError::Delegate));
+    std::fs::write(root.join(".CastorInstaller/CurrentInstall.json"), {
+        let mut invalid = layout_app("Other", None);
+        invalid.folder = "Bad/Name".into();
+        invalid.encode().unwrap()
+    }).unwrap();
+    assert_eq!(layout::link_launch_entry(&request), Err(LayoutError::InvalidManifest));
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[cfg(unix)]
 #[test]
 fn layout_link_replaces_only_verified_castor_links_and_remove_matches_target() {
     let base = unique_temp_dir("layout-link");

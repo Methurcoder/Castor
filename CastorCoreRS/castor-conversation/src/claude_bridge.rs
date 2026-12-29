@@ -603,7 +603,7 @@ impl ClaudeSession {
                             .map_err(|_| AgentError::State)?
                             .received_result;
                         let next = if received {
-                            let mut state = self.state.lock().map_err(|_| AgentError::State)?;
+                            let state = self.state.lock().map_err(|_| AgentError::State)?;
                             let text = clone_string(&state.response_buffer)?;
                             drop(state);
                             ClaudeNext {
